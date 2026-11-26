@@ -1,4 +1,4 @@
-/* Completion evidence is visible on every order, independently of packing eligibility. */
+/* Saved photos and shipping labels are visible independently of packing eligibility. */
 (function () {
  'use strict';
  const bucket='tiktok-completion-photos', roots=new Set(), urls=new Map(), images=new WeakMap();
@@ -10,7 +10,29 @@
  },{rootMargin:'300px'}):null;
 
  function placeholder(order){
-  return `<section class="tk-completion-evidence" data-tk-completion-order="${esc(order.id)}" aria-label="Completion photos for order ${esc(order.order_number)}"><header><h3>Completion photos</h3><span>Order ${esc(order.order_number)}</span></header><div class="tk-completion-evidence-content"><p>Loading completion photos…</p></div></section>`;
+  const labels=(order.documents||[]).filter(d=>d.kind==='label'&&d.path);
+  const labelActions=labels.length?`<div class="tk-attached-labels" aria-label="Shipping labels for order ${esc(order.order_number)}">${labels.map((label,index)=>`<div class="tk-attached-label"><button type="button" class="tk-card-button" data-tk-label-path="${esc(label.path)}" title="${esc(label.filename||'Shipping label PDF')}">View shipping label PDF${labels.length>1?' '+(index+1):''}</button>${labels.length>1?`<small>${esc(label.filename||'Shipping label '+(index+1))}</small>`:''}<span class="tk-attached-label-status" role="status"></span></div>`).join('')}</div>`:'';
+  return `<section class="tk-completion-evidence" data-tk-completion-order="${esc(order.id)}" aria-label="Completion photos for order ${esc(order.order_number)}"><header><h3>Completion photos</h3><span>Order ${esc(order.order_number)}</span></header>${labelActions}<div class="tk-completion-evidence-content"><p>Loading completion photos…</p></div></section>`;
+ }
+ async function openLabel(button){
+  if(button.disabled)return;
+  const message=button.parentElement.querySelector('[role=status]');
+  button.disabled=true;message.textContent='Opening PDF…';
+  // Reserve the tab during the click so signing the private file does not trigger popup blocking.
+  let tab;
+  try{
+   tab=window.open('about:blank','_blank');if(tab)tab.opener=null;
+   const {data,error}=await db.storage.from('ebay-labels').createSignedUrl(button.dataset.tkLabelPath,120);
+   if(error||!data?.signedUrl)throw error||Error('Label unavailable');
+   if(tab&&!tab.closed){tab.location.replace(data.signedUrl);message.textContent='Opened in a new tab.';}
+   else{
+    message.textContent='Your PDF is ready. ';
+    const link=document.createElement('a');link.href=data.signedUrl;link.target='_blank';link.rel='noopener';link.textContent='Open shipping label PDF';message.append(link);
+   }
+  }catch{
+   if(tab&&!tab.closed)tab.close();
+   message.textContent='Could not open this shipping label. Select the button to retry.';
+  }finally{button.disabled=false;}
  }
  async function signed(path){
   const previous=urls.get(path);
@@ -71,7 +93,10 @@
    });
   }
  }
- function render(root){if(!root)return;roots.add(root);paint(root);}
+ function render(root){
+  if(!root)return;roots.add(root);paint(root);
+  root.querySelectorAll('[data-tk-label-path]').forEach(button=>{button.onclick=()=>openLabel(button);});
+ }
  function repaint(){for(const root of roots){if(root.isConnected)paint(root);else roots.delete(root);}}
  async function refresh(ids){
   orderIds=[...new Set(ids)];if(!db)return;

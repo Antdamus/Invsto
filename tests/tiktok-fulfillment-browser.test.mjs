@@ -276,3 +276,70 @@ test('completion evidence reads all metadata pages and uses original images when
  await expect.poll(()=>evidence.getByRole('img').last().evaluate(img=>img.complete&&img.naturalWidth>0)).toBe(true);
  assert.ok(db.reads.filter(name=>name==='tiktok_order_completion_photos').length>=2);
 });
+
+async function mockLabelPreview(page){
+ await page.evaluate(()=>{
+  window.labelSigns=[];window.labelTabs=[];window.blockLabelPopup=false;window.failLabelSign=false;
+  window.open=()=>{
+   if(window.blockLabelPopup)return null;
+   const tab={opener:window,closed:false,location:{replace(url){tab.url=url;}},close(){tab.closed=true;}};
+   window.labelTabs.push(tab);return tab;
+  };
+  const from=supabase.storage.from;
+  supabase.storage.from=bucket=>({...from(bucket),createSignedUrl:async(path,expires)=>{
+   if(bucket!=='ebay-labels')return from(bucket).createSignedUrl(path,expires);
+   window.labelSigns.push({bucket,path,expires});
+   return window.failLabelSign?{error:{message:'Unavailable'}}:{data:{signedUrl:location.origin+'/fixture-label?path='+encodeURIComponent(path)+'&request='+window.labelSigns.length}};
+  }});
+ });
+}
+
+test('shipping label PDF buttons show on collapsed cards and order details in Pending, History and Cancellations',async t=>{
+ for(const mode of ['pending','history','cancellations']){
+  const db=fixture();
+  if(mode==='history')db.tables.tiktok_orders.forEach(o=>o.stage='completed');
+  if(mode==='cancellations')db.tables.tiktok_orders.forEach(o=>{o.stage='completed';o.cancel_return='Defective item';});
+  db.tables.tiktok_order_documents=[
+   {id:'first',order_id:'order-0',kind:'label',path:'first.pdf',filename:'Original label.pdf'},
+   {id:'second',order_id:'order-0',kind:'label',path:'second.pdf',filename:'Replacement label.pdf'},
+   {id:'other',order_id:'order-1',kind:'label',path:'other.pdf'},
+   {id:'packet',order_id:'order-2',kind:'packet',path:'packet.pdf'},
+   {id:'missing',order_id:'order-2',kind:'label',path:''}
+  ];
+  db.tables.tiktok_order_completion_photos.push(completionEvidence('order-0','saved.jpg'));
+  const page=await open(t,db,{history:mode==='history',cancellations:mode==='cancellations'});await mockLabelPreview(page);
+  const evidence=page.locator('#tk-orders [data-tk-completion-order="order-0"]'),buttons=evidence.getByRole('button',{name:/View shipping label PDF/});
+  await expect(buttons).toHaveCount(2);await expect(buttons.first()).toBeVisible();await expect(page.locator('.tk-buyer').first()).toHaveClass(/is-collapsed/);
+  await expect(evidence).toContainText('Original label.pdf');await expect(evidence).toContainText('Replacement label.pdf');await expect(evidence.getByRole('img')).toBeVisible();
+  await expect(page.locator('#tk-orders [data-tk-completion-order="order-1"]').getByRole('button',{name:'View shipping label PDF',exact:true})).toBeVisible();
+  await expect(page.locator('#tk-orders [data-tk-completion-order="order-2"] [data-tk-label-path]')).toHaveCount(0);
+  await buttons.nth(1).click();await expect(evidence).toContainText('Opened in a new tab.');
+  assert.deepEqual(await page.evaluate(()=>labelSigns),[{bucket:'ebay-labels',path:'second.pdf',expires:120}]);
+  assert.deepEqual(await page.evaluate(()=>labelTabs.map(tab=>({opener:tab.opener,url:tab.url}))),[{opener:null,url:origin+'/fixture-label?path=second.pdf&request=1'}]);
+  await buttons.nth(1).click();await expect.poll(()=>page.evaluate(()=>labelSigns.length)).toBe(2);
+  await page.locator('[data-expand="buyer-one"]').first().click();await page.locator('[data-tiktok-order="order-0"] button[data-order="order-0"]').first().click();
+  const detail=page.locator('#tk-detail [data-tk-completion-order="order-0"]');await expect(detail.getByRole('button',{name:'View shipping label PDF 1',exact:true})).toBeVisible();
+  await detail.getByRole('button',{name:'View shipping label PDF 1',exact:true}).click();await expect(detail).toContainText('Opened in a new tab.');assert.equal(await page.evaluate(()=>labelSigns.at(-1).path),'first.pdf');
+  await page.locator('#tk-close-detail').click();
+  if(mode==='cancellations'){
+   await page.locator('[data-expand="buyer-one"]').first().click();await page.setViewportSize({width:390,height:844});
+   await expect(buttons.first()).toBeVisible();await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+   await mkdir(new URL('../outputs/tiktok-pipeline/',import.meta.url),{recursive:true});
+   await page.locator('.tk-buyer').first().screenshot({path:new URL('../outputs/tiktok-pipeline/shipping-label-buttons-mobile.png',import.meta.url).pathname.replace(/^\/(.:)/,'$1')});
+  }
+  assert.equal(db.calls.some(c=>/complete_tiktok|sign_tiktok|attach_tiktok|enqueue_shipping_label_print/.test(c.name)),false);assert.equal(db.uploads.length,0);
+ }
+});
+
+test('shipping label PDF stays available when photos fail and supports failed signing retries and blocked popups',async t=>{
+ const db=fixture();db.failEvidence=true;db.tables.tiktok_order_documents=[{id:'label',order_id:'order-0',kind:'label',path:'label.pdf'}];
+ const page=await open(t,db);await mockLabelPreview(page);
+ const evidence=page.locator('#tk-orders [data-tk-completion-order="order-0"]'),button=evidence.getByRole('button',{name:'View shipping label PDF',exact:true});
+ await expect(evidence).toContainText('Completion photos could not be loaded.');await expect(button).toBeVisible();
+ await page.evaluate(()=>window.failLabelSign=true);await button.click();await expect(evidence).toContainText('Could not open this shipping label.');await expect(button).toBeEnabled();assert.equal(await page.evaluate(()=>labelTabs[0].closed),true);
+ await page.evaluate(()=>{window.failLabelSign=false;window.blockLabelPopup=true;});await button.click();
+ const link=evidence.getByRole('link',{name:'Open shipping label PDF',exact:true});await expect(link).toBeVisible();await expect(link).toHaveAttribute('href',origin+'/fixture-label?path=label.pdf&request=2');await expect(link).toHaveAttribute('target','_blank');await expect(link).toHaveAttribute('rel','noopener');
+ db.failEvidence=false;await evidence.getByRole('button',{name:'Retry photos'}).click();await expect(evidence).toContainText('No completion photos saved.');await expect(link).toBeVisible();
+ await page.evaluate(()=>window.blockLabelPopup=false);await button.click();await expect(evidence).toContainText('Opened in a new tab.');await expect(link).toHaveCount(0);assert.equal(await page.evaluate(()=>labelSigns.length),3);
+ assert.equal(db.calls.some(c=>/complete_tiktok|sign_tiktok|attach_tiktok|enqueue_shipping_label_print/.test(c.name)),false);
+});
