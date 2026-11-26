@@ -35,6 +35,10 @@ This initial workspace represents the OG Jewelers US shop. The CSV does not iden
 
 ## Preparation and history
 
+Saved completion photos appear directly on every TikTok buyer card, grouped by the exact order number, including Pending, History, and Cancellations. They remain visible when item details are collapsed and also appear in the order detail dialog. These are the final packing photos from `tiktok_order_completion_photos`, displayed separately from video-receipt captures. Select a thumbnail to open the original photo. Missing evidence and failed reads have distinct messages; failed reads offer Retry photos.
+
+`tiktok-order-evidence.js` batches the existing staff-authorized metadata reads and loads thumbnails near the viewport using temporary signed URLs. Removed photos stay excluded, duplicate attachments within one order appear once, and saved corrections refresh the previews. Publish this script with `pending-tiktok-orders.html`, `tiktok-orders.js`, `tiktok-orders.css`, and `tiktok-completion-photos.js`. No database migration or order-status change is needed.
+
 Phone pairing carries the saved recipient name, buyer nickname and username; missing names display the username. Apply `20261031220000_tiktok_phone_customer_context.sql` with the phone assets. Desktop status allows 90 seconds for the server's throttled 30-second heartbeat, and visible phone/pairing views poll every five seconds. Reopening the same item/quantity selection reuses its request; a changed selection sends a new request. The phone announces the next order and keeps pending photos attached to the original items until staff save/remove them and choose **Next order**. **Reconnect phone** retries an interrupted connection without discarding photos. These controls never complete an order.
 
 The TikTok-only tables are `tiktok_orders`, `tiktok_order_lines`, `tiktok_order_imports`, `tiktok_order_events` and `tiktok_order_documents`. Inventory staff can read through RLS; writes use permission-checked RPCs. Optimistic revisions prevent lost staff edits. Status changes and imports are recorded with the authenticated actor and server time.

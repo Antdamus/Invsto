@@ -12,7 +12,7 @@ function fixture(){const orders=['577620684385522369','577620723998233281','5776
 async function open(t,db,{phoneLink='',loggedIn=true,history=false,labelsId='',cancellations=false}={}){
  const ctx=await browser.newContext({viewport:{width:phoneLink?390:1440,height:950},isMobile:!!phoneLink,hasTouch:!!phoneLink});t.after(()=>ctx.close());await ctx.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());const page=await ctx.newPage(),errors=[];page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.message));t.after(()=>assert.deepEqual(errors,[]));
  await page.exposeFunction('fixtureCall',async({op,...a})=>{
-  if(op==='read'){db.reads.push(a.table);assert.match(a.table,/^tiktok_/);let rows=db.tables[a.table]||[];for(const [k,v] of a.filters)rows=rows.filter(r=>{const value=k==='payload->>proof_type'?r.payload?.proof_type:r[k];return Array.isArray(v)?v.includes(value):value===v;});return {data:structuredClone(rows.slice(a.start,a.end+1))};}
+  if(op==='read'){db.reads.push(a.table);assert.match(a.table,/^tiktok_/);if(a.table==='tiktok_order_completion_photos'&&db.failEvidence)return {error:{message:'Evidence unavailable'}};let rows=db.tables[a.table]||[];for(const [k,v] of a.filters)rows=rows.filter(r=>{const value=k==='payload->>proof_type'?r.payload?.proof_type:r[k];return Array.isArray(v)?v.includes(value):value===v;});return {data:structuredClone(rows.slice(a.start,a.end+1))};}
   if(op==='upload'){db.uploads.push(a);if(a.path.endsWith('-thumb.jpg')&&db.failThumbnail){db.failThumbnail=false;return {error:{message:'Thumbnail upload unavailable'}};}if(db.files.has(a.path))return {error:{statusCode:409}};db.files.set(a.path,a);return {};}
   if(op==='rpc'){db.calls.push(a);const x=a.args;
    if(a.name==='list_print_stations')return {data:[{id:'shipping-station',name:'Packing room',paired:true,online:true,printer_connected:true,pdf_print_ready:true,printer_name:'DYMO 5XL'}]};
@@ -46,7 +46,7 @@ async function open(t,db,{phoneLink='',loggedIn=true,history=false,labelsId='',c
  await page.evaluate(({loggedIn})=>{window.authenticated=loggedIn;window.prints=[];window.fixtureDone=0;addEventListener('message',e=>{if(e.data?.type==='OG_TIKTOK_LABELS_DONE')fixtureDone++;});const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=2200;canvas.getContext('2d').fillRect(0,0,1600,2200);window.photoData=canvas.toDataURL('image/jpeg');
   window.supabase={auth:{getUser:async()=>({data:{user:{id:'00000000-0000-4000-8000-000000000001',email:'staff@fixture.test'}}}),getSession:async()=>({data:{session:authenticated?{user:{id:'00000000-0000-4000-8000-000000000001',email:'staff@fixture.test'}}:null}}),signInWithPassword:async()=>{authenticated=true;return {data:{user:{id:'00000000-0000-4000-8000-000000000001'}}}; }},from(table){const filters=[];let start=0,end=499;const q={select(){return q;},order(){return q;},eq(k,v){filters.push([k,v]);return q;},is(k,v){filters.push([k,v]);return q;},in(k,v){filters.push([k,v]);return q;},range(a,b){start=a;end=b;return q;},limit(n){end=n-1;return q;},then(resolve,reject){return fixtureCall({op:'read',table,filters,start,end}).then(resolve,reject);}};return q;},rpc:(name,args)=>fixtureCall({op:'rpc',name,args}),storage:{from:bucket=>({upload:async(path,blob,options)=>{if(!(blob instanceof Blob))blob=new Blob([blob],{type:options.contentType});let dimensions;if(blob.type==='image/jpeg'){const image=await createImageBitmap(blob);dimensions=[image.width,image.height];image.close();}return fixtureCall({op:'upload',bucket,path,options,dimensions,base64:await new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result.split(',')[1]);f.readAsDataURL(blob);})});},createSignedUrl:async()=>({data:{signedUrl:photoData}}),createSignedUrls:async paths=>({data:paths.map(path=>({path,signedUrl:photoData}))})})}};
  },{loggedIn});
- for(const script of ['vendor/pdf-lib/pdf-lib.min.js','shipping-pdf.js','shipping-label-print.js','tiktok-order-import.js','tiktok-order-packet.js','marketplace-queue-cards.js','tiktok-order-queue.js','tiktok-receipt-photos.js','tiktok-shipping.js','tiktok-completion-photos.js','tiktok-phone-camera.js','barcode-scanner.js','tiktok-inventory.js','tiktok-fulfillment.js','tiktok-labels.js','tiktok-work.js','tiktok-certificates.js','tiktok-cancellations.js'])await page.addScriptTag({url:origin+'/'+script});
+ for(const script of ['vendor/pdf-lib/pdf-lib.min.js','shipping-pdf.js','shipping-label-print.js','tiktok-order-import.js','tiktok-order-packet.js','marketplace-queue-cards.js','tiktok-order-queue.js','tiktok-receipt-photos.js','tiktok-shipping.js','tiktok-completion-photos.js','tiktok-order-evidence.js','tiktok-phone-camera.js','barcode-scanner.js','tiktok-inventory.js','tiktok-fulfillment.js','tiktok-labels.js','tiktok-work.js','tiktok-certificates.js','tiktok-cancellations.js'])await page.addScriptTag({url:origin+'/'+script});
  await page.evaluate(()=>{const p=TikTokCompletionPhotos.create;TikTokCompletionPhotos.create=c=>p({...c,pollMs:150});for(const key of ['createReceiver','createDesktop']){const original=TikTokPhoneCamera[key];TikTokPhoneCamera[key]=c=>original({...c,pollMs:150});}shippingLabelPrint.printSaved=async options=>{prints.push(options);return {message:'Fixture printer picker opened'};};});await page.addScriptTag({url:origin+'/tiktok-orders.js'});return page;
 }
 async function pdf(pages){const doc=await PDFDocument.create();for(const text of pages)doc.addPage([288,432]).drawText(text,{x:10,y:300,size:8});return Buffer.from(await doc.save());}
@@ -224,4 +224,55 @@ test('Cancel and sign closes only flagged orders; packing excludes them and hist
  const cancel=await open(t,db,{cancellations:true});await expect(cancel.locator('#tk-cancelled-link')).toHaveText('Cancellations (1)');await expect(cancel.locator('[data-tk-cancel-buyer]')).toHaveText('Cancel');await cancel.locator('[data-tk-cancel-buyer]').click();const dialog=cancel.locator('.tk-cancellation-dialog');await expect(dialog.locator('[name=orders]')).toHaveCount(1);await expect(dialog.locator('[name=orders]')).toHaveValue('order-0');
  await expect(dialog.locator('[name=confirmed]')).toHaveCount(0);await dialog.locator('[name=password]').fill('fixture-password');await dialog.locator('[type=submit]').click();await expect(dialog).toHaveCount(0);await expect(cancel.locator('.tk-buyer')).toHaveCount(0);await expect(cancel.locator('[data-tk-cancel-buyer]')).toHaveCount(0);
  const call=db.calls.find(c=>c.name==='sign_tiktok_cancellations');assert.deepEqual(call.args._order_ids,['order-0']);assert.equal(call.args._note,null);assert.equal(db.stock,5);assert.equal(db.tables.tiktok_orders[1].marketplace_status,'To ship');const history=await open(t,db,{history:true});await history.locator('[data-expand="buyer-one"]').first().click();await expect(history.locator('[data-tiktok-order="order-0"]')).toBeVisible();
+});
+function completionEvidence(orderId,path,extra={}){
+ return {id:'proof-'+path,order_id:orderId,created_at:'2026-11-18T22:19:21Z',payload:{proof_type:'completion_photo'},photo_attachments:[{bucket:'tiktok-completion-photos',path,thumbnail_path:path+'-thumb',label:'image.jpg'}],...extra};
+}
+
+test('completion photos show immediately on collapsed cards in Pending, History and Cancellations with exact order scope',async t=>{
+ for(const mode of ['pending','history','cancellations']){
+  const db=fixture();
+  if(mode==='history')db.tables.tiktok_orders.forEach(o=>o.stage='completed');
+  if(mode==='cancellations')db.tables.tiktok_orders.forEach(o=>{o.stage='completed';o.cancel_return='Defective item';});
+  db.tables.tiktok_order_completion_photos.push(completionEvidence('order-0','first.jpg'),completionEvidence('order-0','first.jpg',{id:'duplicate'}),completionEvidence('order-1','second.jpg'),completionEvidence('order-0','removed.jpg',{payload:{proof_type:'completion_photo',history_removed:true}}),completionEvidence('order-0','receipt.jpg',{payload:{proof_type:'receipt_photo'}}));
+  const page=await open(t,db,{history:mode==='history',cancellations:mode==='cancellations'});
+  const evidence=page.locator('#tk-orders [data-tk-completion-order="order-0"]');
+  await expect(evidence.getByRole('img')).toHaveCount(1);await expect(evidence.getByRole('img')).toBeVisible();
+  await expect(page.locator('.tk-buyer').first()).toHaveClass(/is-collapsed/);
+  await expect(page.locator('#tk-orders [data-tk-completion-order="order-1"] img')).toHaveCount(1);
+  await expect(page.locator('#tk-orders [data-tk-completion-order="order-2"]')).toContainText('No completion photos saved.');
+  await evidence.getByRole('button').click();const viewer=page.getByRole('dialog',{name:'Order completion photo'});
+  await expect(viewer).toBeVisible();await expect(viewer).toContainText(db.tables.tiktok_orders[0].order_number);await expect(viewer.getByRole('img')).toBeVisible();
+  await viewer.getByRole('button',{name:'Close completion photo'}).click();
+  await page.locator('[data-expand="buyer-one"]').first().click();await page.locator('[data-tiktok-order="order-0"] button[data-order="order-0"]').first().click();
+  await expect(page.locator('#tk-detail [data-tk-completion-order="order-0"] img')).toBeVisible();await page.locator('#tk-close-detail').click();
+  if(mode==='cancellations'){
+   await page.locator('[data-expand="buyer-one"]').first().click();
+   await page.setViewportSize({width:390,height:844});await expect(evidence.getByRole('img')).toBeVisible();
+   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+   await mkdir(new URL('../outputs/tiktok-pipeline/',import.meta.url),{recursive:true});
+   await page.locator('.tk-buyer').first().screenshot({path:new URL('../outputs/tiktok-pipeline/completion-evidence-mobile.png',import.meta.url).pathname.replace(/^\/(.:)/,'$1')});
+   await page.setViewportSize({width:1440,height:1100});await page.locator('.tk-buyer').first().screenshot({path:new URL('../outputs/tiktok-pipeline/completion-evidence-desktop.png',import.meta.url).pathname.replace(/^\/(.:)/,'$1')});
+  }
+  assert.equal(db.calls.some(c=>/complete_tiktok|sign_tiktok|add_tiktok|correct_tiktok/.test(c.name)),false);
+ }
+});
+
+test('completion evidence distinguishes loading failures from missing photos, retries and reflects removal',async t=>{
+ const db=fixture();db.failEvidence=true;db.tables.tiktok_order_completion_photos.push(completionEvidence('order-0','saved.jpg'));
+ const page=await open(t,db),evidence=page.locator('#tk-orders [data-tk-completion-order="order-0"]');
+ await expect(evidence).toContainText('could not be loaded');await expect(evidence).not.toContainText('No completion photos');
+ db.failEvidence=false;await evidence.getByRole('button',{name:'Retry photos'}).click();await expect(evidence.getByRole('img')).toHaveCount(1);
+ db.tables.tiktok_order_completion_photos[0].photo_attachments=[];
+ await page.evaluate(()=>document.dispatchEvent(new Event('tiktok-completion-photos-changed')));await expect(evidence).toContainText('No completion photos saved.');
+});
+
+test('completion evidence reads all metadata pages and uses original images when thumbnails are absent',async t=>{
+ const db=fixture();
+ for(let i=0;i<500;i++)db.tables.tiktok_order_completion_photos.push(completionEvidence('order-0','repeat.jpg',{id:'proof-'+i}));
+ db.tables.tiktok_order_completion_photos.push(completionEvidence('order-0','last.jpg',{photo_attachments:[{bucket:'tiktok-completion-photos',path:'last.jpg'}]}));
+ const page=await open(t,db),evidence=page.locator('#tk-orders [data-tk-completion-order="order-0"]');
+ await expect(evidence.getByRole('img')).toHaveCount(2);await evidence.scrollIntoViewIfNeeded();
+ await expect.poll(()=>evidence.getByRole('img').last().evaluate(img=>img.complete&&img.naturalWidth>0)).toBe(true);
+ assert.ok(db.reads.filter(name=>name==='tiktok_order_completion_photos').length>=2);
 });

@@ -255,6 +255,7 @@
       report("Removing completion photo…");
       try {
         await correctPhoto(photo, crypto.randomUUID());
+        document.dispatchEvent(new Event("tiktok-completion-photos-changed"));
         // An inline checkout may show fewer orders than the photo management panel.
         savedPhotos = savedPhotos.map(p => p.bucket !== photo.bucket || p.path !== photo.path ? p :
           {...p, eventIds: p.eventIds.filter(id => !photo.eventIds.includes(id))}).filter(p => p.eventIds.length);
@@ -387,7 +388,7 @@
         renderPending();
         watchers.forEach(refresh => refresh());
       }
-      if (succeeded) config.onSaved?.();
+      if (succeeded) { document.dispatchEvent(new Event("tiktok-completion-photos-changed")); config.onSaved?.(); }
     }
 
     function open(lines, picker = "", preserveFocus = false) {
