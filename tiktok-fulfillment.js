@@ -113,6 +113,7 @@
     if(photos().hasPending)throw Error('Save or remove the selected photos before completing.');
     if(!$('tk-completion-confirm').checked)throw Error('Confirm the contents and labels before completing.');
     if(selected.some(o=>!o.documents.some(d=>d.kind==='label')))throw Error('Save the shipping label for every selected order first, then refresh this review.');
+    await window.ShippingLabelScan.ensure({db:context.db,platform:'tiktok',lineIds:lines(selected).map(l=>l.id)});
     const {data,error}=await context.db.rpc('complete_tiktok_order_lines_review',{_line_ids:lines(selected).map(l=>l.id),_revisions:Object.fromEntries(selected.map(o=>[o.id,o.revision])),_confirmed:true,_note:$('tk-completion-note').value.trim()||null});if(error)throw error;
     photos().close();await context.refresh();context.status(`${data?.completed===selected.length?'Orders completed.':'Selected items completed. Remaining items stay pending.'} ${data?.inventory_units_deducted||0} inventory units deducted. Evidence and notes are saved in the order audit history.`);
    }catch(e){$('tk-completion-status').textContent=e.message;}finally{completing=false;button.disabled=!selectedOrders().length;renderReview();}};

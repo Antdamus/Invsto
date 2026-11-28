@@ -10233,6 +10233,8 @@ async function confirmWorkerNoInventoryCompletion() {
     );
     const savedEvidencePhotos = await persistNoInventoryEvidencePhotos(selectedLineIds);
 
+    await window.ShippingLabelScan.ensure({db: supabase, platform: "ebay", lineIds: selectedLineIds});
+
     const { data, error } = await supabase.rpc("complete_ebay_order_lines_without_inventory_evidence", {
       _order_line_ids: selectedLineIds,
       _notes: note || null,
@@ -10745,6 +10747,7 @@ async function confirmAdminOrderCloseout() {
     if (action === "fulfilled_no_inventory") {
       await window.OGBuyerPromiseCheckout?.assertReady(lines);
       await window.OGPendingWork?.assertReady(lines);
+      await window.ShippingLabelScan.ensure({db: supabase, platform: "ebay", lineIds: lines.map(line => line.id)});
     }
     const { data, error } = await supabase.rpc("admin_close_ebay_order_lines", {
       _order_line_ids: lines.map((line) => line.id),
@@ -10937,6 +10940,7 @@ async function fulfillSelectedOrder({ skipReview = false } = {}) {
     if (blocked) throw new Error(getLineFulfillmentBlock(blocked));
     await window.OGBuyerPromiseCheckout?.assertReady(staged.length ? staged.map(entry => entry.line) : [state.selectedLine]);
     await window.OGPendingWork?.assertReady(staged.length ? staged.map(entry => entry.line) : [state.selectedLine]);
+    await window.ShippingLabelScan.ensure({db: supabase, platform: "ebay", lineIds: completedLineIds});
     const changedItemIds = [];
     if (liveItems.length && !staged.length) {
       if (!state.selectedLine) throw new Error("Select the eBay order line before confirming the live-sale bag.");

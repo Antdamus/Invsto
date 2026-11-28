@@ -469,7 +469,7 @@
     dialog.querySelector('#camera-scanner-title').textContent = certificate ? 'Scan a certificate QR' : tracking ? 'Scan a shipping label' : 'Scan a barcode';
     dialog.querySelector('.camera-scanner-help').textContent = certificate
       ? 'Scan the QR on the CGL certificate or choose a clear photo of it.'
-      : tracking ? 'Scan the tracking barcode. A partial tracking number can also find the order.' : 'Scan a striped barcode or an inventory QR code.';
+      : tracking ? (trigger.dataset.scanVerification ? 'Scan the tracking barcode on the package. The server checks full or uniquely matching partial scans against the saved label.' : 'Scan the tracking barcode. A partial tracking number can also find the order.') : 'Scan a striped barcode or an inventory QR code.';
     ui.use.textContent = certificate ? 'Use QR contents' : 'Use code';
     ui.hint.textContent = trigger.dataset.scanHint || (tracking ? 'Search matching orders with this tracking scan.' : 'Use this code in the selected barcode field.');
     ui.photo.value = '';

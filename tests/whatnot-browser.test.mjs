@@ -21,6 +21,7 @@ async function fixture(page){
  storage:{from(){return {upload:async(path,file)=>{calls.push({name:'upload',path,filename:file.name});return {error:null};}}}},from(name){if(!name.startsWith('whatnot_')&&!['marketplace_order_notes','marketplace_order_note_summaries'].includes(name))throw Error('Cross marketplace query');const q={select(){return q},overlaps(){return q},in(){return q},eq(){return q},is(){return q},order(){return q},limit:async()=>({data:[]}),range:async()=>({data:[]}),then(r){return Promise.resolve({data:[]}).then(r)}};return q;}};
  }}` }));
  await page.goto(origin+'/pending-whatnot-orders.html');await expect(page.locator('#wn-selection-totals h2')).toHaveText('Queue overview');
+ await page.evaluate(()=>{window.ShippingLabelScan={ensure:async({lineIds})=>{calls.push({name:'label-check',args:{lineIds}});if(window.labelMismatch)throw Error('Wrong shipping label for these items.');}};});
 }
 test('desktop and phone queues show exact lines, customer name, due urgency and tracking',async()=>{
  const page=await browser.newPage({viewport:{width:1366,height:950}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await fixture(page);

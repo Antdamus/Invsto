@@ -29,6 +29,8 @@ async function open(t,{width=1280}={}) {
   await p.addScriptTag({url:origin+'/pending-orders.js'});
   await p.evaluate(()=>{
     window.calls=[];window.lookupDelay=0;window.sourceDelay=0;window.saveDelay=0;window.lookupError=false;window.sourceError=false;
+    // The scanner's camera/phone/server contract has its own integration suite.
+    window.ShippingLabelScan={ensure:async({lineIds})=>{calls.push({name:'label-check',args:{lineIds}});if(window.labelMismatch)throw Error('Wrong shipping label for these items.');}};
     window.loseResponse=false;window.refreshError=false;window.receipts=new Map();window.stockQuantity=5;
     window.item={id:'item-a',title:'Fixture watch',barcode:'OG%,001',sale_price:20,photos:[]};
     window.matches=[item];window.exact=true;
@@ -282,6 +284,15 @@ test('scanner plus manual line share one final review and one atomic request',as
   assert.equal(saved.length,1);assert.deepEqual(saved[0].args._lines.map(e=>e.mode),['inventory','without_inventory']);
   assert.equal(saved[0].args._lines[1].stock_location_row_id,null);
   assert.equal(await p.evaluate(()=>stockQuantity),4);
+});
+
+test('a mismatched package label blocks the checkout RPC and inventory deduction',async t=>{
+  const p=await open(t);await scan(p);await p.waitForFunction(()=>state.stagedFulfillments.size===1);
+  await p.evaluate(async()=>{window.labelMismatch=true;await fulfillSelectedOrder({skipReview:true});});
+  assert.equal(await p.evaluate(()=>calls.filter(c=>c.name==='fulfill_pending_checkout_bundle').length),0);
+  assert.equal(await p.evaluate(()=>stockQuantity),5);
+  assert.deepEqual(await p.evaluate(()=>calls.find(c=>c.name==='label-check').args.lineIds),['line-a']);
+  assert.equal(await p.evaluate(()=>state.stagedFulfillments.size),1);
 });
 
 for (const mode of ['inventory','without_inventory']) {

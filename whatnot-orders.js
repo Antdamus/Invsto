@@ -152,7 +152,10 @@
      $('wn-action-error').textContent='Saving packing photo…';await attachFile(attempt.photo,'completion_photo',lines,attempt);attempt.photoAttached=true;
     }
     const snapshot=M.snapshot(lines);
-    if(kind==='complete')snapshot.forEach((row,i)=>{row.verified_tracking_number=lines[i].tracking_number;});
+    if(kind==='complete'){
+     await window.ShippingLabelScan.ensure({db,platform:'whatnot',lineIds:lines.map(l=>l.id)});
+     snapshot.forEach((row,i)=>{row.verified_tracking_number=lines[i].tracking_number;});
+    }
     await rpc('whatnot_work_action',{_action:kind,_lines:snapshot,_value:$('wn-value').value.trim()||null});
    }
    $('wn-action-dialog').close();action=null;await refresh();status('Saved successfully. Only the selected order lines were updated.');
