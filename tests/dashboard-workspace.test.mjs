@@ -166,9 +166,24 @@ test('a stalled sales request has a deadline, preserves the last report and can 
  assert.equal(await page.evaluate(()=>weeklyRequests.at(-1).signal.aborted),true);
  await page.evaluate(()=>{weeklyMode='success';});await page.locator('#ws-refresh').click();await expect(page.locator('#ws-status')).toContainText('Checked');
 });
+test('returning to the dashboard reuses its active sales request instead of restarting it',async t=>{
+ const page=await open(t,390);await weeklyRequestFixture(page);
+ await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#weekly-sales-report>summary').click();
+ await expect(page.locator('#ws-refresh')).toBeDisabled();
+ await page.evaluate(()=>{for(let i=0;i<4;i++)document.dispatchEvent(new Event('visibilitychange'));});
+ assert.equal(await page.evaluate(()=>weeklyRequests.length),1);
+ assert.equal(await page.evaluate(()=>weeklyRequests[0].signal.aborted),false);
+ await page.evaluate(()=>weeklyRequests[0].resolve({data:weeklyPayload(123)}));
+ await expect(page.locator('#ws-results>.ws-headline')).toContainText('$123.00');
+ await page.evaluate(()=>{weeklyMode='success';document.dispatchEvent(new Event('visibilitychange'));});
+ await expect(page.locator('#ws-results>.ws-headline')).toContainText('$100.00');
+ assert.equal(await page.evaluate(()=>weeklyRequests.length),2);
+});
+
 test('first-load timeout is actionable and a changed marketplace cancels stale sales responses',async t=>{
  const page=await open(t,1366);await weeklyRequestFixture(page);await page.clock.install();
  await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#weekly-sales-report>summary').click();
+ await expect(page.locator('#ws-refresh')).toBeDisabled();
  await page.clock.fastForward(30001);await expect(page.locator('#ws-status')).toContainText('Select Refresh sales to retry');
  await expect(page.locator('#ws-results')).toBeEmpty();await expect(page.locator('#ws-refresh')).toBeEnabled();
  await page.locator('#ws-refresh').click();
@@ -178,8 +193,8 @@ test('first-load timeout is actionable and a changed marketplace cancels stale s
  await expect(page.locator('#ws-status')).toContainText('TikTok Shop · Checked');
  await expect(page.locator('#ws-results>.ws-headline')).toContainText('$42.00');await expect(page.locator('#ws-results')).not.toContainText('$999.00');
  await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#ws-refresh').click();await page.locator('#weekly-sales-report>summary').click();
- assert.equal(await page.evaluate(()=>weeklyRequests.at(-1).signal.aborted),true);
  await expect(page.locator('#ws-results')).toHaveAttribute('aria-busy','false');
+ assert.equal(await page.evaluate(()=>weeklyRequests.at(-1).signal.aborted),true);
 });
 for (const width of [320,390,430,768,1366]) test(`Dashboard at ${width}px: usable summaries, navigation, filters and reports`, async t => {
   const page = await open(t,width);

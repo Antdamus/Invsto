@@ -216,6 +216,27 @@ test('weekly report revises the original ET week, separates cancellation and ref
   assert.deepEqual({...afterPlan,as_of:null,cutoff:null},{...beforePlan,as_of:null,cutoff:null});
   const config=(await one("select proconfig from pg_proc where oid='get_weekly_sales_for_market(date,text)'::regprocedure")).proconfig;
   assert.ok(config.includes('statement_timeout=25s'));
+  const beforeShared={};
+  for(const market of ['all','ebay','tiktok','whatnot'])
+   beforeShared[market]=(await one("select get_weekly_sales_for_market('2025-06-01',$1) r",[market])).r;
+  const scopedBefore=(await db.query("select * from weekly_sales_proceeds_scoped('2025-06-01','2025-07-01',array['e1','e2']) order by market,order_number")).rows;
+  await db.exec(await readFile(new URL('../supabase/migrations/20261127210000_dashboard_report_shared_calculation.sql',import.meta.url),'utf8'));
+  for(const market of Object.keys(beforeShared)){
+   const shared=(await one("select get_weekly_sales_for_market('2025-06-01',$1) r",[market])).r;
+   assert.deepEqual({...shared,as_of:null,cutoff:null},{...beforeShared[market],as_of:null,cutoff:null},market+' uses the same financial results');
+  }
+  assert.deepEqual((await db.query("select * from weekly_sales_proceeds_scoped('2025-06-01','2025-07-01',array['e1','e2']) order by market,order_number")).rows,scopedBefore);
+  for(const helper of ['weekly_sales_proceeds_from_rows(date,date,text[],jsonb,text)','weekly_sales_order_rows_for_market(date,date,text[],text)'])
+   assert.equal((await one("select has_function_privilege('authenticated',$1,'execute') allowed",[helper])).allowed,false);
+  // A broken eBay finance payload must not prevent opening another marketplace.
+  const savedRaw=(await one("select raw_payload from ebay_orders where id='a'")).raw_payload;
+  await db.exec("update ebay_orders set raw_payload=jsonb_set(raw_payload,'{ebayFinance}','{\"transactions\":{}}') where id='a'");
+  try{
+   for(const market of ['tiktok','whatnot']){
+    const isolated=(await one("select get_weekly_sales_for_market('2025-06-01',$1) r",[market])).r;
+    assert.deepEqual({...isolated,as_of:null,cutoff:null},{...beforeShared[market],as_of:null,cutoff:null});
+   }
+  }finally{await db.query("update ebay_orders set raw_payload=$1 where id='a'",[JSON.stringify(savedRaw)]);}
   const history = async numbers => (await one('select get_order_history_financials($1) r',[numbers])).r;
   for (const [id,pay,earnings,refunds] of [['hp','PAID',95,0],['hz','PAID',0,0],['hr','FULLY_REFUNDED',-3,110],['hc','PAID',0,100]]) {
    const raw={orderPaymentStatus:pay,orderCancelStatus:id==='hc'?'CANCELED':undefined,

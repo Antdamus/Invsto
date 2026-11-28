@@ -155,7 +155,7 @@
   connect.onclick=async()=>{connect.disabled=true;try{const {data,error}=await client.functions.invoke('ebay-weekly-earnings',{body:{action:'connect'}});if(error)throw error;
    if(data.url&&new URL(data.url).origin==='https://auth.ebay.com'){location.assign(data.url);return;}if(!data.ok)throw Error();await earningsStatus();load();
   }catch{earnStatus.textContent='Could not start eBay authorization. Try again.';}finally{connect.disabled=false;}};
-  let lastReport=null,requestController=null;
+  let lastReport=null,requestController=null,requestKey=null;
   const actionNotice=$('ws-manual-actions');
   const checkActions=window.WeeklyEbayActions?.init(actionNotice,client,()=>month.value,()=>{if(panel.open)load();})||(()=>{});
   function sourceTimes(data){
@@ -174,13 +174,14 @@
    ].filter(Boolean).join(' ');
    el.replaceChildren(summary,list,note,status);
   }
-  async function load(){
+  async function load({reusePending=false}={}){
+   if(reusePending&&requestController&&requestKey===market.value+'/'+month.value)return;
    const version=++seq;requestController?.abort();requestController=null;
    $('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');
    if(!panel.open||document.hidden)return;
    month.max=etMonth();if(!manualMonth)month.value=month.max;
    if(!/^\d{4}-\d{2}$/.test(month.value)||month.value>month.max||month.value<'2000-01'){$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);$('ws-status').textContent='Choose the current month or a past month.';return;}
-   const controller=requestController=new AbortController();
+   const controller=requestController=new AbortController();requestKey=market.value+'/'+month.value;
    $('ws-refresh').disabled=true;$('ws-results').setAttribute('aria-busy','true');
    $('ws-status').textContent='Checking marketplace records…';earningsStatus();
    try{
@@ -200,8 +201,8 @@
   panel.addEventListener('toggle',()=>{if(panel.open)load();else{seq++;requestController?.abort();requestController=null;$('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');}});month.onchange=()=>{manualMonth=true;$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);load();};
   market.onchange=()=>{$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);load();};
   $('ws-refresh').onclick=load;
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(panel.open)load();else checkActions();}});
-  setInterval(()=>{if(!document.hidden){if(panel.open)load();else checkActions();}},60000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(panel.open)load({reusePending:true});else checkActions();}});
+  setInterval(()=>{if(!document.hidden){if(panel.open)load({reusePending:true});else checkActions();}},60000);
   checkActions();
   if(location.hash==='#weekly-sales-report'){panel.open=true;panel.scrollIntoView({block:'start'});}
  }
