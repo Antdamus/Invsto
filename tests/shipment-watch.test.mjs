@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import {test,before,after,beforeEach} from 'node:test';
+import {readFile} from 'node:fs/promises';
+import {PGlite} from '@electric-sql/pglite';
+import {trackingEvent,providerError} from '../supabase/functions/shipment-watch/model.mjs';
+const worker='00000000-0000-4000-8000-000000000001',phone='00000000-0000-4000-8000-000000000002',other='00000000-0000-4000-8000-000000000003';
+const oid='10000000-0000-4000-8000-000000000001',lid='20000000-0000-4000-8000-000000000001',track='9400100000001234567890';
+let db;
+before(async()=>{
+ db=new PGlite();
+ // Reuse the scan-gate's small schema fixture so the real checkout guard runs here too.
+ const source=await readFile(new URL('./shipping-label-scan-database.test.mjs',import.meta.url),'utf8');
+ const fixture=source.match(/await db\.exec\(`([\s\S]*?)`\);/)[1].replaceAll('${worker}',worker).replaceAll('${phone}',phone).replaceAll('${other}',other);
+ await db.exec(fixture);
+ await db.exec(`create role service_role;create table employees(user_id uuid,role text,active boolean);
+ insert into employees values('${worker}','worker',true),('${other}','admin',true);
+ create table task_notifications(id uuid default gen_random_uuid(),recipient_user_id uuid,source text check(source in('order','team','return')),task_id uuid,notification_type text check(notification_type in('task_assigned','customer_issue_sync')),title text,body text,priority text,metadata jsonb,read_at timestamptz,created_at timestamptz default now());
+ create function notification_inbox(text,text,integer) returns jsonb language sql as $$select '{}'::jsonb$$;`);
+ await db.exec(await readFile(new URL('../supabase/migrations/20261127160000_shipping_label_scan_gate.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128010000_shipment_watch.sql',import.meta.url),'utf8'));
+ await db.exec(`create schema vault;create table vault.decrypted_secrets(id uuid primary key default gen_random_uuid(),decrypted_secret text);
+ create function vault.create_secret(text,text,text) returns uuid language plpgsql as $$declare sid uuid;begin insert into vault.decrypted_secrets(decrypted_secret) values($1) returning id into sid;return sid;end$$;
+ create function vault.update_secret(uuid,text) returns void language sql as $$update vault.decrypted_secrets set decrypted_secret=$2 where id=$1$$;
+ create schema net;create function net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds integer) returns bigint language sql as $$select 1::bigint$$;
+ create schema cron;create function cron.schedule(text,text,text) returns bigint language sql as $$select 1::bigint$$;`);
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128011000_shipment_watch_service.sql',import.meta.url),'utf8'));
+});
+after(()=>db?.close());
+beforeEach(async()=>{
+ await db.exec(`reset role;set test.staff='yes';set test.actor='${worker}';truncate shipment_watch_events,shipment_watch_items,shipment_watch_packages,task_notifications,shipping_label_scan_checks,shipping_label_scan_attempts,shipping_label_scan_sessions,shipping_label_scan_index,ebay_order_lines,ebay_orders cascade;
+ update shipment_watch_settings set enabled=false,secret_id=null,monthly_limit=1000,business_days=1,dispatch_token=null,claimed=false,lease_until=null;
+ insert into ebay_orders values('${oid}','11-11111-11111','sample-buyer','Sample Customer','label.pdf','{"trackingNumber":"${track}"}','{}');
+ insert into ebay_order_lines(id,order_id,item_title) values('${lid}','${oid}','Sample ring');`);
+});
+const val=async(sql,args=[])=>(await db.query(sql,args)).rows[0].value;
+const pack=async()=>{
+ const sid=await val("select begin_shipping_label_scan('ebay',array[$1]) value",[lid]);
+ await db.query('select verify_shipping_label_scan($1,$2)',[sid,track]);
+ await db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}'`);
+ return await val('select id value from shipment_watch_packages limit 1');
+};
+const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),...event}]);
+
+test('normal closure atomically adds the exact scanned package and excludes unrelated labels',async()=>{
+ const id=await pack();assert.ok(id);
+ const data=await val('select shipment_watch_list() value');assert.equal(data.total,1);
+ assert.equal(data.packages[0].items[0].order_number,'11-11111-11111');
+ assert.equal(data.packages[0].tracking_number,track);assert.equal(data.packages[0].state,'unverified');assert.equal(data.settings.connected,false);
+ assert.equal(data.packages[0].items[0].quantity,1);
+ assert.equal(JSON.stringify(data).includes('destination'),false);
+});
+test('failed closure does not register a package and raw API closure is not guessed as verified packing',async()=>{
+ await assert.rejects(db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}'`),/Scan and match/);
+ await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}'`);
+ assert.equal(await val('select count(*)::int value from shipment_watch_packages'),0);
+});
+test('shared label deduplicates separate closed lines without losing item links',async()=>{
+ await pack();const second='20000000-0000-4000-8000-000000000002';
+ await db.exec(`insert into ebay_order_lines(id,order_id,item_title) values('${second}','${oid}','Second ring')`);
+ const sid=await val("select begin_shipping_label_scan('ebay',array[$1]) value",[second]);await db.query('select verify_shipping_label_scan($1,$2)',[sid,track]);
+ await db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${second}'`);
+ assert.equal(await val('select count(*)::int value from shipment_watch_packages'),1);assert.equal(await val('select count(*)::int value from shipment_watch_items'),2);
+});
+test('deadline is the next business evening and handles daylight-saving weekends',async()=>{
+ assert.equal(await val("select shipment_watch_due('2026-11-27 21:00Z',1)='2026-12-01 01:00:00Z'::timestamptz value"),true);
+ assert.equal(await val("select shipment_watch_due('2026-03-06 21:00Z',1)='2026-03-10 00:00:00Z'::timestamptz value"),true);
+});
+test('only fresh carrier pre-transit can produce a no-scan overdue alert; warnings deduplicate',async()=>{
+ const id=await pack();await db.exec("update shipment_watch_packages set due_at=now()-interval '1 hour'");
+ await db.exec('select shipment_watch_alerts()');
+ assert.equal(await val("select count(*)::int value from task_notifications where title='Closed package needs a tracking check'"),2);
+ await apply(id,{});assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'overdue');
+ await db.exec('select shipment_watch_alerts();select shipment_watch_alerts()');
+ assert.equal(await val('select count(*)::int value from task_notifications'),2);
+ await db.exec("update shipment_watch_packages set last_checked_at=now()-interval '13 hours'");
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+});
+test('acceptance survives stale events and resolves the outstanding alert',async()=>{
+ const id=await pack();await db.exec("update shipment_watch_packages set due_at=now()-interval '1 hour'");await apply(id,{});await db.exec('select shipment_watch_alerts()');
+ const now=new Date().toISOString();await apply(id,{status:'TRANSIT',status_at:now,accepted_at:now});
+ await apply(id,{status:'PRE_TRANSIT',status_at:new Date(Date.now()-3600000).toISOString()});await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'moving');
+ assert.equal(await val('select count(*)::int value from task_notifications where read_at is null'),0);
+ await assert.rejects(apply(id,{tracking_number:'wrong'}),/identity mismatch/);
+});
+test('unknown does not claim a scan; impossible dates do not mark delivered',async()=>{
+ const id=await pack();await apply(id,{status:'UNKNOWN',status_at:null});assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+ await apply(id,{status:'DELIVERED',status_at:'2099-01-01T00:00:00Z',delivered_at:'2099-01-01T00:00:00Z'});
+ assert.equal(await val('select delivered_at value from shipment_watch_packages'),null);
+});
+test('paid registrations require connection and enablement, reserve quota once, and never silently retry POST',async()=>{
+ await pack();assert.deepEqual(await val('select shipment_watch_jobs() value'),[]);
+ await db.exec("update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid(),monthly_limit=1");
+ const jobs=await val('select shipment_watch_jobs() value');assert.equal(jobs.length,1);assert.equal(jobs[0].mode,'register');
+ await db.exec('update shipment_watch_packages set next_check_at=now()');assert.equal((await val('select shipment_watch_jobs() value'))[0].mode,'poll');
+ await db.exec("insert into shipment_watch_packages(tracking_number,carrier,packed_at,due_at) values('9400100000009876543210','usps',now(),now())");
+ assert.deepEqual(await val('select shipment_watch_jobs() value'),[]);assert.match(await val("select last_error value from shipment_watch_packages where tracking_number<>'"+track+"'"),/Monthly tracking limit/);
+});
+test('roles cannot forge scans or inspect credentials; stopping requires an administrator and reason',async()=>{
+ const id=await pack();await assert.rejects(db.query("select shipment_watch_action($1,'stop','replaced label')",[id]),/Administrator/);
+ await db.exec(`set test.actor='${other}'`);await db.query("select shipment_watch_action($1,'stop','Label voided and replaced')",[id]);
+ assert.equal((await val('select shipment_watch_list() value')).total,0);
+ assert.equal((await val("select shipment_watch_list('stopped') value")).packages[0].state,'stopped');
+});
+test('browser roles cannot mutate package facts or call service-only processing',async()=>{
+ const id=await pack();await db.exec('set role authenticated');
+ await assert.rejects(db.query('select shipment_watch_apply($1,$2)',[id,{}]),/permission denied/);
+ await assert.rejects(db.exec('select * from shipment_watch_settings'),/permission denied/);
+ await assert.rejects(db.exec('select shipment_watch_credentials()'),/permission denied/);
+ assert.equal((await val('select shipment_watch_list() value')).total,1);
+ await db.exec("set test.staff='no'");await assert.rejects(val('select shipment_watch_list() value'),/staff access/);
+});
+
+test('only admins can configure limits; service credentials stay private; scheduler tokens are single use',async()=>{
+ await db.exec('set role authenticated');await assert.rejects(db.exec('select shipment_watch_control(true,800,1)'),/Administrator/);
+ await db.exec(`set test.actor='${other}'`);await assert.rejects(db.exec('select shipment_watch_control(true,800,1)'),/Connect Shippo/);
+ await db.exec('reset role');await db.query('select shipment_watch_connect($1,$2)',['invented-test-key',other]);
+ assert.equal((await val('select shipment_watch_credentials() value')).key,'invented-test-key');
+ await db.exec('set role authenticated;select shipment_watch_control(true,800,1);reset role');
+ const token=await val('select dispatch_token value from shipment_watch_settings');assert.ok(token);
+ assert.equal(await val('select shipment_watch_claim($1) value',[token]),true);
+ assert.equal(await val('select shipment_watch_claim($1) value',[token]),false);
+ assert.equal(await val("select shipment_watch_claim('00000000-0000-4000-8000-000000000000') value"),false);
+});
+test('TikTok and Whatnot verified closures start the same package watch',async()=>{
+ await db.exec(`insert into tiktok_orders values('${oid}','500000000001','tk-buyer','TikTok Customer');insert into tiktok_order_lines(id,order_id,title,tracking_number) values('${lid}','${oid}','Ring','9400100000009999999999');
+ insert into tiktok_order_documents(order_id,kind,path,tracking_number) values('${oid}','label','tk.pdf','9400100000009999999999');
+ insert into whatnot_orders values('wn-order','wn-buyer','sample','Whatnot Customer');insert into whatnot_order_lines(id,order_id,title,tracking_number,shipment_id,shipment_status) values('wn-line','wn-order','Pendant','1Z0000000000000001','ship-a','label_generated');`);
+ let sid=await val("select begin_shipping_label_scan('tiktok',array[$1]) value",[lid]);await db.query('select verify_shipping_label_scan($1,$2)',[sid,'9400100000009999999999']);await db.exec(`update tiktok_order_lines set fulfilled_at=now() where id='${lid}'`);
+ sid=await val("select begin_shipping_label_scan('whatnot',array['wn-line']) value");await db.query('select verify_shipping_label_scan($1,$2)',[sid,'1Z0000000000000001']);await db.exec("update whatnot_order_lines set work_state='completed' where id='wn-line'");
+ const data=await val('select shipment_watch_list() value');assert.equal(data.total,2);assert.deepEqual(data.packages.map(p=>p.items[0].platform).sort(),['tiktok','whatnot']);
+});
+
+test('Shippo parsing accepts carrier possession, rejects manifests and mismatched/test identities',()=>{
+ const expected={tracking_number:track,carrier:'usps'},status_date='2026-11-28T10:00:00Z';
+ const data={...expected,tracking_status:{status:'PRE_TRANSIT',status_date},tracking_history:[]};
+ assert.equal(trackingEvent(data,expected).accepted_at,null);
+ assert.equal(trackingEvent({...data,tracking_status:{status:'PRE_TRANSIT',status_date,substatus:{code:'package_accepted'}}},expected).accepted_at,'2026-11-28T10:00:00.000Z');
+ assert.equal(trackingEvent({...data,tracking_status:{status:'DELIVERED'}},expected).status,'UNKNOWN');
+ assert.throws(()=>trackingEvent({...data,test:true},expected),/identity/);
+ assert.throws(()=>trackingEvent({...data,carrier:'ups'},expected),/identity/);
+ assert.match(providerError(403),/authorization/);assert.match(providerError(429),/rate limit/);
+});
