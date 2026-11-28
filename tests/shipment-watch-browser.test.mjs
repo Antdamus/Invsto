@@ -5,7 +5,7 @@ import {readFile,mkdir} from 'node:fs/promises';
 import {chromium,webkit,expect} from '@playwright/test';
 let server,origin,browser,calls,admin,enabled;
 const root=new URL('../',import.meta.url),id='10000000-0000-4000-8000-000000000001';
-const packageRow=(state='overdue',n=0)=>({id:n?'10000000-0000-4000-8000-000000000002':id,tracking_number:n?'9400100000009876543210':'9400100000001234567890',carrier:'usps',packed_at:'2026-11-24T18:30:00Z',due_at:'2026-11-26T01:00:00Z',last_checked_at:'2026-11-28T12:00:00Z',state,items:[{order_number:'11-11111-11111',platform:'ebay',customer:n?'Morgan Sample':'Jordan Sample',buyer:'sample-buyer',title:'Gold ring · size 7',quantity:2,closed_at:'2026-11-24T18:30:00Z'}]});
+const packageRow=(state='overdue',n=0)=>({id:n?'10000000-0000-4000-8000-000000000002':id,tracking_number:n?'9400100000009876543210':'9400100000001234567890',carrier:'usps',packed_at:'2026-11-24T18:30:00Z',due_at:n?'2026-11-26T01:00:00Z':'2026-11-25T23:59:59Z',due_source:n?'calculated':'ebay',last_checked_at:'2026-11-28T12:00:00Z',state,items:[{order_number:'11-11111-11111',platform:'ebay',customer:n?'Morgan Sample':'Jordan Sample',buyer:'sample-buyer',title:'Gold ring · size 7',quantity:2,closed_at:'2026-11-24T18:30:00Z'}]});
 before(async()=>{
  await mkdir(new URL('../output/shipment-watch/',import.meta.url),{recursive:true});
  server=createServer(async(req,res)=>{
@@ -30,8 +30,11 @@ beforeEach(()=>{calls=[];admin=true;enabled=false;});
 async function pageFor(engine=browser,width=1280){const context=await engine.newContext({viewport:{width,height:900}}),page=await context.newPage();await page.route('https://cdn.jsdelivr.net/**',r=>r.fulfill({body:''}));await page.goto(origin+'/shipment-watch.html');await expect(page.getByRole('heading',{name:'Jordan Sample',exact:true})).toBeVisible();return{page,context};}
 test('desktop distinguishes no scan from not checked and opens exact package evidence',async()=>{
  const {page,context}=await pageFor();await expect(page.getByText('No scan · overdue',{exact:true}).last()).toBeVisible();await expect(page.locator('#watch-packages').getByText('Not yet checked',{exact:true})).toBeVisible();
+ await expect(page.locator('#watch-packages')).toContainText('eBay ship-by deadline');await expect(page.locator('#watch-packages')).toContainText('Invsto fallback deadline');
+ await expect(page.locator('#watch-packages')).toContainText('Nov 25, 6:59 PM ET');await expect(page.locator('#watch-packages')).not.toContainText('First scan due');
  await page.screenshot({path:'output/shipment-watch/desktop.png',fullPage:true});await page.locator('[data-package]').first().click();
  await expect(page.locator('#watch-detail')).toBeVisible();assert.match(await page.getByRole('link',{name:'Open order history & evidence'}).getAttribute('href'),/orderHistorySearch=11-11111-11111/);
+ await expect(page.locator('#watch-detail')).toContainText('earliest deadline applies');await expect(page.locator('#watch-detail')).toContainText('eBay ship-by deadline');
  await page.locator('#watch-note').fill('Pickup bin checked <script>alert(1)</script>');await page.getByRole('button',{name:'Add note',exact:true}).click();
  await expect(page.locator('#watch-events')).toContainText('<script>alert(1)</script>');assert.equal(await page.locator('#watch-events script').count(),0);await context.close();
 });

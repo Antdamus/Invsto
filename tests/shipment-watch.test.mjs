@@ -5,7 +5,7 @@ import {PGlite} from '@electric-sql/pglite';
 import {trackingEvent,providerError} from '../supabase/functions/shipment-watch/model.mjs';
 const worker='00000000-0000-4000-8000-000000000001',phone='00000000-0000-4000-8000-000000000002',other='00000000-0000-4000-8000-000000000003';
 const oid='10000000-0000-4000-8000-000000000001',lid='20000000-0000-4000-8000-000000000001',track='9400100000001234567890';
-let db;
+let db,backfilledDeadline;
 before(async()=>{
  db=new PGlite();
  // Reuse the scan-gate's small schema fixture so the real checkout guard runs here too.
@@ -32,6 +32,13 @@ before(async()=>{
  await db.exec(await readFile(new URL('../supabase/migrations/20261128020000_shipment_watch_history.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261128030000_shipment_watch_ebay_recovery.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261128040000_shipment_watch_ebay_verification.sql',import.meta.url),'utf8'));
+ await db.exec(`alter table ebay_orders add column ship_by_date timestamptz;
+ insert into ebay_orders(id,order_number,ship_by_date) values('${oid}','11-11111-11111','2026-10-05T23:59:59Z');
+ insert into shipment_watch_packages(id,tracking_number,carrier,packed_at,due_at,source,accepted_at,delivered_at,stopped_at,stop_reason)
+ values('${oid}','${track}','usps','2026-10-08T00:00Z','2026-10-10T00:00Z','historical','2026-10-09T00:00Z','2026-10-12T00:00Z','2026-10-13T00:00Z','Original evidence retained');
+ insert into shipment_watch_items(package_id,line_id,platform,order_id,order_number,quantity,closed_at) values('${oid}','legacy','ebay','${oid}','11-11111-11111',1,'2026-10-08');`);
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128050000_shipment_watch_ebay_deadlines.sql',import.meta.url),'utf8'));
+ backfilledDeadline=(await db.query('select to_jsonb(p) as value from shipment_watch_packages p')).rows[0].value;
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -72,6 +79,67 @@ test('shared label deduplicates separate closed lines without losing item links'
 test('deadline is the next business evening and handles daylight-saving weekends',async()=>{
  assert.equal(await val("select shipment_watch_due('2026-11-27 21:00Z',1)='2026-12-01 01:00:00Z'::timestamptz value"),true);
  assert.equal(await val("select shipment_watch_due('2026-03-06 21:00Z',1)='2026-03-10 00:00:00Z'::timestamptz value"),true);
+});
+
+test('migration backfills old packages without altering carrier or stopped evidence',()=>{
+ assert.equal(new Date(backfilledDeadline.due_at).toISOString(),'2026-10-05T23:59:59.000Z');
+ assert.equal(backfilledDeadline.due_source,'ebay');
+ assert.equal(new Date(backfilledDeadline.fallback_due_at).toISOString(),'2026-10-10T00:00:00.000Z');
+ assert.equal(new Date(backfilledDeadline.delivered_at).toISOString(),'2026-10-12T00:00:00.000Z');
+ assert.equal(new Date(backfilledDeadline.accepted_at).toISOString(),'2026-10-09T00:00:00.000Z');
+ assert.equal(backfilledDeadline.stop_reason,'Original evidence retained');
+ assert.equal(new Date(backfilledDeadline.stopped_at).toISOString(),'2026-10-13T00:00:00.000Z');
+});
+
+test('late verified closure keeps the exact eBay deadline rather than giving a new business day',async()=>{
+ await db.exec("update ebay_orders set ship_by_date=now()-interval '2 days'");
+ const id=await pack();
+ assert.equal(await val('select p.due_at=o.ship_by_date and p.fallback_due_at>p.due_at and p.due_source=\'ebay\' value from shipment_watch_packages p cross join ebay_orders o'),true);
+ await apply(id,{});assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'overdue');
+ assert.equal(await val('select accepted_at value from shipment_watch_packages'),null);
+});
+
+test('shared package uses earliest linked eBay deadline and recalculates after link removal',async()=>{
+ await db.exec("update ebay_orders set ship_by_date='2026-11-30T23:59:59Z'");await pack();
+ const oid2='10000000-0000-4000-8000-000000000002';
+ await db.exec(`insert into ebay_orders(id,order_number,ship_by_date) values('${oid2}','22-22222-22222','2026-11-26T12:34:56Z'),('10000000-0000-4000-8000-000000000003','33-33333-33333','2026-10-01');
+ insert into shipment_watch_items(package_id,line_id,platform,order_id,quantity,closed_at) select id,'second-order','ebay','${oid2}',1,now() from shipment_watch_packages;`);
+ assert.equal(await val("select due_at='2026-11-26T12:34:56Z'::timestamptz value from shipment_watch_packages"),true);
+ await db.exec("delete from shipment_watch_items where line_id='second-order'");
+ assert.equal(await val("select due_at='2026-11-30T23:59:59Z'::timestamptz value from shipment_watch_packages"),true);
+});
+
+test('platform sync updates deadlines, clears premature alerts and reopens them when due again',async()=>{
+ const id=await pack();await db.exec("update ebay_orders set ship_by_date=now()-interval '1 hour'");await apply(id,{});await db.exec('select shipment_watch_alerts()');
+ assert.equal(await val("select count(*)::int value from task_notifications where read_at is null and body like '%eBay ship-by%'"),2);
+ await db.exec("update ebay_orders set ship_by_date=now()+interval '2 days';select shipment_watch_alerts()");
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'awaiting');
+ assert.equal(await val("select count(*)::int value from task_notifications where read_at is null"),0);
+ assert.equal(await val("select count(*)::int value from task_notifications where metadata->>'resolved'='true'"),2);
+ await db.exec("update ebay_orders set ship_by_date=now()-interval '1 minute';select shipment_watch_alerts();select shipment_watch_alerts()");
+ assert.equal(await val('select count(*)::int value from task_notifications'),2);
+ assert.equal(await val('select count(*)::int value from task_notifications where read_at is null'),2);
+});
+
+test('missing platform dates retain the original fallback policy and do not borrow unrelated orders',async()=>{
+ await pack();const original=await val('select fallback_due_at::text value from shipment_watch_packages');
+ assert.equal(await val('select due_source value from shipment_watch_packages'),'calculated');
+ await db.exec("update shipment_watch_settings set business_days=5;update ebay_orders set ship_by_date='2026-12-01T12:00:00Z'");
+ assert.equal(await val('select due_source value from shipment_watch_packages'),'ebay');
+ await db.exec('update ebay_orders set ship_by_date=null');
+ assert.equal(await val('select due_at::text value from shipment_watch_packages'),original);
+ assert.equal(await val('select due_source value from shipment_watch_packages'),'calculated');
+ await db.exec('set role authenticated');
+ await assert.rejects(db.exec(`select shipment_watch_refresh_deadline('${oid}')`),/permission denied/);
+});
+
+test('historical import uses the platform deadline even if shipment was recorded later',async()=>{
+ await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1,fulfilled_at='2026-11-09' where id='${lid}';
+ update ebay_orders set shipped_on_date='2026-11-09',ship_by_date='2026-11-05T17:45:12Z' where id='${oid}'`);
+ await importHistory();await importHistory();
+ assert.equal(await val("select due_at='2026-11-05T17:45:12Z'::timestamptz and due_source='ebay' value from shipment_watch_packages"),true);
+ assert.equal(await val('select count(*)::int value from shipment_watch_items'),1);
+ assert.equal(await val('select count(*)::int value from shipping_label_scan_checks'),0);
 });
 test('only fresh carrier pre-transit can produce a no-scan overdue alert; warnings deduplicate',async()=>{
  const id=await pack();await db.exec("update shipment_watch_packages set due_at=now()-interval '1 hour'");
