@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
+import {verifyShipmentFinancials} from './shipment-watch-financial-fixture.mjs';
 
 test('weekly report revises the original ET week, separates cancellation and refund, and withholds uncertain sales',async()=>{
  const db=new PGlite(),one=async(sql,args=[])=>(await db.query(sql,args)).rows[0];
@@ -259,6 +260,7 @@ test('weekly report revises the original ET week, separates cancellation and ref
   assert.equal((await history(['hp']))[0].earnings,null);
   assert.deepEqual(await history([]),[]);
   await assert.rejects(history(Array(5001).fill('hp')),/Too many orders/);
+  await verifyShipmentFinancials(db);
   await db.exec("update employees set role='employee';set role authenticated");await assert.rejects(history(['hp']),/admin access/i);
   await db.exec("reset role;update employees set active=false;set role authenticated");await assert.rejects(report(),/admin access/i);
   await assert.rejects(history(['hp']),/admin access/i);

@@ -54,6 +54,20 @@ Stopping live monitoring pauses outgoing registration/polling; already registere
 
 ## Verification
 
+### Values, buyer reports and transit filters
+
+Shipment Watch loads a complete lightweight index before paginating, so value, first-scan date and elapsed-transit sorting applies to the entire matching result. Financial evidence loads separately in batches of at most 50 orders with three concurrent requests; carrier records stay usable during that work. The overview deduplicates orders across split/replacement labels and counts each linked order once. Card values describe the **whole linked orders**, not a fabricated allocation to individual packages. USD net item values and earnings reuse the dashboard/history reconciliation, including refunds, cancellations, incomplete deductions and negative earnings. Missing values remain unverified and are excluded from value ranges; unknown values sort last.
+
+Financial data and value controls retain the existing active-administrator restriction. eBay funds labels reuse saved Finance API / Seller Hub evidence and exact payout references: on hold, processing, available for payout, payout initiated, paid out, mixed or unconfirmed. Release to an eBay balance does not establish a bank payout, delivery or retained earnings after refunds. Detail records show the saved payment source and check time. TikTok and Whatnot reuse their dashboard values and refund-feed coverage; their funds status stays unconfirmed without verified payment evidence.
+
+Buyer usernames appear below the name and copy on tap, with a visible success/failure indication. eBay's Full history report opens the existing complete buyer report, including its print/PDF controls. Other marketplace links open the buyer's history and existing report tools.
+
+First carrier scan date ranges use New York calendar dates. The live elapsed counter shows days and hours for accepted, undelivered, unstopped packages; its clock measures calendar hours and does not reset on later movement. Delivered or stopped records have no active transit clock. The **In transit · over 8 days** group requires strictly more than 192 elapsed hours from acceptance, and excludes unscanned/delivered/stopped records. It can overlap the no-movement group; it does not alter carrier status or assert that a package is lost. Selected overview tiles use a check mark, dark background, outline and `aria-pressed`; the current view also appears as text and stays synchronized with the dropdown.
+
+`node --test tests/shipment-watch-money.test.mjs tests/weekly-marketplace-sales.test.mjs tests/shipment-watch-browser.test.mjs`
+
+The weekly financial database suite calls `tests/shipment-watch-financial-fixture.mjs` against the real shared calculations and the new read-only RPCs. It verifies refunds, zero/negative earnings, payment evidence, permissions, global indexing and the eight-day cutoff.
+
 `node --test tests/shipment-watch.test.mjs tests/shipping-label-scan-database.test.mjs`
 
 `node --test tests/shipment-watch-browser.test.mjs`
