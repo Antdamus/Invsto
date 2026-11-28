@@ -30,6 +30,7 @@ before(async()=>{
  alter table whatnot_orders add column purchased_at timestamptz,add column cancelled_at timestamptz;
  alter table whatnot_order_lines add column completed_at timestamptz,add column carrier text;`);
  await db.exec(await readFile(new URL('../supabase/migrations/20261128020000_shipment_watch_history.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128030000_shipment_watch_ebay_recovery.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -181,4 +182,41 @@ test('Whatnot history uses purchase dates, not recent imports, and recognizes ex
  insert into whatnot_order_lines(id,order_id,title,quantity,tracking_number,shipment_status,work_state,carrier) values('old-line','old','Old ring',1,'9400100000001111111111','delivered','external_history','usps'),('new-line','current','New ring',1,'9400100000002222222222','delivered','external_history','usps');`);
  await importHistory();assert.equal(await val('select count(*)::int value from shipment_watch_packages'),1);assert.equal(await val('select marketplace_delivered value from shipment_watch_packages'),true);
  assert.equal(await val('select tracking_number value from shipment_watch_packages'),'9400100000002222222222');
+});
+
+const recoveryEvidence=(fulfillments=[{shipmentTrackingNumber:'123456789012',shippingCarrierCode:'FedEx',lineItems:[{lineItemId:'sample-line'}]}])=>({checkedAt:new Date().toISOString(),results:[{orderNumber:'11-11111-11111',orderFulfillmentStatus:'FULFILLED',lineItems:[{lineItemId:'sample-line',quantity:1}],fulfillments}]});
+const recover=ev=>val("select recover_shipment_watch_ebay_tracking($1,'2026-10-01T04:00:00Z','2026-12-01T05:00:00Z') value",[ev]);
+async function missingHistory(){
+ await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1,fulfilled_at='2026-11-05' where id='${lid}';update ebay_orders set label_metadata='{}',label_file_path=null,label_uploaded_at='2026-11-05' where id='${oid}'`);
+ await importHistory();
+}
+test('eBay recovery fills only the exact missing order, preserves FedEx identity and clears its linked gap',async()=>{
+ await missingHistory();const ev=recoveryEvidence();const result=await recover(ev);assert.equal(result.recovered_orders,1);
+ assert.equal(await val('select tracking_number value from ebay_orders'),'123456789012');
+ assert.equal(await val('select carrier value from shipment_watch_packages'),'fedex');
+ assert.equal(await val('select count(*)::int value from shipment_watch_history_gaps'),0);
+ assert.equal(await val('select count(*)::int value from shipping_label_scan_sessions'),0);
+ assert.equal(await val('select accepted_at value from shipment_watch_packages'),null);
+ assert.equal(await val('select line_status value from ebay_order_lines'),'fulfilled');
+ assert.equal((await recover(ev)).recovered_orders,0);assert.equal(await val('select count(*)::int value from shipment_watch_items'),1);
+ await db.exec(`set test.actor='${worker}'`);assert.equal((await val('select shipment_watch_coverage() value')).recovered_orders,1);
+});
+test('eBay replacement labels stay unresolved and cannot start paid tracking',async()=>{
+ await missingHistory();const ev=recoveryEvidence([{shipmentTrackingNumber:track,shippingCarrierCode:'USPS',lineItems:[{lineItemId:'sample-line'}]},{shipmentTrackingNumber:'9400100000009876543210',shippingCarrierCode:'USPS',lineItems:[{lineItemId:'sample-line'}]}]);
+ assert.equal((await recover(ev)).orders_needing_review,1);assert.equal(await val('select tracking_number value from ebay_orders'),null);
+ assert.match(await val('select reason value from shipment_watch_history_gaps'),/multiple tracking numbers/);
+ await db.exec('update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid()');assert.deepEqual(await val('select shipment_watch_jobs() value'),[]);
+});
+test('eBay recovery rejects incomplete line coverage and never overwrites tracking added during the audit',async()=>{
+ await missingHistory();const ev=recoveryEvidence();ev.results[0].lineItems.push({lineItemId:'another-line',quantity:1});
+ assert.equal((await recover(ev)).orders_needing_review,1);assert.equal(await val('select tracking_number value from ebay_orders'),null);
+ await db.exec(`update ebay_orders set tracking_number='${track}'`);assert.equal((await recover(recoveryEvidence())).recovered_orders,0);
+ assert.equal(await val('select tracking_number value from ebay_orders'),track);
+});
+test('missing eBay tracking remains explicit; stale evidence and browser-forged recoveries are rejected',async()=>{
+ await missingHistory();const ev=recoveryEvidence([]);assert.equal((await recover(ev)).orders_without_usable_tracking,1);
+ assert.match(await val('select reason value from shipment_watch_history_gaps'),/no shipping fulfillment/);
+ await assert.rejects(recover({...ev,checkedAt:'2000-01-01T00:00:00Z'}),/Fresh eBay evidence/);
+ await db.exec('set role authenticated');await assert.rejects(recover(recoveryEvidence()),/permission denied/);
+ await assert.rejects(db.exec('select * from shipment_watch_ebay_recovery'),/permission denied/);
 });

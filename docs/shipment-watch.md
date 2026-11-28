@@ -21,6 +21,10 @@ Existing eBay all-line delivery evidence and Whatnot shipment delivery status ar
 
 The first user-requested audit covers October and November 2026, through the import time. Historical registrations consume the allowance in the month they are requested, not the original shipping month. This store approved 2,000 registrations per month, approximately $40 at the published external-tracking rate. Already-delivered packages and review gaps do not consume registrations. Initial historical records wait for their first carrier check (or one day without a result) before generating unavailable-tracking alerts.
 
+Missing eBay tracking can be recovered using the existing authenticated `ebay-order-sync` `shipmentsOnly` lookup and the service-only `recover_shipment_watch_ebay_tracking(evidence, from, to)` RPC. Evidence contains the lookup's `checkedAt` and `results`, must be fresh, and is retained in the private `shipment_watch_ebay_recovery` audit table. Only orders already on the tracking-gap list qualify. A single full tracking code must cover all the order's eBay line IDs, and eBay must report the order fulfilled. Existing local tracking and labels are never overwritten. Carrier identity from eBay is preserved, including FedEx numbers that cannot be identified from digits alone.
+
+The recovery links the exact code into historical coverage and removes a gap only after that association exists. Multiple/replacement labels, missing tracking, incomplete item coverage and unavailable lookups remain visible with the specific eBay finding. Recovery does not change order completion, inventory, photos or physical label-scan proof, and a shipping-fulfillment record never establishes carrier possession. The regular Shippo allowance applies to any newly registered recovered package.
+
 ## Shippo connection
 
 An Invsto administrator opens **Shippo settings**, pastes a live Shippo API token into the password field, and clicks **Connect Shippo**. The backend validates authentication with a read-only webhook request, stores the token in Supabase Vault, and creates a `track_updated` webhook with a secret URL token. Browser users cannot read the token back. Do not put live keys in repository files, issue comments, chat, or local storage.
@@ -36,6 +40,7 @@ Stopping live monitoring pauses outgoing registration/polling; already registere
 - `20261128010000_shipment_watch.sql`: package and item records; closure trigger; staff read/note RPCs; admin carrier/stop actions; notification deduplication; service-only event application and quota reservation.
 - `20261128011000_shipment_watch_service.sql`: Vault access, administrator controls, minute cron, and single-use scheduler tokens.
 - `20261128020000_shipment_watch_history.sql`: historical sources, import provenance, marketplace delivery, missing tracking coverage, and administrator label review.
+- `20261128030000_shipment_watch_ebay_recovery.sql`: audited recovery of missing eBay tracking, complete item coverage checks, explicit carrier identity, and unresolved label findings.
 - `shipment-watch` Edge Function: deploy with gateway JWT verification disabled because webhooks and scheduler calls are authenticated separately. It verifies a random webhook capability, a one-use scheduler token, or a valid administrator user JWT, depending on the request. No unauthenticated action can register tracking or access credentials.
 - Provider identity is checked against exact carrier/tracking. Test events are ignored. Older status events cannot undo newer events, and confirmed acceptance/delivery is preserved. Impossible/very old tracking dates require review. No shipping addresses or raw provider payloads are stored in watch records.
 

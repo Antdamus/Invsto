@@ -43,9 +43,9 @@
     const root=$('watch-history');root.hidden=!data?.runs?.length;if(root.hidden)return;
     const run=data.runs[0],end=new Date(Math.min(Date.parse(run.ends_at)-1,Date.parse(run.imported_at)));
     const day=value=>new Date(value).toLocaleDateString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',year:'numeric'});
-    $('watch-history-summary').textContent=`${day(run.starts_at)} – ${day(end)} · ${data.history_packages} packages reviewed · ${data.marketplace_delivered} already confirmed delivered by a marketplace`;
+    $('watch-history-summary').textContent=`${day(run.starts_at)} – ${day(end)} · ${data.history_packages} packages reviewed · ${data.marketplace_delivered} already confirmed delivered by a marketplace${data.recovered_orders?' · '+data.recovered_orders+' orders had tracking recovered from eBay':''}`;
     $('watch-history-review-count').textContent=`${data.review_count} labels need review`;
-    $('watch-gap-summary').textContent=`${data.gap_count} orders need a tracking number`;
+    $('watch-gap-summary').textContent=`${data.gap_count} orders need tracking review`;
     $('watch-gaps').innerHTML=(data.gaps||[]).map(g=>`<li><strong>${escape(g.customer||g.buyer||g.order_number)}</strong><small>${escape(market[g.platform])} · ${escape(g.order_number)} · ${escape(day(g.recorded_at))}</small><p>${escape(g.reason)}</p><a href="${escape(historyLink(g))}" target="_blank" rel="noopener">Open order &amp; saved evidence ↗</a></li>`).join('')||'<li>No missing tracking numbers in this review.</li>';
     $('watch-gap-prev').hidden=gapOffset===0;$('watch-gap-next').hidden=gapOffset+40>=data.gap_count;
     $('watch-gap-page').textContent=data.gap_count?`${gapOffset+1}–${Math.min(gapOffset+40,data.gap_count)} of ${data.gap_count}`:'';
