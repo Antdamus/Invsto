@@ -25,13 +25,15 @@ alter table public.shipping_label_scan_checks enable row level security;
 alter table public.shipping_label_scan_attempts enable row level security;
 revoke all on public.shipping_label_scan_sessions,public.shipping_label_scan_checks,public.shipping_label_scan_attempts from public,anon,authenticated;
 
-create function public.shipping_scan_clean(_code text) returns text language sql immutable set search_path='' as $$
- select upper(regexp_replace(regexp_replace(btrim(coalesce(_code,'')),'^\][A-Za-z0-9]{2}','',''), '[[:space:]\x1d-]','','g'));
+create function public.shipping_scan_clean(_code text) returns text language sql immutable as $$
+ select pg_catalog.upper(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.btrim(coalesce(_code,'')),'^\][A-Za-z0-9]{2}','',''), '[[:space:]\x1d-]','','g'));
 $$;
 create function public.shipping_scan_tracking(_code text) returns text language plpgsql immutable set search_path='' as $$
-declare c text:=public.shipping_scan_clean(_code); routed text;
+declare c text; routed text;
 begin
+ if _code ~ '^[A-Z0-9]{10,40}$' then c:=_code;else c:=public.shipping_scan_clean(_code);end if;
  if c !~ '^[A-Z0-9]{10,40}$' then return null;end if;
+ if left(c,3)<>'420' then return c;end if;
  routed:=substring(c from '^420(?:[0-9]{5}|[0-9]{9})(9[0-9]{19,21})$');
  return coalesce(routed,c);
 end$$;
@@ -81,19 +83,95 @@ create view public.shipping_label_scan_sources as
    where public.shipping_scan_tracking(l.tracking_number) is not null
     and exists(select 1 from regexp_split_to_table(coalesce(d.tracking_number,''),'[,;]') code
      where public.shipping_scan_tracking(code)=public.shipping_scan_tracking(l.tracking_number))
+ ), whatnot_labels as materialized (
+  -- Check only the lines actually named by a saved PDF. Building and searching
+  -- a PDF snapshot against every historical line makes the initial lookup slow.
+  select distinct f.path,l.id from public.whatnot_order_files f
+   cross join lateral unnest(f.line_ids) ids(id)
+   join public.whatnot_order_lines l on l.id=ids.id
+   where f.kind='label' and f.snapshot @> jsonb_build_array(jsonb_build_object('id',l.id,'quantity',l.quantity,'tracking_number',l.tracking_number))
  ), whatnot as (
   select distinct 'whatnot'::text platform,l.id line_id,o.id order_number,
    coalesce(nullif(o.buyer_id,''),nullif(lower(o.username),''),o.id) buyer,
    public.shipping_scan_tracking(code) tracking,
    coalesce(f.path,'shipment:'||l.shipment_id) label_ref
    from public.whatnot_order_lines l join public.whatnot_orders o on o.id=l.order_id
-   left join public.whatnot_order_files f on f.kind='label' and l.id=any(f.line_ids)
-    and f.snapshot @> jsonb_build_array(jsonb_build_object('id',l.id,'quantity',l.quantity,'tracking_number',l.tracking_number))
+   left join whatnot_labels f on f.id=l.id
    cross join lateral unnest(array[l.tracking_number,l.last_mile_tracking]) code
    where public.shipping_scan_tracking(code) is not null and (f.path is not null or
     (l.shipment_id is not null and l.replacement_shipment_id is null and l.shipment_status in('label_generated','dropped_off','in_transit','delivered')))
  ) select * from ebay union all select * from tiktok union all select * from whatnot;
 revoke all on public.shipping_label_scan_sources from public,anon,authenticated;
+
+-- Keep normalized label lookup separate from the much larger order history.
+-- Source edits update this index in the same transaction; phone polling and
+-- barcode checks never rebuild every marketplace's shipping metadata.
+create table public.shipping_label_scan_index (
+ platform text not null,line_id text not null,order_number text not null,buyer text not null,tracking text not null,label_ref text not null,
+ primary key(platform,line_id,tracking,label_ref)
+);
+create index shipping_label_scan_index_order on public.shipping_label_scan_index(platform,order_number);
+create index shipping_label_scan_index_tracking on public.shipping_label_scan_index(tracking);
+alter table public.shipping_label_scan_index enable row level security;
+revoke all on public.shipping_label_scan_index from public,anon,authenticated;
+
+create function public.refresh_shipping_label_scan_index(_platform text,_order_ids text[]) returns void
+language plpgsql security definer set search_path='' as $$
+declare nums text[];
+begin
+ if _platform='ebay' then select array_agg(order_number) into nums from public.ebay_orders where id=any(_order_ids::uuid[]);
+ elsif _platform='tiktok' then select array_agg(order_number) into nums from public.tiktok_orders where id=any(_order_ids::uuid[]);
+ elsif _platform='whatnot' then nums:=_order_ids;
+ else raise exception 'Unknown marketplace';end if;
+ if coalesce(cardinality(nums),0)=0 then return;end if;
+ delete from public.shipping_label_scan_index where platform=_platform and order_number=any(nums);
+ insert into public.shipping_label_scan_index select distinct * from public.shipping_label_scan_sources
+  where platform=_platform and order_number=any(nums);
+end$$;
+create function public.sync_shipping_label_scan_index() returns trigger
+language plpgsql security definer set search_path='' as $$
+declare n jsonb:='{}';o jsonb:='{}';ids text[]:='{}';v_lines text[]:='{}';p text:=split_part(tg_table_name,'_',1);keys text[];key text;changed boolean:=false;
+begin
+ if tg_op<>'DELETE' then n:=to_jsonb(new);end if;
+ if tg_op<>'INSERT' then o:=to_jsonb(old);end if;
+ if tg_table_name in('ebay_orders','tiktok_orders','whatnot_orders') then
+  keys:=array['id','order_number','buyer_username','buyer_id','username','label_file_path','label_metadata'];
+  ids:=array[n->>'id',o->>'id'];
+  if tg_op='DELETE' or n->>'order_number' is distinct from o->>'order_number' then
+   delete from public.shipping_label_scan_index where platform=p and order_number=coalesce(o->>'order_number',o->>'id');
+  end if;
+ elsif tg_table_name in('ebay_order_lines','tiktok_order_lines','whatnot_order_lines') then
+  keys:=array['id','order_id','quantity','tracking_number','last_mile_tracking','shipment_id','shipment_status','replacement_shipment_id'];
+  ids:=array[n->>'order_id',o->>'order_id'];
+  if tg_op='DELETE' or n->>'id' is distinct from o->>'id' or n->>'order_id' is distinct from o->>'order_id' then
+   delete from public.shipping_label_scan_index where platform=p and line_id=o->>'id';
+  end if;
+ elsif tg_table_name='ebay_order_label_events' then
+  keys:=array['order_ids','action','label_file_path','label_metadata','created_at'];
+  select array_agg(value) into ids from jsonb_array_elements_text(coalesce(n->'order_ids','[]')||coalesce(o->'order_ids','[]'));
+ elsif tg_table_name='tiktok_order_documents' then
+  if coalesce(n->>'kind','')<>'label' and coalesce(o->>'kind','')<>'label' then return null;end if;
+  keys:=array['order_id','kind','path','tracking_number'];ids:=array[n->>'order_id',o->>'order_id'];
+ else
+  if coalesce(n->>'kind','')<>'label' and coalesce(o->>'kind','')<>'label' then return null;end if;
+  keys:=array['kind','path','line_ids','snapshot'];
+  select array_agg(value) into v_lines from jsonb_array_elements_text(coalesce(n->'line_ids','[]')||coalesce(o->'line_ids','[]'));
+  select array_agg(distinct order_id) into ids from public.whatnot_order_lines where id=any(v_lines);
+ end if;
+ foreach key in array keys loop if n->key is distinct from o->key then changed:=true;exit;end if;end loop;
+ if changed then perform public.refresh_shipping_label_scan_index(p,array_remove(ids,null));end if;
+ return null;
+end$$;
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.ebay_orders for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.ebay_order_lines for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.ebay_order_label_events for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.tiktok_orders for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.tiktok_order_lines for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.tiktok_order_documents for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.whatnot_orders for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.whatnot_order_lines for each row execute function public.sync_shipping_label_scan_index();
+create trigger shipping_label_scan_index_sync after insert or update or delete on public.whatnot_order_files for each row execute function public.sync_shipping_label_scan_index();
+insert into public.shipping_label_scan_index select distinct * from public.shipping_label_scan_sources;
 
 -- Serialize label/destination edits with the completion check, including writes
 -- from another browser or an importer. No check-to-commit race is allowed.
@@ -101,8 +179,8 @@ create function public.lock_shipping_scan_orders(_platform text,_ids text[],_wri
 language plpgsql security definer set search_path='' as $$
 begin
  if _platform not in('ebay','tiktok','whatnot') then raise exception 'Unknown marketplace';end if;
- execute format('select id from public.%I where id::text=any($1) order by id for %s',
-  _platform||'_orders',case when _write then 'update' else 'share' end) using _ids;
+ execute format('select id from public.%I where id=any($1%s) order by id for %s',
+  _platform||'_orders',case when _platform='whatnot' then '' else '::uuid[]' end,case when _write then 'update' else 'share' end) using _ids;
 end$$;
 create function public.shipping_scan_label_write_lock() returns trigger language plpgsql security definer set search_path='' as $$
 declare ids text[]:='{}';v_lines text[]:='{}';p text;
@@ -133,15 +211,15 @@ language plpgsql security definer set search_path='' as $$
 declare l jsonb;o jsonb;labels jsonb;buyer text; customer text;
 begin
  if _platform='ebay' then
-  select to_jsonb(x),to_jsonb(y) into l,o from public.ebay_order_lines x join public.ebay_orders y on y.id=x.order_id where x.id::text=_line_id;
+  select to_jsonb(x),to_jsonb(y) into l,o from public.ebay_order_lines x join public.ebay_orders y on y.id=x.order_id where x.id=_line_id::uuid;
  elsif _platform='tiktok' then
-  select to_jsonb(x),to_jsonb(y) into l,o from public.tiktok_order_lines x join public.tiktok_orders y on y.id=x.order_id where x.id::text=_line_id;
+  select to_jsonb(x),to_jsonb(y) into l,o from public.tiktok_order_lines x join public.tiktok_orders y on y.id=x.order_id where x.id=_line_id::uuid;
  elsif _platform='whatnot' then
   select to_jsonb(x),to_jsonb(y) into l,o from public.whatnot_order_lines x join public.whatnot_orders y on y.id=x.order_id where x.id=_line_id;
  else raise exception 'Unknown marketplace';end if;
  if l is null then raise exception 'This item no longer exists. Refresh the order.';end if;
  select jsonb_agg(jsonb_build_object('tracking',tracking,'ref',label_ref) order by tracking,label_ref),min(s.buyer)
-  into labels,buyer from public.shipping_label_scan_sources s where s.platform=_platform and s.line_id=_line_id;
+  into labels,buyer from public.shipping_label_scan_index s where s.platform=_platform and s.line_id=_line_id;
  customer:=coalesce(nullif(o->>'buyer_name',''),nullif(o->>'recipient_name',''),nullif(o->>'customer_name',''),nullif(o->>'buyer_username',''),o->>'username','Customer');
  return jsonb_build_object('line_id',_line_id,'order_id',o->>'id','order_number',coalesce(o->>'order_number',o->>'id'),
   'buyer',buyer,'customer',customer,'title',coalesce(l->>'item_title',l->>'title','Item'),
@@ -193,10 +271,10 @@ begin
   'valid',valid,'ready',ready and valid,'items',items,'completed',not exists(select 1 from public.shipping_label_scan_checks where session_id=s.id and consumed_at is null));
 end$$;
 
-create function public.shipping_scan_match_rank(_scan text,_tracking text) returns integer language sql immutable set search_path='' as $$
+create function public.shipping_scan_match_rank(_scan text,_tracking text) returns integer language sql immutable as $$
  select case when _scan=_tracking then 3
-  when length(_scan)>length(_tracking) and strpos(_scan,_tracking)>0 then 2
-  when length(_scan)>=12 and length(_scan)<length(_tracking) and strpos(_tracking,_scan)>0 then 1 else 0 end;
+  when pg_catalog.length(_scan)>pg_catalog.length(_tracking) and pg_catalog.strpos(_scan,_tracking)>0 then 2
+  when pg_catalog.length(_scan)>=12 and pg_catalog.length(_scan)<pg_catalog.length(_tracking) and pg_catalog.strpos(_tracking,_scan)>0 then 1 else 0 end;
 $$;
 
 create function public.verify_shipping_label_scan(_session_id uuid,_scan text,_source text default 'scanner') returns jsonb
@@ -215,7 +293,7 @@ begin
   -- saved labels, including other buyers and history, not just the selected order.
   with matches as materialized (
    select distinct tracking,platform,buyer,public.shipping_scan_match_rank(code,tracking) rank
-   from public.shipping_label_scan_sources where public.shipping_scan_match_rank(code,tracking)>0
+   from public.shipping_label_scan_index where public.shipping_scan_match_rank(code,tracking)>0
   ) select max(rank),array_agg(distinct tracking),array_agg(distinct platform||':'||buyer) into best,candidates,buyers
     from matches where rank=(select max(rank) from matches);
   if coalesce(cardinality(candidates),0)=0 then reason:='This barcode does not match a saved shipping label. Check the package and scan again.';
@@ -277,7 +355,7 @@ create trigger aaaa_shipping_label_scan before update of line_status,fulfilled_q
 create trigger aaaa_shipping_label_scan before update of fulfilled_at on public.tiktok_order_lines for each row execute function public.guard_shipping_label_scan();
 create trigger aaaa_shipping_label_scan before update of work_state on public.whatnot_order_lines for each row execute function public.guard_shipping_label_scan();
 
-revoke all on function public.shipping_scan_clean(text),public.shipping_scan_tracking(text),public.shipping_label_metadata_codes(jsonb,text),public.shipping_scan_line_context(text,text),public.shipping_scan_match_rank(text,text),public.guard_shipping_label_scan(),public.lock_shipping_scan_orders(text,text[],boolean),public.shipping_scan_label_write_lock() from public,anon,authenticated;
+revoke all on function public.shipping_scan_clean(text),public.shipping_scan_tracking(text),public.shipping_label_metadata_codes(jsonb,text),public.shipping_scan_line_context(text,text),public.shipping_scan_match_rank(text,text),public.guard_shipping_label_scan(),public.lock_shipping_scan_orders(text,text[],boolean),public.shipping_scan_label_write_lock(),public.refresh_shipping_label_scan_index(text,text[]),public.sync_shipping_label_scan_index() from public,anon,authenticated;
 revoke all on function public.begin_shipping_label_scan(text,text[]),public.read_shipping_label_scan(uuid,boolean),public.verify_shipping_label_scan(uuid,text,text),public.cancel_shipping_label_scan(uuid) from public,anon;
 grant execute on function public.begin_shipping_label_scan(text,text[]),public.read_shipping_label_scan(uuid,boolean),public.verify_shipping_label_scan(uuid,text,text),public.cancel_shipping_label_scan(uuid) to authenticated;
 notify pgrst,'reload schema';

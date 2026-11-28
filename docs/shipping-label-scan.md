@@ -20,6 +20,8 @@ Deploy `supabase/migrations/20261127160000_shipping_label_scan_gate.sql` with th
 
 RPCs are restricted to signed-in inventory staff. The paired phone is bound to its authenticated user, and the completion proof belongs to the originating worker and selected line IDs. Random session IDs are sent in URL fragments; QR codes are rendered locally. Tables have RLS and no direct client write grants.
 
+A private normalized label index keeps phone polling and barcode checks fast as order history grows. Order, item and label changes refresh the affected index records in the same transaction, including replacements and deletions. The initial index includes saved historical labels so partial matches are checked against other customers too.
+
 The server records the raw normalized scan, matching method, full matching tracking, saved label references, customer and item snapshot, scanning worker, timestamps and completed quantity. Completion consumes each proof atomically; an unsuccessful transaction rolls that consumption back. A partial-quantity shipment requires another scan for the remaining quantity. Label edits lock the affected orders against simultaneous completion.
 
 ## Deployment and verification

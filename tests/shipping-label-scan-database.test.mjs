@@ -27,7 +27,7 @@ before(async()=>{
 });
 after(()=>db?.close());
 beforeEach(async()=>{
- await db.exec(`reset role;set test.staff='yes';set test.actor='${worker}';truncate shipping_label_scan_attempts,shipping_label_scan_checks,shipping_label_scan_sessions,ebay_order_label_events,ebay_order_lines,ebay_orders,tiktok_order_documents,tiktok_order_lines,tiktok_orders,whatnot_order_files,whatnot_order_lines,whatnot_orders cascade;
+ await db.exec(`reset role;set test.staff='yes';set test.actor='${worker}';truncate shipping_label_scan_attempts,shipping_label_scan_checks,shipping_label_scan_sessions,shipping_label_scan_index,ebay_order_label_events,ebay_order_lines,ebay_orders,tiktok_order_documents,tiktok_order_lines,tiktok_orders,whatnot_order_files,whatnot_order_lines,whatnot_orders cascade;
  insert into ebay_orders values('${oid}','11-11111-11111','buyer-a','Sample Customer','a.pdf','{"trackingNumbers":["${track}"]}','{}'),('${oid2}','22-22222-22222','buyer-b','Different Customer','b.pdf','{"trackingNumber":"${wrong}"}','{}');
  insert into ebay_order_lines(id,order_id,item_title) values('${lid}','${oid}','Gold ring'),('${lid2}','${oid2}','Silver ring');`);
 });
@@ -149,8 +149,36 @@ test('clients cannot forge or edit verification rows',async()=>{
  await begin();await db.exec('set role authenticated');
  await assert.rejects(db.exec("update shipping_label_scan_checks set scanned_at=now()"),/permission denied/);
  await assert.rejects(db.exec('select * from shipping_label_scan_sources'),/permission denied/);
+ await assert.rejects(db.exec('select * from shipping_label_scan_index'),/permission denied/);
+ await assert.rejects(db.exec("select refresh_shipping_label_scan_index('ebay',array[]::text[])"),/permission denied/);
  await assert.rejects(db.exec("select shipping_scan_line_context('ebay','x')"),/permission denied/);
  await db.exec('reset role');
+});
+test('label index follows extra labels, replacements, moves and deletes atomically',async()=>{
+ const extra='9500100000000012345678';
+ const event=await scalar("insert into ebay_order_label_events(order_ids,action,label_file_path,label_metadata) values($1,'extra_label','extra.pdf',$2) returning id value",[[oid],{trackingNumber:extra}]);
+ assert.equal((await scan(await begin(),extra)).ready,true);
+ await db.query('delete from ebay_order_label_events where id=$1',[event]);
+ assert.equal((await scan(await begin(),extra)).ok,false);
+ await db.exec('begin');await db.query('update ebay_orders set label_metadata=$1 where id=$2',[{trackingNumber:extra},oid]);
+ assert.equal((await scan(await begin(),extra)).ready,true);await db.exec('rollback');
+ assert.equal((await scan(await begin(),track)).ready,true);
+ await db.query('update ebay_order_lines set order_id=$1 where id=$2',[oid2,lid]);
+ assert.equal((await scan(await begin(),track)).ok,false);assert.equal((await scan(await begin(),wrong)).ready,true);
+ await db.query('delete from ebay_order_lines where id=$1',[lid]);
+ assert.equal(await scalar('select count(*)::int value from shipping_label_scan_index where line_id=$1',[lid]),0);
+});
+test('TikTok document deletion and Whatnot PDF snapshots refresh the indexed label coverage',async()=>{
+ await db.exec(`insert into tiktok_orders values('${oid}','500000000001','tk-buyer','TikTok Customer');insert into tiktok_order_lines(id,order_id,title,tracking_number) values('${lid}','${oid}','Ring','123456789012');
+ insert into tiktok_order_documents(order_id,kind,path,tracking_number) values('${oid}','label','tk.pdf','123456789012');
+ insert into whatnot_orders values('600000000001','wn-buyer','wn-user','Whatnot Customer');insert into whatnot_order_lines(id,order_id,title,tracking_number) values('700000000001','600000000001','Watch','123456789099');
+ insert into whatnot_order_files(path,kind,line_ids,snapshot) values('wn.pdf','label',array['700000000001'],'[{"id":"700000000001","quantity":1,"tracking_number":"123456789099"}]');`);
+ assert.equal((await scan(await begin('tiktok',[lid]),'123456789012')).ready,true);
+ await db.exec('delete from tiktok_order_documents');await assert.rejects(begin('tiktok',[lid]),/saved shipping label/);
+ assert.equal((await scan(await begin('whatnot',['700000000001']),'123456789099')).ready,true);
+ await db.exec('update whatnot_order_lines set quantity=2');await assert.rejects(begin('whatnot',['700000000001']),/saved shipping label/);
+ await db.exec('update whatnot_order_lines set quantity=1');assert.equal((await scan(await begin('whatnot',['700000000001']),'123456789099')).ready,true);
+ await db.exec('delete from whatnot_order_files');await assert.rejects(begin('whatnot',['700000000001']),/saved shipping label/);
 });
 test('the existing eBay completion RPC is blocked without a scan and retains its photos after a match',async()=>{
  await db.exec(`alter table ebay_orders add column status text default 'pending',add column updated_at timestamptz;
