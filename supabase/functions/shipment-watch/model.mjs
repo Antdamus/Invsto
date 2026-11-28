@@ -1,5 +1,6 @@
 const states = new Set(['PRE_TRANSIT','TRANSIT','DELIVERED','RETURNED','FAILURE','UNKNOWN']);
 const acceptance = new Set(['package_accepted','package_arrived','package_departed','package_processed','out_for_delivery','package_delivered','package_forwarded']);
+const movement = new Set([...acceptance,'package_processing','delivery_attempted','notice_left','delivered']);
 const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const tracking = value => String(value || '').replace(/[\s-]/g,'').toUpperCase();
 
@@ -13,10 +14,14 @@ export function trackingEvent(data, expected) {
   const possession = valid.filter(e => ['TRANSIT','DELIVERED','RETURNED'].includes(e.status) || acceptance.has(e.substatus?.code));
   const accepted = possession.map(e => date(e.status_date)).sort()[0] || null;
   const delivered = valid.filter(e => e.status === 'DELIVERED').map(e => date(e.status_date)).sort()[0] || null;
+  // Carrier event times, never object_updated/check time. Delay/scheduling notices do not restart the clock.
+  // Shippo also documents TRANSIT events without a substatus as carrier scans.
+  const lastMovement = valid.filter(e => movement.has(e.substatus?.code) || (!e.substatus?.code && ['TRANSIT','DELIVERED'].includes(e.status)))
+    .map(e => date(e.status_date)).sort().at(-1) || null;
   // Missing dates cannot prove delivery or acceptance.
   return {tracking_number:expected.tracking_number,carrier:expected.carrier,status,
     status_at:date(current.status_date),details:String(current.status_details || current.substatus?.text || '').slice(0,500),
-    accepted_at:accepted,delivered_at:delivered};
+    accepted_at:accepted,delivered_at:delivered,last_movement_at:lastMovement,movement_checked:true};
 }
 
 export function providerError(status) {

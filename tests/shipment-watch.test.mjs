@@ -39,6 +39,7 @@ before(async()=>{
  insert into shipment_watch_items(package_id,line_id,platform,order_id,order_number,quantity,closed_at) values('${oid}','legacy','ebay','${oid}','11-11111-11111',1,'2026-10-08');`);
  await db.exec(await readFile(new URL('../supabase/migrations/20261128050000_shipment_watch_ebay_deadlines.sql',import.meta.url),'utf8'));
  backfilledDeadline=(await db.query('select to_jsonb(p) as value from shipment_watch_packages p')).rows[0].value;
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128060000_shipment_watch_movement.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -54,7 +55,7 @@ const pack=async()=>{
  await db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}'`);
  return await val('select id value from shipment_watch_packages limit 1');
 };
-const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),...event}]);
+const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,last_movement_at:event.accepted_at||null,...event}]);
 
 test('normal closure atomically adds the exact scanned package and excludes unrelated labels',async()=>{
  const id=await pack();assert.ok(id);
@@ -219,6 +220,73 @@ test('Shippo parsing accepts carrier possession, rejects manifests and mismatche
 });
 
 const importHistory=()=>val("select import_shipment_watch_history('2026-10-01T04:00:00Z','2026-12-01T05:00:00Z') value");
+
+test('movement deadline preserves local scan time over weekends and daylight saving',async()=>{
+ for(const [scan,due] of [['2026-11-27T15:00Z','2026-11-30T15:00Z'],['2026-11-28T15:00Z','2026-11-30T15:00Z'],['2026-03-06T15:00Z','2026-03-09T14:00Z'],['2026-10-30T14:00Z','2026-11-02T15:00Z']]){
+  assert.equal(await val('select shipment_watch_movement_due($1)=$2::timestamptz value',[scan,due]),true);
+ }
+});
+
+test('no movement alerts use latest scan, clear on movement and reopen for a later stall',async()=>{
+ const id=await pack(),old=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:old,accepted_at:old});await db.exec('select shipment_watch_alerts();select shipment_watch_alerts()');
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'stalled');
+ assert.equal(await val("select count(*)::int value from task_notifications where title='Package has no carrier movement' and read_at is null"),2);
+ const initialDue=await val('select due_at::text value from shipment_watch_packages'),now=new Date().toISOString();
+ await apply(id,{status:'TRANSIT',status_at:now,last_movement_at:now});await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'moving');
+ assert.equal(await val('select count(*)::int value from task_notifications where read_at is null'),0);
+ assert.equal(await val('select due_at::text value from shipment_watch_packages'),initialDue);
+ assert.equal(await val('select next_check_at<=movement_due_at value from shipment_watch_packages'),true);
+ await db.exec("update shipment_watch_packages set movement_due_at=now()-interval '1 hour'");await db.exec('select shipment_watch_alerts()');
+ assert.equal(await val('select count(*)::int value from task_notifications where read_at is null'),2);
+ assert.equal(await val('select count(*)::int value from task_notifications'),2);
+});
+
+test('duplicates and older webhook history never reset or rewind the movement clock',async()=>{
+ const id=await pack(),scan=new Date(Date.now()-2*3600000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:scan,accepted_at:scan});
+ const before=await val('select jsonb_build_array(last_movement_at,movement_due_at,movement_checked_at) value from shipment_watch_packages');
+ await apply(id,{status:'TRANSIT',status_at:new Date(Date.now()-86400000).toISOString(),last_movement_at:new Date(Date.now()-86400000).toISOString()});
+ assert.deepEqual(await val('select jsonb_build_array(last_movement_at,movement_due_at,movement_checked_at) value from shipment_watch_packages'),before);
+ await apply(id,{status:'TRANSIT',status_at:scan,last_movement_at:scan});
+ assert.deepEqual((await val('select jsonb_build_array(last_movement_at,movement_due_at) value from shipment_watch_packages')),before.slice(0,2));
+ assert.equal(await val("select count(*)::int value from shipment_watch_events where kind='movement'"),1);
+});
+
+test('unavailable history and pre-deadline checks cannot masquerade as confirmed no movement',async()=>{
+ const id=await pack(),old=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:old,accepted_at:old,movement_checked:false});
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+ await db.exec('select shipment_watch_alerts()');assert.equal(await val('select count(*)::int value from task_notifications'),0);
+ await apply(id,{status:'TRANSIT',status_at:old,accepted_at:old});
+ await db.exec("update shipment_watch_packages set movement_checked_at=movement_due_at-interval '1 minute'");
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+ await apply(id,{status:'TRANSIT',status_at:old,accepted_at:old});
+ await db.exec("update shipment_watch_packages set last_error='Carrier check unavailable'");await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+ assert.equal(await val("select count(*)::int value from task_notifications where title='Package has no carrier movement'"),0);
+ await db.exec('update shipment_watch_packages set last_error=null');
+ await apply(id,{status:'TRANSIT',last_movement_at:'2099-01-01T00:00Z'});
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+});
+
+test('delivery or stopped monitoring resolves movement alerts and direct legacy apply is private',async()=>{
+ const id=await pack(),old=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:old,accepted_at:old});await db.exec('select shipment_watch_alerts()');
+ const now=new Date().toISOString();await apply(id,{status:'DELIVERED',delivered_at:now,last_movement_at:now});await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val("select shipment_watch_list('all') value")).packages[0].state,'delivered');
+ assert.equal(await val('select count(*)::int value from task_notifications where read_at is null'),0);
+ await db.exec('set role service_role');await assert.rejects(db.query('select shipment_watch_apply_carrier($1,$2)',[id,{}]),/permission denied/);
+});
+
+test('movement parser ignores delay notices and polling times, retains the latest physical scan',()=>{
+ const expected={tracking_number:track,carrier:'usps'},accepted={status:'TRANSIT',status_date:'2026-11-23T15:00:00Z',substatus:{code:'package_accepted'}},departed={status:'TRANSIT',status_date:'2026-11-24T15:00:00Z',substatus:{code:'package_departed'}};
+ const data={...expected,tracking_status:{status:'TRANSIT',status_date:'2026-11-26T15:00:00Z',object_updated:'2026-11-28T16:00:00Z',substatus:{code:'delayed'}},tracking_history:[departed,accepted,departed]};
+ const result=trackingEvent(data,expected);assert.equal(result.last_movement_at,'2026-11-24T15:00:00.000Z');assert.equal(result.accepted_at,'2026-11-23T15:00:00.000Z');assert.equal(result.movement_checked,true);
+ assert.equal(trackingEvent({...expected,tracking_status:{status:'PRE_TRANSIT',status_date:'2026-11-28T16:00:00Z',substatus:{code:'information_received'}}},expected).last_movement_at,null);
+ assert.equal(trackingEvent({...expected,tracking_status:{status:'TRANSIT',status_date:'2026-11-28T16:00:00Z'}},expected).last_movement_at,'2026-11-28T16:00:00.000Z');
+});
 test('history deduplicates package labels, preserves gaps and never fabricates physical scan sessions',async()=>{
  await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1,fulfilled_at='2026-11-05' where id='${lid}';
  update ebay_orders set label_uploaded_at='2026-11-04',sale_date='2026-11-01' where id='${oid}';

@@ -6,13 +6,14 @@ import {chromium,webkit,expect} from '@playwright/test';
 let server,origin,browser,calls,admin,enabled;
 const root=new URL('../',import.meta.url),id='10000000-0000-4000-8000-000000000001';
 const packageRow=(state='overdue',n=0)=>({id:n?'10000000-0000-4000-8000-000000000002':id,tracking_number:n?'9400100000009876543210':'9400100000001234567890',carrier:'usps',packed_at:'2026-11-24T18:30:00Z',due_at:n?'2026-11-26T01:00:00Z':'2026-11-25T23:59:59Z',due_source:n?'calculated':'ebay',last_checked_at:'2026-11-28T12:00:00Z',state,items:[{order_number:'11-11111-11111',platform:'ebay',customer:n?'Morgan Sample':'Jordan Sample',buyer:'sample-buyer',title:'Gold ring · size 7',quantity:2,closed_at:'2026-11-24T18:30:00Z'}]});
+const stalledRow=()=>({...packageRow('stalled'),id:'10000000-0000-4000-8000-000000000003',accepted_at:'2026-11-24T18:00:00Z',last_movement_at:'2026-11-25T15:00:00Z',movement_due_at:'2026-11-26T15:00:00Z',movement_checked_at:'2026-11-28T12:00:00Z',items:[{...packageRow().items[0],customer:'Casey Sample'}]});
 before(async()=>{
  await mkdir(new URL('../output/shipment-watch/',import.meta.url),{recursive:true});
  server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
   if(path==='/fixture-rpc'){
    let raw='';for await(const chunk of req)raw+=chunk;const {name,args}=JSON.parse(raw);calls.push({name,args});let data;
-   if(name==='shipment_watch_list')data={total:2,counts:{overdue:1,unverified:1,moving:8,awaiting:5},packages:[packageRow(),packageRow('unverified',1)],settings:{enabled,connected:true,monthly_limit:1000,business_days:1,used_this_month:124,can_control:admin}};
+   if(name==='shipment_watch_list')data={total:3,counts:{overdue:1,unverified:1,stalled:1,moving:8,awaiting:5},packages:[packageRow(),packageRow('unverified',1),stalledRow()],settings:{enabled,connected:true,monthly_limit:1000,business_days:1,used_this_month:124,can_control:admin}};
    if(name==='shipment_watch_action')data=[{details:args._action==='note'?args._text:'Physical label matched; items closed.',created_at:'2026-11-24T18:30:00Z'}];
    if(name==='shipment_watch_control'){enabled=args._enabled;data=null;}
    if(name==='shipment_watch_coverage')data={runs:[{starts_at:'2026-10-01T04:00:00Z',ends_at:'2026-12-01T05:00:00Z',imported_at:'2026-11-28T02:00:00Z'}],history_packages:1200,marketplace_delivered:800,review_count:4,gap_count:1,gaps:[{platform:'ebay',order_id:'sample-id',order_number:'22-22222-22222',customer:'Customer with missing label',recorded_at:'2026-10-20T12:00:00Z',reason:'No usable full tracking number is saved.'}]};
@@ -60,4 +61,15 @@ test('historical coverage keeps missing tracking visible with a link back to the
  const {page,context}=await pageFor();await expect(page.locator('#watch-history-summary')).toContainText('1200 packages reviewed');
  await page.locator('#watch-gap-summary').click();await expect(page.locator('#watch-gaps')).toContainText('Customer with missing label');
  assert.match(await page.locator('#watch-gaps a').getAttribute('href'),/orderHistorySearch=22-22222-22222/);await context.close();
+});
+
+test('movement alert shows its own scan and follow-up deadline and opens the movement filter',async()=>{
+ const {page,context}=await pageFor();
+ const card=page.locator('.package.is-stalled');await expect(card).toContainText('No movement · 1 business day');
+ await expect(card).toContainText('Latest carrier movement');await expect(card).toContainText('Nov 25, 10:00 AM ET');
+ await expect(card).toContainText('Movement follow-up due');await expect(card).toContainText('Nov 26, 10:00 AM ET');
+ await expect(card).toContainText('eBay ship-by deadline');
+ await page.locator('[data-filter="stalled"]').click();await expect(page.locator('#watch-filter')).toHaveValue('stalled');
+ await card.getByRole('button').click();await expect(page.locator('#watch-detail')).toContainText('not the carrier’s promised delivery date');
+ await context.close();
 });
