@@ -15,6 +15,7 @@ before(async()=>{
    if(name==='shipment_watch_list')data={total:2,counts:{overdue:1,unverified:1,moving:8,awaiting:5},packages:[packageRow(),packageRow('unverified',1)],settings:{enabled,connected:true,monthly_limit:1000,business_days:1,used_this_month:124,can_control:admin}};
    if(name==='shipment_watch_action')data=[{details:args._action==='note'?args._text:'Physical label matched; items closed.',created_at:'2026-11-24T18:30:00Z'}];
    if(name==='shipment_watch_control'){enabled=args._enabled;data=null;}
+   if(name==='shipment_watch_coverage')data={runs:[{starts_at:'2026-10-01T04:00:00Z',ends_at:'2026-12-01T05:00:00Z',imported_at:'2026-11-28T02:00:00Z'}],history_packages:1200,marketplace_delivered:800,review_count:4,gap_count:1,gaps:[{platform:'ebay',order_id:'sample-id',order_number:'22-22222-22222',customer:'Customer with missing label',recorded_at:'2026-10-20T12:00:00Z',reason:'No usable full tracking number is saved.'}]};
    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({data}));
   }
   if(path==='/initSupabase.js'){
@@ -51,4 +52,9 @@ test('phone WebKit fits cards, tracking numbers, forms and settings without hori
 test('worker cannot see controls for paid tracking, carrier edits or stopping a shipment',async()=>{
  admin=false;const {page,context}=await pageFor();await expect(page.getByRole('button',{name:'Shippo settings'})).toHaveCount(0);await page.locator('[data-package]').first().click();
  await expect(page.locator('#watch-carrier-form')).toHaveCount(0);await expect(page.locator('#watch-stop-form')).toHaveCount(0);await expect(page.locator('#watch-note-form')).toBeVisible();await context.close();
+});
+test('historical coverage keeps missing tracking visible with a link back to the original order',async()=>{
+ const {page,context}=await pageFor();await expect(page.locator('#watch-history-summary')).toContainText('1200 packages reviewed');
+ await page.locator('#watch-gap-summary').click();await expect(page.locator('#watch-gaps')).toContainText('Customer with missing label');
+ assert.match(await page.locator('#watch-gaps a').getAttribute('href'),/orderHistorySearch=22-22222-22222/);await context.close();
 });

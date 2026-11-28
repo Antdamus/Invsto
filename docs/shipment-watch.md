@@ -11,7 +11,15 @@ Open `shipment-watch.html` from Dashboard → Operations or the shared navigatio
 5. Fresh `PRE_TRANSIT` after the deadline produces **No scan · overdue**. Missing data, stale checks, unrecognized carrier, or a connection error produces a separate **needs tracking check** warning. Carrier acceptance or movement clears the outstanding warning; delivery finishes monitoring. Carrier failures/returns remain visible.
 6. Administrators and the worker who closed the package receive persistent in-app Updates. These types do not enter the existing SMS/email notification queues. The package page offers notes, exact item/order links, and an audited administrator-only stop action for voided/replaced labels.
 
-This starts with verified closures after deployment. Historical closures without exact consumed scan evidence are not backfilled or inferred from customer groups. Imported API/forced closures do not prove physical packing and do not enter this verified-package workflow. Existing order photos remain in order history, reachable from each item.
+New packing checks remain the automatic source of verified closures. An explicitly requested historical audit imports saved label/shipment records separately: it never fabricates physical scan sessions or claims that an imported closure proves packing. Existing order photos remain in order history, reachable from each item.
+
+## Historical coverage
+
+`import_shipment_watch_history(from, to)` is service-only, bounded to 93 days and idempotent for an order/tracking association. It uses eBay shipment/label/closure dates, TikTok shipping/closure dates, and Whatnot original purchase/closure dates. Bulk-import timestamps never substitute for Whatnot purchase dates. Each imported package shows its date basis and links to the original orders.
+
+Existing eBay all-line delivery evidence and Whatnot shipment delivery status are retained as **marketplace delivery confirmations**. Those packages are not registered for paid checks. Multiple or conflicting labels, cross-buyer tracking reuse, and uncertain shipping dates are withheld from automatic registration and shown for administrator review. Missing full tracking numbers appear in a separate coverage list; they are not counted as confirmed no-scan packages. Administrators can document a label review to release that package for checking, or stop monitoring a voided label. No operator action fabricates a carrier scan.
+
+The first user-requested audit covers October and November 2026, through the import time. Historical registrations consume the allowance in the month they are requested, not the original shipping month. This store approved 2,000 registrations per month, approximately $40 at the published external-tracking rate. Already-delivered packages and review gaps do not consume registrations. Initial historical records wait for their first carrier check (or one day without a result) before generating unavailable-tracking alerts.
 
 ## Shippo connection
 
@@ -27,6 +35,7 @@ Stopping live monitoring pauses outgoing registration/polling; already registere
 
 - `20261128010000_shipment_watch.sql`: package and item records; closure trigger; staff read/note RPCs; admin carrier/stop actions; notification deduplication; service-only event application and quota reservation.
 - `20261128011000_shipment_watch_service.sql`: Vault access, administrator controls, minute cron, and single-use scheduler tokens.
+- `20261128020000_shipment_watch_history.sql`: historical sources, import provenance, marketplace delivery, missing tracking coverage, and administrator label review.
 - `shipment-watch` Edge Function: deploy with gateway JWT verification disabled because webhooks and scheduler calls are authenticated separately. It verifies a random webhook capability, a one-use scheduler token, or a valid administrator user JWT, depending on the request. No unauthenticated action can register tracking or access credentials.
 - Provider identity is checked against exact carrier/tracking. Test events are ignored. Older status events cannot undo newer events, and confirmed acceptance/delivery is preserved. Impossible/very old tracking dates require review. No shipping addresses or raw provider payloads are stored in watch records.
 

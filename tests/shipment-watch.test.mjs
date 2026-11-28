@@ -24,12 +24,18 @@ before(async()=>{
  create schema net;create function net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds integer) returns bigint language sql as $$select 1::bigint$$;
  create schema cron;create function cron.schedule(text,text,text) returns bigint language sql as $$select 1::bigint$$;`);
  await db.exec(await readFile(new URL('../supabase/migrations/20261128011000_shipment_watch_service.sql',import.meta.url),'utf8'));
+ await db.exec(`alter table ebay_orders add column tracking_number text,add column sale_date timestamptz,add column shipped_on_date timestamptz,add column label_uploaded_at timestamptz;
+ create table ebay_report_watch(order_number text primary key,delivery jsonb);
+ alter table tiktok_orders add column shipped_time text,add column created_time text,add column reopened_at timestamptz,add column marketplace_status text;
+ alter table whatnot_orders add column purchased_at timestamptz,add column cancelled_at timestamptz;
+ alter table whatnot_order_lines add column completed_at timestamptz,add column carrier text;`);
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128020000_shipment_watch_history.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
- await db.exec(`reset role;set test.staff='yes';set test.actor='${worker}';truncate shipment_watch_events,shipment_watch_items,shipment_watch_packages,task_notifications,shipping_label_scan_checks,shipping_label_scan_attempts,shipping_label_scan_sessions,shipping_label_scan_index,ebay_order_lines,ebay_orders cascade;
+ await db.exec(`reset role;set test.staff='yes';set test.actor='${worker}';truncate shipment_watch_history_gaps,shipment_watch_history_runs,ebay_report_watch,shipment_watch_events,shipment_watch_items,shipment_watch_packages,task_notifications,shipping_label_scan_checks,shipping_label_scan_attempts,shipping_label_scan_sessions,shipping_label_scan_index,ebay_order_lines,ebay_orders,tiktok_order_lines,tiktok_orders,whatnot_order_lines,whatnot_orders cascade;
  update shipment_watch_settings set enabled=false,secret_id=null,monthly_limit=1000,business_days=1,dispatch_token=null,claimed=false,lease_until=null;
- insert into ebay_orders values('${oid}','11-11111-11111','sample-buyer','Sample Customer','label.pdf','{"trackingNumber":"${track}"}','{}');
+ insert into ebay_orders(id,order_number,buyer_username,buyer_name,label_file_path,label_metadata,raw_payload) values('${oid}','11-11111-11111','sample-buyer','Sample Customer','label.pdf','{"trackingNumber":"${track}"}','{}');
  insert into ebay_order_lines(id,order_id,item_title) values('${lid}','${oid}','Sample ring');`);
 });
 const val=async(sql,args=[])=>(await db.query(sql,args)).rows[0].value;
@@ -123,9 +129,9 @@ test('only admins can configure limits; service credentials stay private; schedu
  assert.equal(await val("select shipment_watch_claim('00000000-0000-4000-8000-000000000000') value"),false);
 });
 test('TikTok and Whatnot verified closures start the same package watch',async()=>{
- await db.exec(`insert into tiktok_orders values('${oid}','500000000001','tk-buyer','TikTok Customer');insert into tiktok_order_lines(id,order_id,title,tracking_number) values('${lid}','${oid}','Ring','9400100000009999999999');
+ await db.exec(`insert into tiktok_orders(id,order_number,buyer_username,recipient_name) values('${oid}','500000000001','tk-buyer','TikTok Customer');insert into tiktok_order_lines(id,order_id,title,tracking_number) values('${lid}','${oid}','Ring','9400100000009999999999');
  insert into tiktok_order_documents(order_id,kind,path,tracking_number) values('${oid}','label','tk.pdf','9400100000009999999999');
- insert into whatnot_orders values('wn-order','wn-buyer','sample','Whatnot Customer');insert into whatnot_order_lines(id,order_id,title,tracking_number,shipment_id,shipment_status) values('wn-line','wn-order','Pendant','1Z0000000000000001','ship-a','label_generated');`);
+ insert into whatnot_orders(id,buyer_id,username,customer_name) values('wn-order','wn-buyer','sample','Whatnot Customer');insert into whatnot_order_lines(id,order_id,title,tracking_number,shipment_id,shipment_status) values('wn-line','wn-order','Pendant','1Z0000000000000001','ship-a','label_generated');`);
  let sid=await val("select begin_shipping_label_scan('tiktok',array[$1]) value",[lid]);await db.query('select verify_shipping_label_scan($1,$2)',[sid,'9400100000009999999999']);await db.exec(`update tiktok_order_lines set fulfilled_at=now() where id='${lid}'`);
  sid=await val("select begin_shipping_label_scan('whatnot',array['wn-line']) value");await db.query('select verify_shipping_label_scan($1,$2)',[sid,'1Z0000000000000001']);await db.exec("update whatnot_order_lines set work_state='completed' where id='wn-line'");
  const data=await val('select shipment_watch_list() value');assert.equal(data.total,2);assert.deepEqual(data.packages.map(p=>p.items[0].platform).sort(),['tiktok','whatnot']);
@@ -140,4 +146,39 @@ test('Shippo parsing accepts carrier possession, rejects manifests and mismatche
  assert.throws(()=>trackingEvent({...data,test:true},expected),/identity/);
  assert.throws(()=>trackingEvent({...data,carrier:'ups'},expected),/identity/);
  assert.match(providerError(403),/authorization/);assert.match(providerError(429),/rate limit/);
+});
+
+const importHistory=()=>val("select import_shipment_watch_history('2026-10-01T04:00:00Z','2026-12-01T05:00:00Z') value");
+test('history deduplicates package labels, preserves gaps and never fabricates physical scan sessions',async()=>{
+ await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1,fulfilled_at='2026-11-05' where id='${lid}';
+ update ebay_orders set label_uploaded_at='2026-11-04',sale_date='2026-11-01' where id='${oid}';
+ insert into ebay_orders(id,order_number,buyer_username,buyer_name,label_metadata,label_uploaded_at) values('10000000-0000-4000-8000-000000000002','22-22222-22222','sample-buyer','Sample Customer','{}','2026-10-10');
+ insert into ebay_order_lines(id,order_id,item_title,line_status,fulfilled_quantity) values('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000002','Other ring','fulfilled',1);`);
+ const result=await importHistory();assert.equal(result.new_packages,1);assert.equal(result.records_without_tracking,1);
+ assert.equal((await importHistory()).new_packages,0);assert.equal(await val('select count(*)::int value from shipment_watch_items'),1);
+ assert.equal(await val('select count(*)::int value from shipping_label_scan_checks'),0);
+ assert.equal(await val('select source value from shipment_watch_packages'),'historical');
+ await db.exec(`set test.actor='${worker}';select shipment_watch_alerts()`);assert.equal(await val('select count(*)::int value from task_notifications'),0,'initial backfill waits for carrier checks');
+ assert.equal((await val('select shipment_watch_coverage() value')).gap_count,1);
+});
+test('confirmed marketplace delivery is retained and does not consume paid registration quota',async()=>{
+ await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}';update ebay_orders set shipped_on_date='2026-10-10' where id='${oid}';
+ insert into ebay_report_watch values('11-11111-11111','{"description":"Delivered","at":"2026-10-12T12:00:00Z","source":"eBay package delivery record"}');
+ update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid();`);
+ await importHistory();assert.deepEqual(await val('select shipment_watch_jobs() value'),[]);
+ await db.exec(`set test.actor='${worker}';select shipment_watch_alerts()`);
+ assert.equal((await val("select shipment_watch_list('delivered') value")).total,1);assert.equal(await val('select count(*)::int value from task_notifications'),0);
+});
+test('multiple legacy labels need review and cannot create paid tracking or invent item allocation',async()=>{
+ await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}';update ebay_orders set label_uploaded_at='2026-11-03',label_metadata='{"trackingNumbers":["${track}","9400100000009876543210"]}' where id='${oid}';update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid();`);
+ await importHistory();assert.deepEqual(await val('select shipment_watch_jobs() value'),[]);assert.equal(await val('select sum(quantity)::int value from shipment_watch_items'),0);
+ await db.exec(`set test.actor='${worker}'`);assert.equal((await val("select shipment_watch_list('review') value")).total,2);
+ const id=await val('select id value from shipment_watch_packages limit 1');await assert.rejects(db.query('select shipment_watch_confirm_history($1,$2)',[id,'Checked original label and customer']),/Administrator/);
+ await db.exec(`set test.actor='${other}'`);await db.query('select shipment_watch_confirm_history($1,$2)',[id,'Checked original label and customer']);assert.equal((await val('select shipment_watch_jobs() value')).length,1);
+});
+test('Whatnot history uses purchase dates, not recent imports, and recognizes existing delivery evidence',async()=>{
+ await db.exec(`insert into whatnot_orders(id,buyer_id,username,customer_name,purchased_at) values('old','buyer-old','old','Old Buyer','2026-05-01'),('current','buyer-current','current','Current Buyer','2026-10-20');
+ insert into whatnot_order_lines(id,order_id,title,quantity,tracking_number,shipment_status,work_state,carrier) values('old-line','old','Old ring',1,'9400100000001111111111','delivered','external_history','usps'),('new-line','current','New ring',1,'9400100000002222222222','delivered','external_history','usps');`);
+ await importHistory();assert.equal(await val('select count(*)::int value from shipment_watch_packages'),1);assert.equal(await val('select marketplace_delivered value from shipment_watch_packages'),true);
+ assert.equal(await val('select tracking_number value from shipment_watch_packages'),'9400100000002222222222');
 });

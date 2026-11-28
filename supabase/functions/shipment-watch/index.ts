@@ -25,9 +25,11 @@ async function checkPackage(key:string,p:any){
       const {error}=await service.from('shipment_watch_packages').update({registered_at:new Date().toISOString()}).eq('id',p.id);
       if(error)throw new Error('Registration saved; status update will be retried.');
     }
+    return true;
   }catch(error){
     const known=error instanceof Error && /^(Shippo |The carrier |The tracking |Tracking identity|Registration saved)/.test(error.message);
     await service.from('shipment_watch_packages').update({last_error:known?(error as Error).message:'Tracking check interrupted. A later check is scheduled.',next_check_at:new Date(Date.now()+60*60*1000).toISOString()}).eq('id',p.id);
+    return false;
   }
 }
 function sameSecret(a:string,b:string){
@@ -53,16 +55,20 @@ Deno.serve(async request=>{
     }
     if(body.worker_token){
       if(!/^[a-f0-9-]{36}$/i.test(body.worker_token)||!await rpc('shipment_watch_claim',{_token:body.worker_token}))return json(401,{error:'Invalid worker token'});
-      let failure:string|null=null;
+      let failure:string|null=null,continueQueue=false;
       try{
         const secrets=await credentials();
         if(secrets?.key&&secrets.enabled){
           const jobs=await rpc('shipment_watch_jobs');
-          for(let i=0;i<jobs.length;i+=3)await Promise.all(jobs.slice(i,i+3).map((p:any)=>checkPackage(secrets.key,p)));
+          let successes=0;
+          for(let i=0;i<jobs.length;i+=3){const results=await Promise.all(jobs.slice(i,i+3).map((p:any)=>checkPackage(secrets.key,p)));successes+=results.filter(Boolean).length;}
+          continueQueue=jobs.length===15&&successes===jobs.length;
         }
         await rpc('shipment_watch_alerts');
       }catch{failure='Automatic tracking check did not finish. It will retry.';}
-      await service.from('shipment_watch_settings').update({last_run_at:new Date().toISOString(),last_error:failure,dispatch_token:null,lease_until:null,claimed:false}).eq('singleton',true).eq('dispatch_token',body.worker_token);
+      const {error:finishError}=await service.from('shipment_watch_settings').update({last_run_at:new Date().toISOString(),last_error:failure,dispatch_token:null,lease_until:null,claimed:false}).eq('singleton',true).eq('dispatch_token',body.worker_token);
+      // Drain successful historical batches promptly; errors fall back to the bounded cron retry.
+      if(!finishError&&!failure&&continueQueue)await rpc('dispatch_shipment_watch');
       return json(200,{ok:!failure});
     }
     const bearer=request.headers.get('authorization')?.replace(/^Bearer\s+/i,'');
