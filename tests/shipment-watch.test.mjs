@@ -31,6 +31,7 @@ before(async()=>{
  alter table whatnot_order_lines add column completed_at timestamptz,add column carrier text;`);
  await db.exec(await readFile(new URL('../supabase/migrations/20261128020000_shipment_watch_history.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261128030000_shipment_watch_ebay_recovery.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261128040000_shipment_watch_ebay_verification.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -219,4 +220,52 @@ test('missing eBay tracking remains explicit; stale evidence and browser-forged 
  await assert.rejects(recover({...ev,checkedAt:'2000-01-01T00:00:00Z'}),/Fresh eBay evidence/);
  await db.exec('set role authenticated');await assert.rejects(recover(recoveryEvidence()),/permission denied/);
  await assert.rejects(db.exec('select * from shipment_watch_ebay_recovery'),/permission denied/);
+});
+
+const verify=ev=>val("select verify_shipment_watch_ebay($1,'2026-10-01T04:00:00Z','2026-12-01T05:00:00Z') value",[ev]);
+const verifiedEvidence=(codes=['123456789012'])=>recoveryEvidence(codes.map(code=>({shipmentTrackingNumber:code,shippingCarrierCode:'FedEx',shippedDate:'2026-11-05T16:00:00Z',lineItems:[{lineItemId:'sample-line'}]})));
+test('verification replaces malformed historical barcode references with exact eBay tracking and survives reimport',async()=>{
+ await missingHistory();await db.exec("update ebay_orders set label_metadata='{\"trackingNumber\":\"1027638151390008010900123456789012\"}',label_file_path='original.pdf'");await importHistory();
+ const result=await verify(verifiedEvidence());assert.equal(result.verified_orders,1);
+ assert.equal(await val('select tracking_number value from ebay_orders'),'123456789012');
+ assert.equal(await val("select label_metadata->>'trackingNumber' value from ebay_orders"),'1027638151390008010900123456789012');
+ assert.equal(await val("select carrier value from shipment_watch_packages where stopped_at is null"),'fedex');
+ assert.equal(await val("select count(*)::int value from shipment_watch_items i join shipment_watch_packages p on p.id=i.package_id where p.tracking_number<>'123456789012'"),0);
+ assert.equal(await val('select count(*)::int value from shipping_label_scan_sessions'),0);
+ assert.equal(await val("select accepted_at value from shipment_watch_packages where stopped_at is null"),null);
+ await importHistory();assert.equal(await val('select count(*)::int value from shipment_watch_items'),1);
+ assert.equal(await val("select jsonb_array_length(evidence->'previous_watch_items') value from shipment_watch_ebay_recovery where outcome='verified'"),1);
+});
+test('verification separates orders mistakenly grouped by a shared PDF without changing their packing closure',async()=>{
+ await missingHistory();await db.exec(`update ebay_orders set label_metadata='{"trackingNumbers":["123456789012","123456789099"]}',label_file_path='bulk.pdf';
+ insert into ebay_orders(id,order_number,buyer_username,buyer_name,label_file_path,label_metadata,label_uploaded_at) values('10000000-0000-4000-8000-000000000002','22-22222-22222','other-buyer','Other customer','bulk.pdf','{"trackingNumbers":["123456789012","123456789099"]}','2026-11-05');
+ insert into ebay_order_lines(id,order_id,item_title,line_status,quantity,fulfilled_quantity,fulfilled_at) values('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000002','Other ring','fulfilled',1,1,'2026-11-05');`);
+ await importHistory();const ev=verifiedEvidence();ev.results.push({...verifiedEvidence(['123456789099']).results[0],orderNumber:'22-22222-22222'});
+ assert.equal((await verify(ev)).verified_orders,2);
+ assert.equal(await val("select count(*)::int value from shipment_watch_packages where review_reason is not null and stopped_at is null"),0);
+ assert.equal(await val('select count(*)::int value from shipment_watch_items'),2);
+ assert.equal(await val("select count(*)::int value from ebay_order_lines where fulfilled_at='2026-11-05'"),2);
+});
+test('corroborated alternative labels retain ambiguity but both receive bounded carrier checks',async()=>{
+ await missingHistory();assert.equal((await verify(verifiedEvidence(['123456789012','123456789099']))).verified_orders,1);
+ assert.equal(await val('select count(*)::int value from shipment_watch_history_gaps'),0);
+ assert.equal(await val('select sum(quantity)::int value from shipment_watch_items'),0);
+ assert.equal(await val("select count(*)::int value from shipment_watch_packages where review_reason like 'eBay lists multiple labels%'"),2);
+ await db.exec('update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid(),monthly_limit=1');
+ assert.equal((await val('select shipment_watch_jobs() value')).length,1);
+ assert.equal(await val('select count(*)::int value from shipment_watch_packages where registration_attempt_at is not null'),1);
+});
+test('verification cannot replace physical scan evidence or accept incomplete, undated or wrong-item records',async()=>{
+ await missingHistory();let ev=verifiedEvidence();ev.results[0].lineItems.push({lineItemId:'missing',quantity:1});assert.equal((await verify(ev)).verified_orders,0);
+ ev=verifiedEvidence();delete ev.results[0].fulfillments[0].shippedDate;assert.equal((await verify(ev)).verified_orders,0);
+ ev=verifiedEvidence();ev.results[0].fulfillments[0].lineItems=[{lineItemId:'wrong'}];assert.equal((await verify(ev)).verified_orders,0);
+ assert.equal(await val('select count(*)::int value from shipment_watch_ebay_verified'),0);
+ await db.exec(`update ebay_order_lines set line_status='pending',fulfilled_quantity=0;update ebay_orders set label_metadata='{"trackingNumber":"${track}"}',label_file_path='label.pdf';set test.actor='${worker}'`);
+ await pack();assert.equal((await verify(verifiedEvidence())).verified_orders,0);
+ assert.equal(await val('select count(*)::int value from shipment_watch_items where session_id is not null'),1);
+});
+test('verification rejects stale evidence and remains service-only',async()=>{
+ await missingHistory();await assert.rejects(verify({...verifiedEvidence(),checkedAt:'2000-01-01'}),/Fresh/);
+ await db.exec('set role authenticated');await assert.rejects(verify(verifiedEvidence()),/permission denied/);
+ await assert.rejects(db.exec('select * from shipment_watch_ebay_verified'),/permission denied/);
 });
