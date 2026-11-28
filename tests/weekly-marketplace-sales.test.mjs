@@ -208,6 +208,14 @@ test('weekly report revises the original ET week, separates cancellation and ref
   const dashboardBeforeScope=(await report()).rows;
   await db.exec(await readFile(new URL('../supabase/migrations/20261112010000_order_history_financials.sql',import.meta.url),'utf8'));
   assert.deepEqual((await report()).rows,dashboardBeforeScope);
+  // Query-plan changes must preserve the complete report, including refunds,
+  // shared postage, missing proceeds, and mixed marketplace reconciliation.
+  const beforePlan=(await report());
+  await db.exec(await readFile(new URL('../supabase/migrations/20261127200000_dashboard_report_query_plans.sql',import.meta.url),'utf8'));
+  const afterPlan=(await report());
+  assert.deepEqual({...afterPlan,as_of:null,cutoff:null},{...beforePlan,as_of:null,cutoff:null});
+  const config=(await one("select proconfig from pg_proc where oid='get_weekly_sales_for_market(date,text)'::regprocedure")).proconfig;
+  assert.ok(config.includes('statement_timeout=25s'));
   const history = async numbers => (await one('select get_order_history_financials($1) r',[numbers])).r;
   for (const [id,pay,earnings,refunds] of [['hp','PAID',95,0],['hz','PAID',0,0],['hr','FULLY_REFUNDED',-3,110],['hc','PAID',0,100]]) {
    const raw={orderPaymentStatus:pay,orderCancelStatus:id==='hc'?'CANCELED':undefined,

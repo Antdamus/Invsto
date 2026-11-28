@@ -114,6 +114,7 @@ test('weekly sales on a phone refreshes late adjustments and displays proceeds s
   const balance=page.locator('#ws-results>.ws-calculation');
   const funds=page.locator('#ws-results>.ws-payments');
   await expect(funds).toContainText('2 with confirmed buyer payment');
+  await funds.locator(':scope > summary').click();
   const hold=funds.locator('details[data-pay-key="month-On hold"]');
   await hold.locator('summary').click();
   await expect(hold.getByRole('link')).toHaveAttribute('href','https://www.ebay.com/mesh/ord/details?orderid=01-12345-12345');
@@ -136,6 +137,49 @@ test('weekly sales on a phone refreshes late adjustments and displays proceeds s
  await page.locator('#ws-market').selectOption('all');await expect(page.locator('#ws-status')).toContainText('All marketplaces');
  assert.equal(await page.evaluate(()=>window.lastMarket),'all');
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});
+async function weeklyRequestFixture(page){
+ await page.evaluate(()=>{
+  const original=supabase.rpc;window.weeklyRequests=[];window.weeklyMode='success';
+  window.weeklyPayload=net=>({month:'2026-11-01',cutoff:'2026-11-27T12:00:00',as_of:'2026-11-27T17:00:00Z',anchor:'2026-11-23',current_month:true,
+   focus_net:net,previous_net:10,focus_proceeds:net,previous_proceeds:10,focus_unsettled:0,previous_unsettled:0,feeds:{},
+   rows:[{market:'ebay',week:'2026-11-23',first_day:'2026-11-23',end_day:'2026-11-30',net,booked:net,cancelled:0,refunded:0,held:0,proceeds:net,orders:1,settled_orders:1,comparable:net,comparable_proceeds:net}]});
+  supabase.rpc=(name,args)=>{
+   if(name!=='get_weekly_sales_for_market')return original(name,args);
+   const request={args,signal:null};weeklyRequests.push(request);
+   const promise=weeklyMode==='success'?Promise.resolve({data:weeklyPayload(100)}):new Promise(resolve=>{request.resolve=resolve;});
+   return {abortSignal(signal){request.signal=signal;return this;},then(resolve,reject){return promise.then(resolve,reject);}};
+  };
+ });
+}
+test('a stalled sales request has a deadline, preserves the last report and can recover independently',async t=>{
+ const page=await open(t,390);await weeklyRequestFixture(page);await page.clock.install();
+ await page.locator('#weekly-sales-report>summary').click();await expect(page.locator('#ws-status')).toContainText('Checked');
+ await expect(page.locator('#ws-results>.ws-headline')).toContainText('$100.00');
+ await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#ws-refresh').click();
+ await expect(page.locator('#ws-refresh')).toBeDisabled();
+ await page.locator('#inventory-report>summary').click();await expect(page.locator('#inventory-report-body')).toContainText('$750');
+ await page.clock.fastForward(30001);
+ await expect(page.locator('#ws-status')).toContainText('Showing the last report');
+ await expect(page.locator('#ws-results>.ws-headline')).toContainText('$100.00');
+ await expect(page.locator('#ws-refresh')).toBeEnabled();
+ assert.equal(await page.evaluate(()=>weeklyRequests.at(-1).signal.aborted),true);
+ await page.evaluate(()=>{weeklyMode='success';});await page.locator('#ws-refresh').click();await expect(page.locator('#ws-status')).toContainText('Checked');
+});
+test('first-load timeout is actionable and a changed marketplace cancels stale sales responses',async t=>{
+ const page=await open(t,1366);await weeklyRequestFixture(page);await page.clock.install();
+ await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#weekly-sales-report>summary').click();
+ await page.clock.fastForward(30001);await expect(page.locator('#ws-status')).toContainText('Select Refresh sales to retry');
+ await expect(page.locator('#ws-results')).toBeEmpty();await expect(page.locator('#ws-refresh')).toBeEnabled();
+ await page.locator('#ws-refresh').click();
+ await page.locator('#ws-market').selectOption('tiktok');
+ assert.equal(await page.evaluate(()=>weeklyRequests.at(-2).signal.aborted),true);
+ await page.evaluate(()=>{weeklyRequests.at(-2).resolve({data:weeklyPayload(999)});weeklyRequests.at(-1).resolve({data:{...weeklyPayload(42),rows:weeklyPayload(42).rows.map(r=>({...r,market:'tiktok'}))}});});
+ await expect(page.locator('#ws-status')).toContainText('TikTok Shop · Checked');
+ await expect(page.locator('#ws-results>.ws-headline')).toContainText('$42.00');await expect(page.locator('#ws-results')).not.toContainText('$999.00');
+ await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#ws-refresh').click();await page.locator('#weekly-sales-report>summary').click();
+ assert.equal(await page.evaluate(()=>weeklyRequests.at(-1).signal.aborted),true);
+ await expect(page.locator('#ws-results')).toHaveAttribute('aria-busy','false');
 });
 for (const width of [320,390,430,768,1366]) test(`Dashboard at ${width}px: usable summaries, navigation, filters and reports`, async t => {
   const page = await open(t,width);

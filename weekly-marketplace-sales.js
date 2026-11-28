@@ -5,6 +5,16 @@
  const fmt=n=>usd.format(Number(n)||0);
  const etMonth=()=>new Intl.DateTimeFormat('fr-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit'}).format(new Date()).slice(0,7);
  const etStamp=s=>new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(s));
+ function reportRequest(query,controller){
+  let timer,abort;
+  const cancelled=new Promise((_,reject)=>{
+   abort=()=>reject(controller.signal.reason||Error('Report request cancelled'));
+   controller.signal.addEventListener('abort',abort,{once:true});
+   timer=setTimeout(()=>controller.abort(Error('Report request timed out')),30000);
+  });
+  return Promise.race([Promise.resolve(query.abortSignal?query.abortSignal(controller.signal):query),cancelled])
+   .finally(()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',abort);});
+ }
  function dayLabel(date,offset=0){
   const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+offset);
   return d.toLocaleDateString('en-US',{timeZone:'UTC',weekday:'short',month:'short',day:'numeric'});
@@ -145,7 +155,7 @@
   connect.onclick=async()=>{connect.disabled=true;try{const {data,error}=await client.functions.invoke('ebay-weekly-earnings',{body:{action:'connect'}});if(error)throw error;
    if(data.url&&new URL(data.url).origin==='https://auth.ebay.com'){location.assign(data.url);return;}if(!data.ok)throw Error();await earningsStatus();load();
   }catch{earnStatus.textContent='Could not start eBay authorization. Try again.';}finally{connect.disabled=false;}};
-  let lastReport=null;
+  let lastReport=null,requestController=null;
   const actionNotice=$('ws-manual-actions');
   const checkActions=window.WeeklyEbayActions?.init(actionNotice,client,()=>month.value,()=>{if(panel.open)load();})||(()=>{});
   function sourceTimes(data){
@@ -165,12 +175,16 @@
    el.replaceChildren(summary,list,note,status);
   }
   async function load(){
-   const version=++seq;if(!panel.open||document.hidden)return;
+   const version=++seq;requestController?.abort();requestController=null;
+   $('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');
+   if(!panel.open||document.hidden)return;
    month.max=etMonth();if(!manualMonth)month.value=month.max;
    if(!/^\d{4}-\d{2}$/.test(month.value)||month.value>month.max||month.value<'2000-01'){$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);$('ws-status').textContent='Choose the current month or a past month.';return;}
+   const controller=requestController=new AbortController();
+   $('ws-refresh').disabled=true;$('ws-results').setAttribute('aria-busy','true');
    $('ws-status').textContent='Checking marketplace records…';earningsStatus();
    try{
-    const {data,error}=await client.rpc('get_weekly_sales_for_market',{_month:month.value+'-01',_market:market.value});if(error||!data)throw error||Error();
+    const {data,error}=await reportRequest(client.rpc('get_weekly_sales_for_market',{_month:month.value+'-01',_market:market.value}),controller);if(error||!data)throw error||Error();
     if(seq!==version||!panel.open)return;
     const expanded=new Set(Array.from($('ws-results').querySelectorAll('.ws-pay-group[open]'),d=>d.dataset.payKey));
     $('ws-results').innerHTML=render(data,market.value);
@@ -180,9 +194,10 @@
     checkActions();
    }catch{if(seq===version){const keep=lastReport?.key===market.value+'/'+month.value&&$('ws-results').childElementCount>0;
     if(!keep){$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);}
-    $('ws-status').textContent=keep?'Refresh delayed. Showing the last report from '+etStamp(lastReport.at)+'. Retrying automatically.':'Could not verify these totals. The report will retry automatically.';}}
+    $('ws-status').textContent=keep?'Refresh delayed. Showing the last report from '+etStamp(lastReport.at)+'. Select Refresh sales to retry.':'The sales report could not finish loading. Select Refresh sales to retry; inventory and buyer reports are still available.';}}
+   finally{if(seq===version){requestController=null;$('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');}}
   }
-  panel.addEventListener('toggle',()=>{if(panel.open)load();else seq++;});month.onchange=()=>{manualMonth=true;$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);load();};
+  panel.addEventListener('toggle',()=>{if(panel.open)load();else{seq++;requestController?.abort();requestController=null;$('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');}});month.onchange=()=>{manualMonth=true;$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);load();};
   market.onchange=()=>{$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);load();};
   $('ws-refresh').onclick=load;
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(panel.open)load();else checkActions();}});
