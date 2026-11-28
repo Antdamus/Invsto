@@ -30,7 +30,18 @@
  }
  const cardKind=c=>c.source_lane==='case'?'eBay case':kind(c)==='request'?'Customer request':kind(c)==='return'?'Physical return':'Dispute';
  let ctx,db,ready=false,view='attention',scope='all',sort='newest',returnStage='all',returnCounts=null,disputeState='all',disputeCounts={},search='',offset=0,total=0,rows=[],counts={},people=[],selected=null,detail=null,version=0,listVersion=0,timer,poll,saving=false,syncing=false;
- let historyPreview=null,historyReceipt='';
+ let historyPreview=null,historyReceipt='',historyLoading=false,listController=null,listRequestKey='';
+ function readRequest(query,controller){
+  let timer,abort;
+  const cancelled=new Promise((_,reject)=>{
+   abort=()=>reject(controller.signal.reason||Error('Request cancelled'));
+   controller.signal.addEventListener('abort',abort,{once:true});
+   if(controller.signal.aborted){abort();return;}
+   timer=setTimeout(()=>controller.abort(Error('Loading took too long. Please refresh to retry.')),15000);
+  });
+  return Promise.race([Promise.resolve(query?.abortSignal?query.abortSignal(controller.signal):query),cancelled])
+   .finally(()=>{clearTimeout(timer);controller.signal.removeEventListener('abort',abort);});
+ }
  let moneyFilter='unmarked';
  let disputeReviewFilter='unreviewed';
  const reviewValue=c=>c.dispute_review?.classification||'unreviewed';
@@ -107,7 +118,7 @@
   if(['closed','cancelled'].includes(c.status)&&!Number(c.open_tasks)&&!['pending','changes_requested'].includes(c.final_review?.status))return compact?'':'<section class="issue-case-history"><div><strong>Saved in History · watching for updates</strong><p>New eBay activity or case work brings this record back to the active list.</p></div></section>';
   const check=c.archive_check?.manual,allowed=check?.allowed===true,tasks=Number(check?.task_count||0);
   const adverse=check?.against_us!==false&&check?.accept_decision;
-  const reason=allowed?(adverse?'Decided against us. If you accept the decision as fair, click Send to History to clear this issue.':check.accept_decision?'The eBay decision is finalized. Send to History when the remaining internal work is finished.':'Closed on eBay with no remaining work on this issue.'):(check?.reason||'Checking whether this case can be archived…');
+  const reason=allowed?(adverse?'Decided against us. If you accept the decision as fair, click Send to History to clear this issue.':check.accept_decision?'The eBay decision is finalized. Send to History when the remaining internal work is finished.':'Closed on eBay with no remaining work on this issue.'):(check?.reason||(c.archive_check_error?'History check unavailable. Refresh to retry.':'Checking whether this case can be archived…'));
   const taskNotice=allowed&&tasks?`<p class="issue-history-scope"><strong>Also closes ${tasks} related task${tasks===1?'':'s'}.</strong> ${adverse?'Each task records “Decision reviewed and accepted as fair,”':'Each task records that the finalized issue was reviewed and archived,'} with your name and the time. Previous notes are kept.</p>`:'';
   return `<section class="issue-case-history ${compact?'is-compact':''}" aria-label="Case History action"><div><strong>${allowed?'Send this issue to History':reviewValue(c)!=='unreviewed'?'Case still needs follow-up':'Keep this case visible'}</strong><p>${escape(reason)}</p>${check?.case_count>1?`<p class="issue-history-scope">Includes all ${escape(check.case_count)} linked request / case records.</p>`:''}${taskNotice}${check?.related_case_id?`<a href="ebay-returns.html?caseId=${encodeURIComponent(check.related_case_id)}">View escalated case ${escape(check.related_case_number||'')} ↗</a>`:''}<small>New updates bring it back automatically.</small></div><button type="button" class="primary-btn" data-send-history="${escape(c.id)}" ${allowed?'':'disabled'}>Send to History</button></section>`;
  }
@@ -127,14 +138,14 @@
   const banner=$('issues-history-banner');if(!banner)return;
   banner.hidden=ctx.employee.role!=='admin';if(banner.hidden)return;
   const button=$('issues-archive-finalized'),n=Number(historyPreview?.ready||0);
-  button.disabled=saving||!n;
+  button.disabled=saving||historyLoading||!n;
   button.textContent=saving?'Moving finalized cases…':`Move finalized cases to History${n?` (${n})`:''}`;
-  $('issues-history-summary').textContent=historyPreview
+  $('issues-history-summary').textContent=historyLoading?'Checking which cases are fully finalized…':historyPreview
    ?`${historyReceipt}${n} ready for History · ${historyPreview.kept} stay active${historyPreview.against_us?` · ${historyPreview.against_us} decided against us`:''}`
    :'Could not verify finalized cases. Click Refresh to check again; no cases have been moved.';
  }
  async function archiveFinalized(){
-  if(saving||!historyPreview?.ready_ids?.length)return;
+  if(saving||historyLoading||!historyPreview?.ready_ids?.length)return;
   const ids=[...historyPreview.ready_ids],position=captureListPosition();saving=true;historyBanner();
   let archived=0,archivedIds=[];
   try{
@@ -180,6 +191,8 @@
  }
  function closeBlock(c,items=[]){
   if(!c)return 'Case could not be loaded. Refresh and try again.';
+  if(c.archive_check_pending)return 'Checking whether this case can be archived…';
+  if(c.archive_check_error)return 'History check unavailable. Refresh to retry.';
   if(c.archive_check?.reason)return c.archive_check.reason;
   if(['pending','changes_requested'].includes(c.final_review?.status))return 'Final review is still pending';
   if(['closed','cancelled'].includes(c.status)&&!Number(c.open_tasks))return 'Already saved in History';
@@ -354,6 +367,14 @@
   document.querySelectorAll('[data-issue-view]').forEach(b=>{b.setAttribute('aria-pressed',String(b.dataset.issueView===view));b.querySelector('b').textContent=counts[b.dataset.issueView]??'–';});
   bulkToolbar();
  }
+ function refreshCardExtras(){
+  for(const c of rows){
+   const card=Array.from($('issues-list').querySelectorAll('[data-case]')).find(el=>el.dataset.case===c.id)?.closest('.issue-card-row');
+   const action=card?.querySelector('.issue-case-history');if(action)action.outerHTML=caseHistoryAction(c,true);
+   const review=card?.querySelector('.issue-review-mark');if(review)review.outerHTML=root.OGIssueReview?.button(c)||'';
+   const select=card?.querySelector('.issue-select');if(select){const blocked=closeBlock(c);select.querySelector('input').disabled=!!blocked;select.querySelector('span').textContent=blocked||'Select case';}
+  }
+ }
  function bulkToolbar(){
   const bar=$('issues-bulk-toolbar');if(!bar)return;
   bar.hidden=ctx.employee.role!=='admin'||view==='history'||view==='final_review';
@@ -419,20 +440,30 @@
   };
  }
  async function refresh(options={}){
-  const request=++listVersion;$('issues-list').setAttribute('aria-busy','true');
+  const key=listContext()+'/'+offset+'/'+(options.focusCase||'');
+  if(options.background&&listController&&listRequestKey===key)return;
+  const request=++listVersion;listController?.abort();
+  const controller=listController=new AbortController();listRequestKey=key;
+  $('issues-list').setAttribute('aria-busy','true');$('issues-refresh').disabled=true;
+  const admin=ctx.employee.role==='admin';historyLoading=admin;if(admin)historyBanner();
+  // History eligibility is independent of list filters. Start it alongside the
+  // list and never hold the first case cards behind it or behind note previews.
+  const previewRequest=admin?readRequest(db.rpc('customer_issue_history_preview'),controller).then(checked).catch(()=>null):Promise.resolve(null);
   try{
-   const result=checked(await db.rpc('list_customer_issues',{_view:view,_scope:scope,_search:search,_offset:offset,_limit:PAGE,_sort:sort,_return_stage:view==='return'?returnStage:'all',_dispute_state:view==='dispute'?disputeState:'all',_focus_case_id:options.focusCase||null,_money_filter:view==='return'?moneyFilter:'all',_dispute_review_filter:disputeReviewFilter}));
+   const result=checked(await readRequest(db.rpc('list_customer_issues',{_view:view,_scope:scope,_search:search,_offset:offset,_limit:PAGE,_sort:sort,_return_stage:view==='return'?returnStage:'all',_dispute_state:view==='dispute'?disputeState:'all',_focus_case_id:options.focusCase||null,_money_filter:view==='return'?moneyFilter:'all',_dispute_review_filter:disputeReviewFilter}),controller));
    if(request!==listVersion)return;
    rows=result.rows||[];counts=result.counts||{};returnCounts=result.return_stages||null;disputeCounts=result.dispute_states||{};total=result.total||0;
-   if(ctx.employee.role==='admin'){
-    let preview=null;try{preview=checked(await db.rpc('customer_issue_history_preview'));}catch{/* Keep the case list usable while the archive check is unavailable. */}
-    if(request!==listVersion)return;historyPreview=preview;
-    rows.forEach(c=>c.archive_check=preview?.checks?.[c.id]);historyBanner();
-   }
    if(options.focusCase&&Number.isInteger(result.focus_offset))offset=result.focus_offset;
    if(offset>0&&offset>=total){offset=Math.max(0,Math.floor((total-1)/PAGE)*PAGE);return refresh(options);}
-   await Promise.all([root.OGCaseNotes?.load(rows.map(c=>c.id)),root.OGIssueReview?.load()]);if(request!==listVersion)return;
-   cards();root.OGIssueChats?.load(rows);
+   if(admin)rows.forEach(c=>{c.archive_check_pending=true;c.archive_check=undefined;});
+   if(!root.OGCaseNotes?.isEditing)cards();root.OGIssueChats?.load(rows);
+   const [preview]=await Promise.all([previewRequest,readRequest(Promise.all([root.OGCaseNotes?.load(rows.map(c=>c.id)),root.OGIssueReview?.load()]),controller)]);
+   if(request!==listVersion)return;
+   if(admin){historyPreview=preview;historyLoading=false;
+    rows.forEach(c=>{c.archive_check_pending=false;c.archive_check_error=!preview;c.archive_check=preview?.checks?.[c.id];});historyBanner();}
+   // Someone may already be writing a note on a card displayed above.
+   if(!root.OGCaseNotes?.isEditing)cards();
+   else refreshCardExtras();
    const selectedRow=rows.find(c=>c.id===selected);
    if(detail?.c.id===selected&&selectedRow&&detail.c.money_mark?.revision!==selectedRow.money_mark?.revision){
     detail.c.money_mark=selectedRow.money_mark;
@@ -442,8 +473,9 @@
    if($('issues-feedback').classList.contains('is-error'))feedback('');
    const selectedChanged=detail&&detail.c.id===selected&&rows.some(c=>c.id===selected&&(c.updated_at!==detail.c.updated_at||JSON.stringify(c.provider_outcome)!==JSON.stringify(detail.c.provider_outcome)||c.dispute_review?.version!==detail.c.dispute_review?.version||c.dispute_review?.eligible!==detail.c.dispute_review?.eligible));
    if(!root.OGCaseNotes?.isEditing&&(options.detail!==false||selectedChanged)&&selected&&!$('issue-action-form')&&!ctx.state.busy&&!$('issue-evidence-package')?.dataset.ready)await openCase(selected,{quiet:true});
-  }catch(error){if(request===listVersion)feedback(error.message||'Could not load customer issues. Please retry.',true);}
-  finally{if(request===listVersion)$('issues-list').setAttribute('aria-busy','false');}
+  }catch(error){controller.abort();if(request===listVersion)feedback(error.message||'Could not load customer issues. Please retry.',true);}
+  finally{if(request===listVersion){listController=null;$('issues-list').setAttribute('aria-busy','false');$('issues-refresh').disabled=false;
+   if(historyLoading){historyLoading=false;historyPreview=null;rows.forEach(c=>{c.archive_check_pending=false;c.archive_check_error=true;});historyBanner();refreshCardExtras();}}}
  }
  async function health(){
   try{
@@ -840,8 +872,8 @@
   if(!id&&params.get('returnTaskId'))try{id=checked(await db.from('ebay_return_tasks').select('return_case_id').eq('id',params.get('returnTaskId')).single()).return_case_id;}catch{}
   if(id)await openCase(id,{reveal:true});
   if(params.get('syncHealth')==='1')document.querySelector('.issues-sync-health').open=true;
-  poll=setInterval(()=>{if(!document.hidden&&!saving&&!root.OGCaseNotes?.isEditing){health();if(!$('issue-action-form')&&!ctx.state.busy&&!$('issues-bulk-dialog').open)refresh({detail:false});}},30000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!saving&&!root.OGCaseNotes?.isEditing&&!$('issues-bulk-dialog').open){health();refresh({detail:false});}});
+  poll=setInterval(()=>{if(!document.hidden&&!saving&&!root.OGCaseNotes?.isEditing){health();if(!$('issue-action-form')&&!ctx.state.busy&&!$('issues-bulk-dialog').open)refresh({detail:false,background:true});}},30000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!saving&&!root.OGCaseNotes?.isEditing&&!$('issues-bulk-dialog').open){health();refresh({detail:false,background:true});}});
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&selected&&!document.querySelector('.history-modal:not(.hidden), dialog[open]'))closeCase();});
  }
  function matchForm(){

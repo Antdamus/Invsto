@@ -97,6 +97,14 @@ before(async()=>{
  await db.exec(await sqlFile('20261105021000_customer_dispute_classification_queue.sql'));
  await db.exec(await sqlFile('20261105022000_customer_dispute_review_batch_links.sql'));
  await db.exec(await sqlFile('20261105023000_customer_issue_appeal_placeholder.sql'));
+ for(const [signature,original,replacement] of [
+  ['list_customer_issues(text,text,text,integer,integer,text,text,uuid,text,text,text)','list_customer_issues','list_customer_issues_before_reload'],
+  ['customer_issue_history_preview()','customer_issue_history_preview','customer_issue_history_preview_before_reload']
+ ]){
+  const definition=await scalar('select pg_get_functiondef($1::regprocedure) v',[signature]);
+  await db.exec(definition.replace('FUNCTION public.'+original+'(','FUNCTION public.'+replacement+'('));
+ }
+ await db.exec(await sqlFile('20261127220000_customer_issue_reload_performance.sql'));
 
 
 });
@@ -120,6 +128,23 @@ test('eBay OTHER appeal placeholders do not turn an ordinary seller win into an 
 });
 const classify=(classification,version=null,caseId=id(100))=>scalar('select set_customer_dispute_classification($1,$2,$3) v',[caseId,classification,version]);
 const reviewQueue=(filter='unreviewed',view='attention',limit=30)=>scalar("select list_customer_issues($1,'all','',0,$2,'newest','all',null,'all','all',$3) v",[view,limit,filter]);
+
+test('fast reload preserves case rows, outcomes, counters, sorting, paging and History safeguards',async()=>{
+ for(let n=200;n<236;n++)await db.query(`insert into ebay_return_cases(id,source_lane,issue_kind,ebay_return_id,status,ebay_status,synced_at,opened_at,raw_payload)
+  values($1,'payment_dispute','dispute',$2,$3,'CLOSED',now(),now()-$4::int*interval '1 hour',$5)`,
+  [id(n),'D'+n,n%4?'open':'closed',n,JSON.stringify({ebayDetail:{paymentDisputeId:'D'+n,resolution:{reasonForClosure:n%2?'SELLER_LOST':'SELLER_WON'}}})]);
+ for(const [view,scope,offset,sort,focus] of [
+  ['attention','all',0,'newest',null],['attention','all',7,'oldest',null],['history','all',0,'newest',null],
+  ['dispute','all',0,'value_highest',null],['attention','mine',0,'newest',null],['attention','all',0,'newest',id(205)]
+ ]){
+  const args=[view,scope,'',offset,7,sort,'all',focus,'all','all','unreviewed'];
+  const statement=name=>`select ${name}($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) v`;
+  assert.deepEqual(await scalar(statement('list_customer_issues'),args),await scalar(statement('list_customer_issues_before_reload'),args));
+ }
+ assert.deepEqual(await preview(),await scalar('select customer_issue_history_preview_before_reload() v'));
+ const permissions=await scalar("select jsonb_build_object('definer',prosecdef,'authenticated',has_function_privilege('authenticated',oid,'execute'),'anonymous',has_function_privilege('anon',oid,'execute')) v from pg_proc where oid='list_customer_issues(text,text,text,integer,integer,text,text,uuid,text,text,text)'::regprocedure");
+ assert.deepEqual(permissions,{definer:false,authenticated:true,anonymous:false});
+});
 test('dispute classification is signed, reversible and leaves provider facts and open tasks intact',async()=>{
  await monitor();const before=await scalar('select to_jsonb(c) v from ebay_return_cases c where id=$1',[id(100)]);
  await db.exec('set role authenticated');

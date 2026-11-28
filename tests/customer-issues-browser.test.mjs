@@ -84,6 +84,62 @@ async function open(t,width,integration=false){
  await page.goto(origin+'/ebay-returns.html'+(integration?'?integration=1':''));for(const file of ['task-workflow.js','customer-issue-evidence.js','return-receiving.js','customer-issue-chats.js','customer-issues.js','tests/fixtures/customer-issues-fixture.js'])await page.addScriptTag({url:origin+'/'+file});
  await page.waitForFunction(()=>window.fixtureReady);if(integration){await page.addScriptTag({url:origin+'/ebay-order-history.js'});await page.evaluate(()=>document.dispatchEvent(new Event('DOMContentLoaded')));await page.waitForFunction(()=>window.OGCustomerIssues.ready);await expect(page.locator('.issue-card')).toHaveCount(30);}return page;
 }
+test('case cards appear while History checks are pending and late checks preserve a typed note',async t=>{
+ const page=await open(t,390);
+ await page.addScriptTag({url:origin+'/customer-issue-notes.js'});
+ await page.evaluate(()=>{
+  OGCaseNotes.init({db:supabase,people:[{user_id:'me',display_name:'Operator'}],userId:'me'});
+  const original=supabase.rpc;
+  supabase.rpc=(name,args)=>name==='customer_issue_history_preview'?new Promise(resolve=>{window.finishHistory=resolve;}):original(name,args);
+  fixtureUpdateCase({buyer_username:'Fresh case visible immediately',ebay_status:'CLOSED'});
+  void OGCustomerIssues.refresh({detail:false});
+ });
+ const row=page.locator('.issue-card-row').filter({has:page.locator('[data-case="case-0"]')});
+ await expect(row).toContainText('Fresh case visible immediately');
+ await expect(row.locator('[data-send-history]')).toBeDisabled();
+ await expect(page.locator('#issues-archive-finalized')).toBeDisabled();
+ await row.getByRole('button',{name:'+ Add note',exact:true}).click();
+ await row.locator('textarea').fill('Keep this inspection draft while the other checks finish.');
+ await page.evaluate(()=>finishHistory({data:{ready:0,kept:36,checks:{'case-0':{manual:{allowed:true,accept_decision:false,case_count:1,cases:[]}}}}}));
+ await expect(page.locator('#issues-list')).toHaveAttribute('aria-busy','false');
+ await expect(row.locator('textarea')).toHaveValue('Keep this inspection draft while the other checks finish.');
+ await expect(row.locator('[data-send-history]')).toBeEnabled();
+});
+
+test('background refreshes reuse a pending list, changed filters supersede it, and stalled reads recover',async t=>{
+ const page=await open(t,1366);await page.clock.install();
+ await page.evaluate(()=>{
+  const original=supabase.rpc;window.pendingLists=[];
+  supabase.rpc=(name,args)=>{
+   if(name!=='list_customer_issues')return original(name,args);
+   const request={args};pendingLists.push(request);
+   const promise=new Promise(resolve=>{request.resolve=resolve;});
+   return {abortSignal(signal){request.signal=signal;return this;},then(resolve,reject){return promise.then(resolve,reject);}};
+  };
+  void OGCustomerIssues.refresh({detail:false});
+ });
+ await expect(page.locator('#issues-refresh')).toBeDisabled();
+ await page.evaluate(()=>{for(let n=0;n<3;n++)document.dispatchEvent(new Event('visibilitychange'));});
+ assert.equal(await page.evaluate(()=>pendingLists.length),1);
+ assert.equal(await page.evaluate(()=>pendingLists[0].signal.aborted),false);
+ await page.locator('#issues-sort').selectOption('oldest');
+ assert.equal(await page.evaluate(()=>pendingLists[0].signal.aborted),true);
+ await page.evaluate(()=>{
+  pendingLists[0].resolve({data:{rows:[{id:'stale',buyer_username:'STALE CASE',issue_kind:'request'}],total:1}});
+  pendingLists[1].resolve({data:{rows:[{id:'new',buyer_username:'CURRENT CASE',issue_kind:'request'}],total:1}});
+ });
+ await expect(page.locator('#issues-list')).toContainText('CURRENT CASE');await expect(page.locator('#issues-list')).not.toContainText('STALE CASE');
+ await expect(page.locator('#issues-refresh')).toBeEnabled();
+ await page.locator('#issues-refresh').click();await expect(page.locator('#issues-refresh')).toBeDisabled();
+ await page.clock.fastForward(15001);
+ await expect(page.locator('#issues-feedback')).toContainText('Loading took too long');
+ await expect(page.locator('#issues-list')).toContainText('CURRENT CASE');await expect(page.locator('#issues-refresh')).toBeEnabled();
+ assert.equal(await page.evaluate(()=>pendingLists.at(-1).signal.aborted),true);
+ await page.locator('#issues-refresh').click();
+ await page.evaluate(()=>pendingLists.at(-1).resolve({data:{rows:[{id:'recovered',buyer_username:'RECOVERED CASE',issue_kind:'request'}],total:1}}));
+ await expect(page.locator('#issues-list')).toContainText('RECOVERED CASE');await expect(page.locator('#issues-refresh')).toBeEnabled();
+});
+
 for(const width of [320,390,768,1440])test(`Customer issues ${width}px: queue, detail, evidence and forms fit`,async t=>{
  const page=await open(t,width);await expect(page.locator('.issue-card')).toHaveCount(30);
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'page has no horizontal overflow');
@@ -294,7 +350,7 @@ for(const width of [390,1366])test(`bulk close ${width}px: cross-page selection,
  await expect(page.getByRole('dialog')).toContainText('1 case saved in History.');
  assert.equal((await page.evaluate(()=>fixtureWrites)).length,1);
  assert.ok(await page.getByRole('dialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
- await page.getByRole('button',{name:'View History',exact:true}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'View History',exact:true}).click();
  await expect(page.locator('[data-issue-view="history"]')).toHaveAttribute('aria-pressed','true');
  await expect(page.locator('#issues-bulk-toolbar')).toBeHidden();
  await expect(page.locator('.issue-card')).toHaveCount(1);
