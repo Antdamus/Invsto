@@ -19,7 +19,7 @@ async function checkPackage(key:string,p:any){
     const data=p.mode==='register'
       ?await shippo(key,'/tracks/',{carrier:p.carrier,tracking_number:p.tracking_number,metadata:p.id})
       :await shippo(key,'/tracks/'+encodeURIComponent(p.carrier)+'/'+encodeURIComponent(p.tracking_number));
-    const event=trackingEvent(data,p);
+    const event=trackingEvent(data,p,{source:'poll'});
     await rpc('shipment_watch_apply',{_id:p.id,_event:event});
     if(p.mode==='register'){
       const {error}=await service.from('shipment_watch_packages').update({registered_at:new Date().toISOString()}).eq('id',p.id);

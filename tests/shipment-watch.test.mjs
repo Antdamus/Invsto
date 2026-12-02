@@ -15,7 +15,12 @@ before(async()=>{
  await db.exec(`create role service_role;create table employees(user_id uuid,role text,active boolean);
  insert into employees values('${worker}','worker',true),('${other}','admin',true);
  create table task_notifications(id uuid default gen_random_uuid(),recipient_user_id uuid,source text check(source in('order','team','return')),task_id uuid,notification_type text check(notification_type in('task_assigned','customer_issue_sync')),title text,body text,priority text,metadata jsonb,read_at timestamptz,created_at timestamptz default now());
- create function notification_inbox(text,text,integer) returns jsonb language sql as $$select '{}'::jsonb$$;`);
+ alter table task_notifications add column actor_email text;
+ create table ebay_return_tasks(id uuid,return_case_id uuid);
+ create table ebay_return_cases(id uuid,issue_kind text,source_lane text);
+ create function customer_issue_is_employee_task(jsonb) returns boolean language sql as $$select true$$;`);
+ const inboxSource=await readFile(new URL('../supabase/migrations/20261010220000_catalogue_requests.sql',import.meta.url),'utf8');
+ await db.exec(inboxSource.slice(inboxSource.indexOf('create or replace function public.notification_inbox'),inboxSource.indexOf("notify pgrst,'reload schema'")));
  await db.exec(await readFile(new URL('../supabase/migrations/20261127160000_shipping_label_scan_gate.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261128010000_shipment_watch.sql',import.meta.url),'utf8'));
  await db.exec(`create schema vault;create table vault.decrypted_secrets(id uuid primary key default gen_random_uuid(),decrypted_secret text);
@@ -40,6 +45,7 @@ before(async()=>{
  await db.exec(await readFile(new URL('../supabase/migrations/20261128050000_shipment_watch_ebay_deadlines.sql',import.meta.url),'utf8'));
  backfilledDeadline=(await db.query('select to_jsonb(p) as value from shipment_watch_packages p')).rows[0].value;
  await db.exec(await readFile(new URL('../supabase/migrations/20261128060000_shipment_watch_movement.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261202010000_shipment_alert_accuracy.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -55,7 +61,7 @@ const pack=async()=>{
  await db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}'`);
  return await val('select id value from shipment_watch_packages limit 1');
 };
-const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,last_movement_at:event.accepted_at||null,...event}]);
+const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,movement_check_source:'carrier_poll',last_movement_at:event.accepted_at||null,...event}]);
 
 test('normal closure atomically adds the exact scanned package and excludes unrelated labels',async()=>{
  const id=await pack();assert.ok(id);
@@ -283,10 +289,82 @@ test('delivery or stopped monitoring resolves movement alerts and direct legacy 
 test('movement parser ignores delay notices and polling times, retains the latest physical scan',()=>{
  const expected={tracking_number:track,carrier:'usps'},accepted={status:'TRANSIT',status_date:'2026-11-23T15:00:00Z',substatus:{code:'package_accepted'}},departed={status:'TRANSIT',status_date:'2026-11-24T15:00:00Z',substatus:{code:'package_departed'}};
  const data={...expected,tracking_status:{status:'TRANSIT',status_date:'2026-11-26T15:00:00Z',object_updated:'2026-11-28T16:00:00Z',substatus:{code:'delayed'}},tracking_history:[departed,accepted,departed]};
- const result=trackingEvent(data,expected);assert.equal(result.last_movement_at,'2026-11-24T15:00:00.000Z');assert.equal(result.accepted_at,'2026-11-23T15:00:00.000Z');assert.equal(result.movement_checked,true);
+ const result=trackingEvent(data,expected,{source:'poll'});assert.equal(result.last_movement_at,'2026-11-24T15:00:00.000Z');assert.equal(result.accepted_at,'2026-11-23T15:00:00.000Z');assert.equal(result.movement_checked,true);
  assert.equal(trackingEvent({...expected,tracking_status:{status:'PRE_TRANSIT',status_date:'2026-11-28T16:00:00Z',substatus:{code:'information_received'}}},expected).last_movement_at,null);
  assert.equal(trackingEvent({...expected,tracking_status:{status:'TRANSIT',status_date:'2026-11-28T16:00:00Z'}},expected).last_movement_at,'2026-11-28T16:00:00.000Z');
 });
+test('only a requested complete tracking history certifies no movement',()=>{
+ const expected={tracking_number:track,carrier:'usps'},scan={status:'TRANSIT',status_date:'2026-11-24T15:00:00Z'};
+ const data={...expected,tracking_status:scan,tracking_history:[scan]};
+ assert.equal(trackingEvent(data,expected).movement_checked,false,'webhook replay is not a fresh check');
+ assert.equal(trackingEvent(data,expected,{source:'poll'}).movement_checked,true);
+ for(const history of [undefined,[],[{}],[null],[{...scan,status_date:'2026-11-25T15:00:00Z'}]]){
+  assert.equal(trackingEvent({...data,tracking_history:history},expected,{source:'poll'}).movement_checked,false);
+ }
+ const delivered=trackingEvent({...expected,tracking_status:{status:'DELIVERED',status_date:scan.status_date}},expected);
+ assert.equal(delivered.delivered_at,'2026-11-24T15:00:00.000Z','delivery evidence does not wait for polling');
+});
+
+test('duplicate webhooks cannot refresh an overdue check or postpone the scheduled poll',async()=>{
+ const id=await pack(),scan=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:scan,accepted_at:scan});
+ await db.exec("update shipment_watch_packages set movement_checked_at=movement_due_at-interval '1 minute',next_check_at=now()-interval '1 minute'");
+ const before=await val('select jsonb_build_array(movement_checked_at,next_check_at) value from shipment_watch_packages');
+ await apply(id,{status:'TRANSIT',status_at:scan,last_movement_at:scan,movement_checked:false,movement_check_source:'webhook'});
+ assert.deepEqual(await val('select jsonb_build_array(movement_checked_at,next_check_at) value from shipment_watch_packages'),before);
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'unavailable');
+ await db.exec('select shipment_watch_alerts()');
+ assert.equal(await val("select count(*)::int value from task_notifications where metadata->>'state'='stalled'"),0);
+ await apply(id,{status:'TRANSIT',status_at:scan,last_movement_at:scan});
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'stalled');
+ assert.equal(await val("select next_check_at>now()+interval '5 hours' value from shipment_watch_packages"),true,'a completed poll retains the bounded interval');
+});
+
+test('incomplete polls revoke old confirmation without losing later known scans',async()=>{
+ const id=await pack(),scan=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:scan,accepted_at:scan});
+ await apply(id,{status:'TRANSIT',status_at:scan,last_movement_at:scan,movement_checked:false});
+ assert.equal(await val('select movement_checked_at value from shipment_watch_packages'),null);
+ await apply(id,{status:'TRANSIT',status_at:scan,last_movement_at:scan});
+ await apply(id,{status:'TRANSIT',status_at:new Date().toISOString(),last_movement_at:new Date(Date.now()-6*86400000).toISOString()});
+ assert.equal(await val('select movement_checked_at value from shipment_watch_packages'),null);
+ assert.equal(new Date(await val('select last_movement_at value from shipment_watch_packages')).toISOString(),scan);
+});
+
+test('delivered packages disappear from both notification views before alert reconciliation',async()=>{
+ const id=await pack(),scan=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:scan,accepted_at:scan});await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val('select notification_inbox() value')).unread_count,1);
+ const now=new Date().toISOString();
+ await apply(id,{status:'DELIVERED',status_at:now,delivered_at:now,last_movement_at:now,movement_checked:false,movement_check_source:'webhook'});
+ // Intentionally do not run the alert writer: the inbox must use current facts immediately.
+ for(const view of ['unread','recent']){
+  const inbox=await val("select notification_inbox('all',$1,30) value",[view]);
+  assert.equal(inbox.total,0);assert.equal(inbox.unread_count,0);assert.equal(inbox.counts.system,0);assert.deepEqual(inbox.unread,[]);
+ }
+ assert.equal(await val('select count(*)::int value from task_notifications'),2,'audit rows are retained');
+ await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val("select notification_inbox('all','recent') value")).total,0);
+ await db.exec('set role authenticated');
+ assert.equal((await val('select notification_inbox() value')).total,0);
+ await assert.rejects(db.query('select shipment_watch_notice_current($1,$2)',[id,{}]),/permission denied/);
+});
+
+test('new movement and stale histories hide old warnings; a later verified stall can alert again',async()=>{
+ const id=await pack(),scan=new Date(Date.now()-5*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:scan,accepted_at:scan});await db.exec('select shipment_watch_alerts()');
+ await db.exec("update shipment_watch_packages set movement_checked_at=now()-interval '13 hours'");
+ assert.equal((await val("select notification_inbox('all','recent') value")).total,0);
+ const next=new Date(Date.now()-3*86400000).toISOString();
+ await apply(id,{status:'TRANSIT',status_at:next,last_movement_at:next});
+ assert.equal((await val('select shipment_watch_list() value')).packages[0].state,'stalled');
+ assert.equal((await val('select notification_inbox() value')).total,0,'old warning refers to a different scan');
+ await db.exec('select shipment_watch_alerts()');
+ assert.equal((await val('select notification_inbox() value')).total,1);
+ await db.exec("update shipment_watch_packages set marketplace_delivered=true");
+ assert.equal((await val('select notification_inbox() value')).total,0);
+});
+
 test('history deduplicates package labels, preserves gaps and never fabricates physical scan sessions',async()=>{
  await db.exec(`set test.actor='';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1,fulfilled_at='2026-11-05' where id='${lid}';
  update ebay_orders set label_uploaded_at='2026-11-04',sale_date='2026-11-01' where id='${oid}';
