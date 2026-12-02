@@ -173,3 +173,14 @@ also reproduce with the original frontend at exactly the same position.
 The four focused purchase-context/order-selection checks passed in both
 Chromium and WebKit. Five new matching regressions were also run against the
 original context source and failed as expected, including the necklace match.
+
+
+## Photos in eBay replies
+
+The Message composer supports Add photos, previews, removal and Save draft. Attach up to five JPG, PNG or WebP files, each at most 10 MB, with the reply text. Uploading prepares the photo without sending a buyer message. Failed uploads and sends leave the written reply and successfully uploaded photos in the composer. Save draft stores the selection; Improve Text preserves it.
+
+The authenticated `ebay-conversation-draft` function accepts multipart photo uploads and uses eBay Media `createImageFromFile` with the existing refresh token and `sell.inventory` scope. It selects the full-resolution EPS URL when available. The response includes a signed, conversation-specific attachment reference and eBay's expiration date. Draft snapshots retain these references. Photo changes invalidate prior approval, and the existing send-attempt duplicate protection is retained. Send requests include native `messageMedia`; saved and optimistic outbound messages retain their images. Expired unsent photos must be attached again.
+
+No database migration is required. Keep `verify_jwt = true` when deploying this function. Frontend assets are versioned together. Tests use mocked buyer sends; the live integration check uploads only a labeled sample image and sends no buyer message.
+
+API references: [eBay communications guide](https://developer.ebay.com/develop/guides/sell/sell-communications-guide), [Message OpenAPI specification](https://developer.ebay.com/api-docs/master/commerce/message/openapi/3/commerce_message_v1_oas3.json), [Media OpenAPI specification](https://developer.ebay.com/api-docs/master/commerce/media/openapi/3/commerce_media_v1_beta_oas3.json).

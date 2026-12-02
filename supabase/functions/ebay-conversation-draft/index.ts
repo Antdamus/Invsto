@@ -26,7 +26,103 @@ type Input = {
   messageText: string | null;
   orderLineId: string | null;
   requestId: string | null;
+  replyPhotos?: ReplyPhoto[];
 };
+
+type ReplyPhoto = {
+  mediaName: string;
+  mediaType: "IMAGE";
+  mediaUrl: string;
+  conversationId: string;
+  expiresAt: string;
+  signature: string;
+};
+
+const MAX_REPLY_PHOTOS = 5;
+const MAX_REPLY_PHOTO_BYTES = 10 * 1024 * 1024;
+
+function draftReplyPhotos(draft: Record<string, any> | null): ReplyPhoto[] {
+  return safeArray(draft?.reply_photos || draft?.input_snapshot?.reply_photos) as ReplyPhoto[];
+}
+
+function replyPhotoPayload(photo: ReplyPhoto) {
+  return JSON.stringify([photo.conversationId, photo.mediaName, photo.mediaType, photo.mediaUrl, photo.expiresAt]);
+}
+
+async function replyPhotoSignature(photo: ReplyPhoto) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(requiredEnv("SUPABASE_SERVICE_ROLE_KEY")),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const bytes = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(replyPhotoPayload(photo)));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function validateReplyPhotos(value: unknown, conversationId: string): Promise<ReplyPhoto[]> {
+  if (!Array.isArray(value) || value.length > MAX_REPLY_PHOTOS) {
+    throw new DraftError("invalid_reply_photos", { status: 400, phase: "photos", message: "Attach up to five photos." });
+  }
+  const photos: ReplyPhoto[] = [];
+  for (const photo of value) {
+    if (!photo || photo.conversationId !== conversationId || photo.mediaType !== "IMAGE"
+      || typeof photo.mediaName !== "string" || photo.mediaName.length > 100
+      || typeof photo.mediaUrl !== "string" || !/^https:\/\/[a-z0-9.-]+\.ebayimg\.com\//i.test(photo.mediaUrl)
+      || typeof photo.signature !== "string" || photo.signature !== await replyPhotoSignature(photo)) {
+      throw new DraftError("invalid_reply_photo", { status: 400, phase: "photos", message: "This photo could not be verified for this conversation. Remove it and attach it again." });
+    }
+    if (!Number.isFinite(Date.parse(photo.expiresAt)) || Date.parse(photo.expiresAt) <= Date.now() + 60000) {
+      throw new DraftError("reply_photo_expired", { status: 400, phase: "photos", message: "An attached photo has expired. Remove it and attach it again." });
+    }
+    if (!photos.some((entry) => entry.mediaUrl === photo.mediaUrl)) photos.push({
+      mediaName: photo.mediaName, mediaType: "IMAGE", mediaUrl: photo.mediaUrl,
+      conversationId, expiresAt: photo.expiresAt, signature: photo.signature,
+    });
+  }
+  return photos;
+}
+
+function replyPhotoMedia(photos: ReplyPhoto[]) {
+  return photos.map(({ mediaName, mediaType, mediaUrl }) => ({ mediaName, mediaType, mediaUrl }));
+}
+
+async function uploadReplyPhoto(req: Request, supabase: ServiceClient) {
+  if (Number(req.headers.get("content-length") || 0) > MAX_REPLY_PHOTO_BYTES + 65536) {
+    throw new DraftError("reply_photo_too_large", { status: 400, phase: "photos", message: "Choose a photo smaller than 10 MB." });
+  }
+  const form = await req.formData();
+  const conversation = await resolveEbayConversation(supabase, { conversationId: String(form.get("conversationId") || "") });
+  const file = form.get("photo");
+  if (!(file instanceof File) || !file.size || file.size > MAX_REPLY_PHOTO_BYTES) {
+    throw new DraftError("invalid_reply_photo_file", { status: 400, phase: "photos", message: "Choose a JPG, PNG, or WebP photo smaller than 10 MB." });
+  }
+  const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const jpeg = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+  const png = [137,80,78,71,13,10,26,10].every((value, index) => bytes[index] === value);
+  const webp = new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP";
+  const type = jpeg ? "image/jpeg" : png ? "image/png" : webp ? "image/webp" : "";
+  if (!type || type !== file.type) throw new DraftError("invalid_reply_photo_format", {
+    status: 400, phase: "photos", message: "Choose a JPG, PNG, or WebP photo.",
+  });
+  const token = await refreshEbayToken("https://api.ebay.com/oauth/api_scope/sell.inventory");
+  const upload = new FormData();
+  upload.set("image", file, file.name);
+  const host = ebayEnvironment() === "sandbox" ? "https://apim.sandbox.ebay.com" : "https://apim.ebay.com";
+  const response = await fetch(`${host}/commerce/media/v1_beta/image/create_image_from_file`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    body: upload, signal: AbortSignal.timeout(45000),
+  });
+  const body = await parseResponse(response);
+  if (!response.ok || !body.imageUrl) throw new DraftError("reply_photo_upload_failed", {
+    status: 502, phase: "photos", message: "eBay could not accept this photo. Try another JPG or PNG photo.",
+    details: { provider_status: response.status },
+  });
+  const photo: ReplyPhoto = {
+    mediaName: file.name.replace(/[\x00-\x1f]/g, "").slice(0, 100) || "Photo",
+    mediaType: "IMAGE", mediaUrl: String(body.maxDimensionImageUrl || body.imageUrl), conversationId: conversation.id,
+    expiresAt: String(body.expirationDate || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()), signature: "",
+  };
+  photo.signature = await replyPhotoSignature(photo);
+  await validateReplyPhotos([photo], conversation.id);
+  return { ok: true, photo, safety: { ...safetyEnvelope({ ebayMutationsPerformed: true }), photosUploaded: 1 } };
+}
 
 type GroundingFact = {
   id: string;
@@ -203,6 +299,7 @@ async function parseInput(req: Request): Promise<Input> {
     mode: rawMode as Mode,
     orderLineId: stringOrNull(body?.orderLineId, 120),
     requestId: stringOrNull(body?.requestId, 120),
+    replyPhotos: body?.replyPhotos,
     conversationId: stringOrNull(body?.conversationId || body?.conversation_id, 120),
     ebayConversationId: stringOrNull(body?.ebayConversationId || body?.ebay_conversation_id, 180),
     conversationType: stringOrNull(body?.conversationType || body?.conversation_type, 80),
@@ -280,11 +377,11 @@ function ebayApiBase() {
   return ebayEnvironment() === "sandbox" ? "https://api.sandbox.ebay.com" : "https://api.ebay.com";
 }
 
-async function refreshEbayToken(): Promise<string> {
+async function refreshEbayToken(scopeOverride?: string): Promise<string> {
   const clientId = optionalEnv("EBAY_CLIENT_ID", "EBAY_APP_ID");
   const clientSecret = optionalEnv("EBAY_CLIENT_SECRET", "EBAY_CERT_ID");
   const refreshToken = optionalEnv("EBAY_REFRESH_TOKEN");
-  const scope = (Deno.env.get("EBAY_MESSAGE_SCOPE") || DEFAULT_MESSAGE_SCOPE).trim() || DEFAULT_MESSAGE_SCOPE;
+  const scope = scopeOverride || (Deno.env.get("EBAY_MESSAGE_SCOPE") || DEFAULT_MESSAGE_SCOPE).trim() || DEFAULT_MESSAGE_SCOPE;
 
   if (!clientId || !clientSecret || !refreshToken) {
     throw new DraftError("missing_ebay_oauth_secret", { status: 500, phase: "oauth" });
@@ -1480,6 +1577,7 @@ function publicDraft(
     classification_id: row.classification_id || null,
     draft_status: row.draft_status || "generated",
     draft_text: row.draft_text || "",
+    reply_photos: draftReplyPhotos(row),
     edited_text: row.edited_text || "",
     final_text: row.final_text || row.edited_text || row.draft_text || "",
     source_mode: row.source_mode || "generate",
@@ -1797,6 +1895,7 @@ async function createManualDraft(
     confidence: 1,
   };
   const inputSnapshot = {
+    reply_photos: await validateReplyPhotos(input.replyPhotos ?? [], conversation.id),
     conversation: {
       id: conversation.id,
       ebay_conversation_id: conversation.ebay_conversation_id || null,
@@ -1921,14 +2020,16 @@ async function generateDraft(
       promptVersionValue,
     );
   const contextHash = await sha256Hex(stableStringify(context));
+  const photos = await validateReplyPhotos(input.replyPhotos ?? draftReplyPhotos(previousDraft), conversation.id);
   const inputHash = await sha256Hex(stableStringify({
     generator_name: GENERATOR_NAME,
     generator_version: GENERATOR_VERSION,
     prompt_hash: promptHash,
-    input: draftInput,
+    input: { ...draftInput, reply_photos: photos },
   }));
 
   const rawOutput = await callOpenAI(draftInput, prompt, model);
+  (draftInput as Record<string, any>).reply_photos = photos;
   const validation = validateDraftOutput(rawOutput, draftInput);
   const output = validation.value;
   const sourceMode = manualImprove
@@ -2034,10 +2135,12 @@ async function saveDraftTextIfChanged(
   draftText: string | null,
   admin: { userId: string | null; email: string | null },
   operatorNotes: string | null,
+  replyPhotos?: ReplyPhoto[],
 ) {
+  const photos = await validateReplyPhotos(replyPhotos ?? draftReplyPhotos(draft), draft.conversation_id);
   const nextText = draftText ? safeBodyText(draftText, MAX_OPERATOR_TEXT_CHARS) : currentDraftText(draft);
   const existingText = currentDraftText(draft);
-  if (!nextText || nextText === existingText) return draft;
+  if (!nextText || (nextText === existingText && stableStringify(photos) === stableStringify(draftReplyPhotos(draft)))) return draft;
   assertDraftNotSent(draft, "draft_write");
 
   const { data, error } = await supabase
@@ -2045,6 +2148,7 @@ async function saveDraftTextIfChanged(
     .update({
       draft_status: "saved",
       edited_text: nextText,
+      input_snapshot: { ...parseObject(draft.input_snapshot), reply_photos: photos },
       final_text: nextText,
       operator_notes: operatorNotes,
       updated_by: admin.userId,
@@ -2054,7 +2158,7 @@ async function saveDraftTextIfChanged(
     .single();
   if (error || !data?.id) throw new DraftError("draft_save_failed", { phase: "draft_write" });
 
-  await insertApprovalRemoval(supabase, data as Record<string, any>, admin, "Draft text changed after approval.");
+  await insertApprovalRemoval(supabase, data as Record<string, any>, admin, "Draft text or photos changed after approval.");
   return data as Record<string, any>;
 }
 
@@ -2075,7 +2179,7 @@ async function approveDraft(
     throw new DraftError("draft_not_current", { status: 409, phase: "approval" });
   }
 
-  draft = await saveDraftTextIfChanged(supabase, draft, input.draftText, admin, input.operatorNotes);
+  draft = await saveDraftTextIfChanged(supabase, draft, input.draftText, admin, input.operatorNotes, input.replyPhotos);
 
   const latest = await loadCurrentLatestMessage(supabase, draft.conversation_id);
   const staleness = staleStatus(draft, latest);
@@ -2190,6 +2294,7 @@ async function saveEdit(
     .update({
       draft_status: "saved",
       edited_text: input.draftText,
+      input_snapshot: { ...parseObject(draft.input_snapshot), reply_photos: await validateReplyPhotos(input.replyPhotos ?? draftReplyPhotos(draft), draft.conversation_id) },
       final_text: input.draftText,
       operator_notes: input.operatorNotes,
       updated_by: admin.userId,
@@ -2432,9 +2537,9 @@ async function persistLocalOutboundMessage(
     is_read: true,
     message_status: messageStatus,
     created_at_ebay: sentAt,
-    message_media: [],
-    has_media: false,
-    media_count: 0,
+    message_media: replyPhotoMedia(draftReplyPhotos(draft)),
+    has_media: draftReplyPhotos(draft).length > 0,
+    media_count: draftReplyPhotos(draft).length,
     raw_message_metadata: {
       source: "og_local_send",
       local_send_attempt_id: attempt.id || null,
@@ -2486,10 +2591,11 @@ function providerCorrelationId(result: Record<string, any>) {
   return text(result.headers?.correlation_id || result.payload?.correlationId || result.payload?.correlation_id, 240) || null;
 }
 
-function ebaySendRequestBody(conversation: Record<string, any>, messageText: string) {
+function ebaySendRequestBody(conversation: Record<string, any>, messageText: string, photos: ReplyPhoto[] = []) {
   return {
     conversationId: conversation.ebay_conversation_id,
     messageText,
+    ...(photos.length ? { messageMedia: replyPhotoMedia(photos) } : {}),
     emailCopyToSender: false,
   };
 }
@@ -2622,8 +2728,8 @@ async function sendDraft(
     throw new DraftError("draft_already_sent", { status: 409, phase: "send_validation" });
   }
 
-  if (draftAllowsManualSend(draft)) {
-    draft = await saveDraftTextIfChanged(supabase, draft, input.draftText, admin, input.operatorNotes);
+  if (draftAllowsManualSend(draft) || input.replyPhotos !== undefined) {
+    draft = await saveDraftTextIfChanged(supabase, draft, input.draftText, admin, input.operatorNotes, input.replyPhotos);
   }
 
   const latest = await loadCurrentLatestMessage(supabase, draft.conversation_id);
@@ -2689,7 +2795,8 @@ async function sendDraft(
     };
   }
 
-  const requestBody = ebaySendRequestBody(conversation, messageText);
+  const photos = await validateReplyPhotos(draftReplyPhotos(draft), draft.conversation_id);
+  const requestBody = ebaySendRequestBody(conversation, messageText, photos);
   const messageTextSha = await sha256Hex(messageText);
   const initialAttempt = await insertInitialSendAttempt(supabase, {
     conversation_id: draft.conversation_id,
@@ -2709,6 +2816,7 @@ async function sendDraft(
         conversationId: ebayConversationId,
         messageTextSha256: messageTextSha,
         messageTextLength: messageText.length,
+        messageMedia: replyPhotoMedia(photos),
         emailCopyToSender: false,
       },
       target_ebay_message_id: targetMessage.ebay_message_id || null,
@@ -2955,6 +3063,9 @@ serve(async (req) => {
   const supabase = serviceClient();
   try {
     const admin = await requireAdmin(req, supabase);
+    if (req.headers.get("content-type")?.startsWith("multipart/form-data")) {
+      return json(req, 200, await uploadReplyPhoto(req, supabase));
+    }
     const input = await parseInput(req);
     if (input.mode === "order_chat_context" || input.mode === "start_order_chat") {
       const accountKey = optionalEnv("EBAY_SELLER_ACCOUNT_KEY") || `${ebayEnvironment()}:${optionalEnv("EBAY_SELLER_USERNAME", "EBAY_ACCOUNT_USERNAME") || "default"}`;

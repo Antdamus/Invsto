@@ -18,14 +18,14 @@ before(async()=>{
  await mkdir(new URL('test-results/',root),{recursive:true});
 });
 after(async()=>{await browser?.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});});
-async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false,sendReply=false,sourceEntry=false,improveFailure=false,watchContext=false}={}){
+async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false,sendReply=false,sourceEntry=false,improveFailure=false,watchContext=false,photoReply=false}={}){
  const context=await browser.newContext({viewport:{width,height:844},hasTouch:width<1021});t.after(()=>context.close());
  await context.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
  const page=await context.newPage();page.setDefaultTimeout(6500);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));t.after(()=>assert.deepEqual(errors,[]));
  await page.goto(`${origin}/email-triage.html${sourceEntry?'?ebayConversationDbId=chat-0&ebayMessageDbId=message-chat-0':orderEntry?'?orderLineId=11111111-1111-4111-8111-111111111111&from=pending':''}`);
  for(const file of ['task-workflow.js','email-triage.api.js','email-triage.state.js','email-triage.render-utils.js','email-triage.classifications.js','email-triage.diagnostics.js','email-triage.operations.js','email-triage.workspace.js','email-triage.read-tracking.js'])await page.addScriptTag({url:origin+'/'+file});
- await page.evaluate(({linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext})=>{
+ await page.evaluate(({linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext,photoReply})=>{
   window.fixtureWrites=[];window.fixtureReads=[];window.fixtureTasks=[];window.fixtureFailSave=false;window.fixtureDelaySave=false;
   window.fixtureReadReceipts={};window.fixtureReadEvents=[];window.fixtureReadFail=false;
   const now=new Date().toISOString();
@@ -132,11 +132,32 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
     return {mode:'send',send_attempt:{id:'send-1',attempt_status:'succeeded',sent_at:stamp},local_outbound_message:message};
    };
   }
+  if(photoReply){
+   window.fixturePhotoDraft=null;window.fixturePhotoUploadFail=false;window.fixturePhotoSendFail=false;
+   api.uploadEbayReplyPhoto=async(_context,conversationId,file)=>{
+    fixtureWrites.push({name:'upload-photo',conversationId,file:file.name});
+    if(fixturePhotoUploadFail)throw Error('Photo upload interrupted. Try again.');
+    return {photo:{mediaName:file.name,mediaType:'IMAGE',mediaUrl:'https://i.ebayimg.com/'+encodeURIComponent(file.name),conversationId,signature:'fixture'}};
+   };
+   api.fetchEbayConversationDrafts=async()=>({drafts:fixturePhotoDraft?[fixturePhotoDraft]:[],current_draft:fixturePhotoDraft});
+   api.requestEbayConversationDraftAction=async(_context,args)=>{
+    fixtureWrites.push({name:'photo-reply-action',args});
+    if(args.mode==='send'&&fixturePhotoSendFail)throw Error('Send failed. Please retry.');
+    fixturePhotoDraft={id:'photo-draft',conversation_id:args.conversationId,target_message_id:'message-chat-0',is_current:true,
+     final_text:args.mode==='improve'?'Here is the requested packing photo.':args.draftText,reply_photos:args.replyPhotos,
+     source_mode:'operator_edit',manual_send_bypass:true,validation_status:'valid',draft_status:args.mode==='send'?'sent':'saved',
+     send_state:args.mode==='send'?{is_sent:true}: {}};
+    const message={id:'sent-photo-reply',conversation_id:args.conversationId,direction:'outbound',message_body:args.draftText,
+     created_at_ebay:new Date().toISOString(),has_media:true,message_media:args.replyPhotos,media_count:args.replyPhotos.length};
+    if(args.mode==='send')fixtureExtraMessages=[message];
+    return {ok:true,current_draft:fixturePhotoDraft,...(args.mode==='send'?{send_attempt:{id:'photo-send',attempt_status:'succeeded'},local_outbound_message:message}:{})};
+   };
+  }
   if(orderEntry){
    api.fetchEbayConversationById=async(_ctx,id)=>({conversation:fixtureConversations.find(c=>c.id===id)});
    api.requestEbayConversationDraftAction=async(_ctx,args)=>{if(args.mode!=='order_chat_context')throw Error('No live sends');return {ok:true,line:{id:'11111111-1111-4111-8111-111111111111',item_title:'Gold chain',item_number:'287123456789',quantity:1},order:{id:'order-1',order_number:'12-34567-89012',buyer_username:'jewelrybuyer'},conversations:[{...fixtureConversations[0],match:'item'}],preferred_conversation_id:'chat-0'};};
   }
- },{linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext});
+ },{linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext,photoReply});
  await page.addScriptTag({url:origin+'/email-triage.order-chat.js'});
  await page.addScriptTag({url:origin+'/buyer-tasks.js'});
  await page.addScriptTag({url:origin+'/email-triage.js'});
@@ -465,4 +486,72 @@ for(const width of [390,1366])test(`Buyer order choices ${width}px: review, link
  await card.getByRole('button',{name:'Link this order'}).click();
  await expect(page.getByRole('alert')).toContainText('Could not save');
  await expect(card.getByRole('button',{name:'Link this order'})).toBeEnabled();
+});
+
+const replyPhotoFile = name => ({name,mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=','base64')});
+for(const width of [390,1366])test(`Photo replies ${width}px preview, save, improve and send the selected photos`,async t=>{
+ const page=await open(t,width,{photoReply:true});
+ await page.route('https://i.ebayimg.com/**',route=>route.fulfill({contentType:'image/png',body:replyPhotoFile('photo.png').buffer}));
+ await page.locator('.ebay-conversation-row').first().click();
+ await page.getByRole('button',{name:'Reply',exact:true}).click();
+ await page.locator('[name="draftText"]').fill('Here is a photo of your order.');
+ await page.locator('[data-ebay-reply-photos]').setInputFiles([replyPhotoFile('packing.png'),replyPhotoFile('receipt.png')]);
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(2);
+ await expect(page.locator('[name="draftText"]')).toHaveValue('Here is a photo of your order.');
+ await page.getByRole('button',{name:'Remove receipt.png',exact:true}).click();
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(1);
+ await noOverflow(page);
+ await page.locator('.triage-reply-photos').scrollIntoViewIfNeeded();
+ await page.screenshot({path:`test-results/triage-reply-photos-${width}.png`});
+ await page.getByRole('button',{name:'Save draft',exact:true}).click();
+ await expect(page.locator('[data-ebay-draft-action="send"]')).toBeEnabled();
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(1);
+ await page.getByRole('button',{name:'Improve Text',exact:true}).click();
+ await expect(page.locator('[name="draftText"]')).toHaveValue('Here is the requested packing photo.');
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(1);
+ await page.evaluate(()=>fixturePhotoSendFail=true);
+ await page.locator('[data-ebay-draft-action="send"]').click();
+ await expect(page.locator('.ebay-conversation-detail')).toContainText('Send failed');
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(1);
+ await page.evaluate(()=>fixturePhotoSendFail=false);
+ await page.locator('[data-ebay-draft-action="send"]').click();
+ await expect(page.locator('.ebay-message-row.is-outbound .ebay-message-media-grid img')).toHaveCount(1);
+ const actions=await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action'));
+ assert.deepEqual(actions.map(w=>w.args.mode),['save_edit','improve','send','send']);
+ assert.ok(actions.every(w=>w.args.replyPhotos.length===1&&w.args.replyPhotos[0].mediaName==='packing.png'));
+});
+
+test('Photo replies validate selection and keep the message after upload failure',async t=>{
+ const page=await open(t,390,{photoReply:true});
+ await page.locator('.ebay-conversation-row').first().click();
+ await page.getByRole('button',{name:'Reply',exact:true}).click();
+ await page.locator('[name="draftText"]').fill('Please see the photo.');
+ await page.locator('[data-ebay-reply-photos]').setInputFiles(Array.from({length:6},(_,i)=>replyPhotoFile(`photo-${i}.png`)));
+ await expect(page.locator('.triage-reply-photos [role="alert"]')).toContainText('up to five');
+ await page.locator('[data-ebay-reply-photos]').setInputFiles({name:'unsafe.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg/>')});
+ await expect(page.locator('.triage-reply-photos [role="alert"]')).toContainText('JPG, PNG, or WebP');
+ assert.equal(await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='upload-photo').length),0);
+ await page.evaluate(()=>fixturePhotoUploadFail=true);
+ await page.locator('[data-ebay-reply-photos]').setInputFiles(replyPhotoFile('packing.png'));
+ await expect(page.locator('.triage-reply-photos [role="alert"]')).toContainText('upload interrupted');
+ await expect(page.locator('[name="draftText"]')).toHaveValue('Please see the photo.');
+ assert.equal(await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action').length),0);
+ await expect(page.locator('[data-ebay-draft-action="send"]')).toBeEnabled();
+});
+
+
+test('Photo replies stay with their own conversation when switching buyers',async t=>{
+ const page=await open(t,1366,{photoReply:true});
+ await page.locator('.ebay-conversation-row').first().click();
+ await page.getByRole('button',{name:'Reply',exact:true}).click();
+ await page.locator('[name="draftText"]').fill('Photo for the first buyer.');
+ await page.locator('[data-ebay-reply-photos]').setInputFiles(replyPhotoFile('first-buyer.png'));
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(1);
+ await page.locator('.ebay-conversation-row').nth(1).click();
+ await page.getByRole('button',{name:'Reply',exact:true}).click();
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(0);
+ await page.locator('.ebay-conversation-row').first().click();
+ await page.getByRole('button',{name:'Reply',exact:true}).click();
+ await expect(page.locator('.triage-reply-photo-grid img')).toHaveCount(1);
+ await expect(page.locator('[name="draftText"]')).toHaveValue('Photo for the first buyer.');
 });

@@ -179,6 +179,7 @@
       "Content-Type": "application/json",
       ...(options.headers || {}),
     };
+    if (typeof FormData !== "undefined" && options.body instanceof FormData) delete headers["Content-Type"];
 
     const response = await fetch(functionUrl(functionName), {
       ...options,
@@ -2233,6 +2234,7 @@
         targetMessageId: values.targetMessageId || undefined,
         draftId: values.draftId || undefined,
         draftText: typeof values.draftText === "string" ? values.draftText : undefined,
+        replyPhotos: values.replyPhotos,
         improvementInstructions: typeof values.improvementInstructions === "string" ? values.improvementInstructions : undefined,
         operatorNotes: typeof values.operatorNotes === "string" ? values.operatorNotes : undefined,
         approvalNotes: values.approvalNotes || values.operatorNotes || undefined,
@@ -2240,6 +2242,14 @@
         sendConfirmed: values.sendConfirmed === true || undefined,
       }),
     }, TIMEOUTS.ebayConversationDraft);
+  }
+
+  async function uploadEbayReplyPhoto(context, conversationId, file) {
+    const session = await currentSession(context, "attach eBay reply photo");
+    const body = new FormData();
+    body.set("conversationId", conversationId);
+    body.set("photo", file);
+    return edgeFetchWithTimeout(EBAY_CONVERSATION_DRAFT_FUNCTION, session, {method: "POST", body}, 60000);
   }
 
   async function requestEbayMessageTranslation(context, values = {}) {
@@ -2512,6 +2522,7 @@
     selectEbayConversationOrder,
     fetchEbayConversationDrafts,
     requestEbayConversationDraftAction,
+    uploadEbayReplyPhoto,
     requestEbayMessageTranslation,
     runEbayMessageSync,
     classifyEbayConversation,

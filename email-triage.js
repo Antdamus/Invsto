@@ -395,6 +395,62 @@
   const ebaySentTimelineRefreshTimers = new Map();
   const ebayRealtimeMessageReloadTimers = new Map();
   const ebayComposerDraftCache = new Map();
+  const ebayReplyPhotoStates = new Map();
+
+  function ebayReplyPhotos(conversationId, draft = currentEbayConversationDraft(conversationId)) {
+    return ebayReplyPhotoStates.get(conversationId)?.photos || safeArray(draft?.reply_photos);
+  }
+
+  function renderEbayReplyPhotos(conversationId, draft, disabled) {
+    const state = ebayReplyPhotoStates.get(conversationId) || {};
+    const photos = ebayReplyPhotos(conversationId, draft);
+    return `<section class="triage-reply-photos" aria-label="Reply photos">
+      <div class="triage-reply-photo-toolbar">
+        <label class="secondary-btn triage-reply-photo-picker">${state.uploading ? "Uploading photos…" : "Add photos"}
+          <input type="file" accept="image/jpeg,image/png,image/webp" multiple data-ebay-reply-photos
+            aria-label="Add photos to reply" ${disabled || photos.length >= 5 ? "disabled" : ""} />
+        </label><small>${photos.length}/5 photos · JPG, PNG or WebP · 10 MB each</small>
+      </div>
+      ${state.error ? `<p role="alert" class="classification-notice is-error">${escapeHtml(state.error)}</p>` : ""}
+      <div class="triage-reply-photo-grid">${photos.map((photo, index) => `<figure>
+        <a href="${escapeHtml(photo.mediaUrl)}" target="_blank" rel="noopener noreferrer" aria-label="Preview ${escapeHtml(photo.mediaName)}">
+          <img src="${escapeHtml(photo.mediaUrl)}" alt="${escapeHtml(photo.mediaName)}" /></a>
+        <figcaption>${escapeHtml(photo.mediaName)}</figcaption>
+        <button type="button" class="secondary-btn" data-ebay-reply-photo-remove="${index}"
+          aria-label="Remove ${escapeHtml(photo.mediaName)}" ${disabled ? "disabled" : ""}>Remove</button>
+      </figure>`).join("")}</div>
+      ${photos.length ? '<small>These photos will be included when you send this message.</small>' : ""}
+    </section>`;
+  }
+
+  async function addEbayReplyPhotos(context, form, files) {
+    const conversationId = form?.getAttribute("data-ebay-conversation-id");
+    if (!conversationId || ebayReplyPhotoStates.get(conversationId)?.uploading) return;
+    rememberEbayComposerDraft(form);
+    const photos = [...ebayReplyPhotos(conversationId)];
+    const selected = Array.from(files || []);
+    if (!selected.length) return;
+    const state = {photos, uploading: false, error: ""};
+    ebayReplyPhotoStates.set(conversationId, state);
+    if (photos.length + selected.length > 5) state.error = "Attach up to five photos per message. Remove a photo before adding more.";
+    else if (selected.some(file => !["image/jpeg", "image/png", "image/webp"].includes(file.type))) state.error = "Choose JPG, PNG, or WebP photos.";
+    else if (selected.some(file => !file.size || file.size > 10 * 1024 * 1024)) state.error = "Each photo must be smaller than 10 MB.";
+    if (state.error) { setEbayConversationState({}); return; }
+    state.uploading = true;
+    setEbayConversationState({});
+    try {
+      for (const file of selected) {
+        const result = await window.EmailTriageApi.uploadEbayReplyPhoto(context, conversationId, file);
+        if (!result?.photo) throw new Error("Photo upload did not finish. Please try again.");
+        state.photos.push(result.photo);
+      }
+    } catch (error) {
+      state.error = error.detail || error.message || "Could not upload the photo. Try again.";
+    } finally {
+      state.uploading = false;
+      setEbayConversationState({});
+    }
+  }
   const ebayContextFreshness = new Map();
   const ebayContextRequests = new Map();
   const ebayContextVersions = new Map();
@@ -5059,6 +5115,7 @@
   function ebayComposerFormValues(form) {
     const formData = form ? new FormData(form) : null;
     return {
+      replyPhotos: form ? ebayReplyPhotos(form.getAttribute("data-ebay-conversation-id")) : undefined,
       draftText: formData ? String(formData.get("draftText") || "") : "",
       improvementInstructions: formData ? String(formData.get("improvementInstructions") || "") : "",
       operatorNotes: formData ? String(formData.get("operatorNotes") || "") : "",
@@ -8155,9 +8212,9 @@
       message_status: "sent",
       created_at_ebay: sentAt,
       created_at: sentAt,
-      has_media: false,
-      media_count: 0,
-      message_media: [],
+      has_media: safeArray(draft.reply_photos).length > 0,
+      media_count: safeArray(draft.reply_photos).length,
+      message_media: safeArray(draft.reply_photos),
       optimistic_send: true,
       raw_message_metadata: {
         source: "og_local_send",
@@ -8631,6 +8688,7 @@
     const preview = ebayDraftDisplayText(draft).slice(0, 700);
     const lines = [
       "Send this message to buyer?",
+      ...safeArray(draft.reply_photos).map(photo => `Photo: ${photo.mediaName}`),
       "",
       `Conversation: ${ebayConversationTitle(conversation)}`,
       `Buyer: ${ebayConversationParty(conversation)}`,
@@ -8656,7 +8714,7 @@
   function renderEbayManualComposer(conversation, messages = [], options = {}) {
     const target = options.target || latestInboundEbayMessage(messages);
     const draft = options.draft || null;
-    const isActionLoading = adminClassificationState.ebayConversationDraftActionLoadingId === conversation.id;
+    const isActionLoading = adminClassificationState.ebayConversationDraftActionLoadingId === conversation.id || ebayReplyPhotoStates.get(conversation.id)?.uploading === true;
     const error = adminClassificationState.ebayConversationDraftErrorsById?.[conversation.id] ||
       adminClassificationState.ebayConversationDraftActionErrorsById?.[conversation.id];
     const message = adminClassificationState.ebayConversationDraftActionMessagesById?.[conversation.id];
@@ -8681,6 +8739,7 @@
             <span>Message</span>
             <textarea name="draftText" rows="4" placeholder="Type a message to the buyer..." ${isActionLoading ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
           </label>
+          ${renderEbayReplyPhotos(conversation.id, draft, isActionLoading)}
           <details class="triage-reply-options" data-triage-disclosure="reply-options"><summary>Internal note &amp; AI guidance</summary>
           <label class="ebay-draft-field ebay-draft-notes-field">
             <span>Operator Notes</span>
@@ -8692,6 +8751,7 @@
           </label>
           </details>
           <div class="ebay-draft-actions">
+            <button type="button" class="secondary-btn" data-ebay-draft-action="save_edit" ${canAct ? "" : "disabled"}>Save draft</button>
             <button type="button" class="secondary-btn" data-ebay-draft-action="improve" ${canAct ? "" : "disabled"}>
               <i data-lucide="wand-sparkles"></i>
               Improve Text
@@ -8725,7 +8785,7 @@
     const payload = ebayDraftPayload(conversation.id);
     const draft = currentEbayConversationDraft(conversation.id);
     const isLoading = adminClassificationState.ebayConversationDraftLoadingId === conversation.id;
-    const isActionLoading = adminClassificationState.ebayConversationDraftActionLoadingId === conversation.id;
+    const isActionLoading = adminClassificationState.ebayConversationDraftActionLoadingId === conversation.id || ebayReplyPhotoStates.get(conversation.id)?.uploading === true;
     const error = adminClassificationState.ebayConversationDraftErrorsById?.[conversation.id] ||
       adminClassificationState.ebayConversationDraftActionErrorsById?.[conversation.id];
     const message = adminClassificationState.ebayConversationDraftActionMessagesById?.[conversation.id];
@@ -8736,7 +8796,7 @@
     const improvementInstructions = ebayComposerValue(cachedDraft, "improvementInstructions", "");
     const approval = draft?.approval || {};
     const sendState = draft?.send_state || {};
-    const approved = approval.is_approved === true;
+    const approved = approval.is_approved === true && JSON.stringify(ebayReplyPhotos(conversation.id, draft)) === JSON.stringify(safeArray(draft?.reply_photos));
     const readyToSend = approval.ready_to_send === true;
     const isSent = ebayDraftIsSent(draft);
     const manualSend = ebayDraftCanSendWithoutApproval(draft);
@@ -8790,6 +8850,7 @@
             <span>Message</span>
             <textarea name="draftText" rows="6" placeholder="Type a reply to the buyer..." ${isActionLoading ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
           </label>
+          ${renderEbayReplyPhotos(conversation.id, draft, isActionLoading)}
           <details class="triage-reply-options" data-triage-disclosure="reply-options"><summary>Internal note &amp; AI guidance</summary>
           <label class="ebay-draft-field ebay-draft-notes-field">
             <span>Operator Notes</span>
@@ -9835,6 +9896,7 @@
         window.EmailTriageReadTracking?.invalidate();
       }
       clearEbayComposerDraftCache(conversationId);
+      ebayReplyPhotoStates.delete(conversationId);
       if (isSend) {
         await loadEbayConversationMessages(context, conversationId, { force: true }).catch((loadError) => {
           console.error("[email-triage] eBay conversation messages reload after send failed:", loadError);
@@ -11502,6 +11564,17 @@
         return;
       }
 
+      const removePhoto = event.target.closest("[data-ebay-reply-photo-remove]");
+      if (removePhoto) {
+        const form = removePhoto.closest("[data-ebay-draft-form]");
+        const conversationId = form?.getAttribute("data-ebay-conversation-id");
+        if (!conversationId || ebayReplyPhotoStates.get(conversationId)?.uploading) return;
+        rememberEbayComposerDraft(form);
+        const photos = ebayReplyPhotos(conversationId).filter((_, index) => index !== Number(removePhoto.dataset.ebayReplyPhotoRemove));
+        ebayReplyPhotoStates.set(conversationId, {photos, uploading: false, error: ""});
+        setEbayConversationState({});
+        return;
+      }
       const draftButton = event.target.closest("[data-ebay-draft-action]");
       if (draftButton) {
         const form = draftButton.closest("[data-ebay-draft-form]");
@@ -11509,6 +11582,7 @@
         const conversationId = draftButton.getAttribute("data-ebay-conversation-id") ||
           form?.getAttribute("data-ebay-conversation-id") ||
           adminClassificationState.selectedEbayConversationId;
+        if (ebayReplyPhotoStates.get(conversationId)?.uploading) return;
         const draftId = form?.getAttribute("data-draft-id") || draftButton.getAttribute("data-draft-id") || "";
         const targetMessageId = draftButton.getAttribute("data-ebay-target-message-id") ||
           form?.getAttribute("data-ebay-target-message-id") ||
@@ -11544,6 +11618,7 @@
           targetMessageId,
           draftId,
           draftText: formValues.draftText,
+          replyPhotos: formValues.replyPhotos,
           improvementInstructions: formValues.improvementInstructions,
           operatorNotes: formValues.operatorNotes,
           approvalNotes: formValues.operatorNotes,
@@ -11680,6 +11755,10 @@
       focusEbayTaskModalFieldIntoView(event.target);
     });
     els.ebayConversationDetail?.addEventListener("change", (event) => {
+      if (event.target.matches("[data-ebay-reply-photos]")) {
+        addEbayReplyPhotos(context, event.target.closest("[data-ebay-draft-form]"), event.target.files);
+        return;
+      }
       const taskForm = event.target.closest("[data-ebay-message-task-form]");
       if (taskForm && event.target.name === "taskTag") syncEbayTaskRefundField(taskForm);
       if (taskForm && (event.target.name === "dueDate" || event.target.name === "dueTime")) {

@@ -9156,3 +9156,16 @@ button.ebay-filter-chip {
     display: none;
   }
 }
+
+/* Photos selected for an eBay buyer reply. */
+.triage-reply-photos { display:grid; gap:10px; min-width:0; }
+.triage-reply-photo-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.triage-reply-photo-picker { position:relative; overflow:hidden; min-height:44px; cursor:pointer; }
+.triage-reply-photo-picker input { position:absolute; inset:0; opacity:0; width:100%; cursor:pointer; }
+.triage-reply-photo-picker:focus-within { outline:2px solid var(--triage-accent,#e5c177); outline-offset:2px; }
+.triage-reply-photo-picker:has(input:disabled) { opacity:.55; cursor:default; }
+.triage-reply-photo-grid { display:flex; flex-wrap:wrap; gap:10px; }
+.triage-reply-photo-grid figure { margin:0; display:grid; gap:6px; width:120px; min-width:0; }
+.triage-reply-photo-grid img { display:block; width:120px; height:100px; object-fit:contain; border-radius:8px; background:#171c1a; }
+.triage-reply-photo-grid figcaption { overflow-wrap:anywhere; font-size:.8rem; }
+.triage-reply-photo-grid button { min-height:44px; }
