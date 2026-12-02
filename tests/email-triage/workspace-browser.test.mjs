@@ -18,14 +18,14 @@ before(async()=>{
  await mkdir(new URL('test-results/',root),{recursive:true});
 });
 after(async()=>{await browser?.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});});
-async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false,sendReply=false,sourceEntry=false,improveFailure=false}={}){
+async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false,sendReply=false,sourceEntry=false,improveFailure=false,watchContext=false}={}){
  const context=await browser.newContext({viewport:{width,height:844},hasTouch:width<1021});t.after(()=>context.close());
  await context.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
  const page=await context.newPage();page.setDefaultTimeout(6500);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));t.after(()=>assert.deepEqual(errors,[]));
  await page.goto(`${origin}/email-triage.html${sourceEntry?'?ebayConversationDbId=chat-0&ebayMessageDbId=message-chat-0':orderEntry?'?orderLineId=11111111-1111-4111-8111-111111111111&from=pending':''}`);
  for(const file of ['task-workflow.js','email-triage.api.js','email-triage.state.js','email-triage.render-utils.js','email-triage.classifications.js','email-triage.diagnostics.js','email-triage.operations.js','email-triage.workspace.js','email-triage.read-tracking.js'])await page.addScriptTag({url:origin+'/'+file});
- await page.evaluate(({linked,orderChoices,orderEntry,sendReply,improveFailure})=>{
+ await page.evaluate(({linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext})=>{
   window.fixtureWrites=[];window.fixtureReads=[];window.fixtureTasks=[];window.fixtureFailSave=false;window.fixtureDelaySave=false;
   window.fixtureReadReceipts={};window.fixtureReadEvents=[];window.fixtureReadFail=false;
   const now=new Date().toISOString();
@@ -87,6 +87,15 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
   };
   api.fetchEbayConversationContext=async()=>({context:{buyer:{username:'jewelrybuyer'},matched_orders:[{id:'order-1',order_number:'12-34567-89012',status:'pending',total_price:305}],matched_order_lines:[{id:'line-1',order_id:'order-1',order_number:'12-34567-89012',line_status:'pending',item_title:'#008 — 10K solid gold chain',quantity:1,total_price:305}],links:[{ebay_order_id:'order-1',ebay_order_line_id:'line-1',status:'confirmed'}]}});
   if(!linked)api.fetchEbayConversationContext=async()=>({context:{buyer:{username:'jewelrybuyer'},matched_orders:[],matched_order_lines:[]}});
+  if(watchContext){
+   fixtureConversations[0].other_party_username='pirelli0425';
+   api.fetchEbayConversationContext=async()=>({context:{buyer:{username:'pirelli0425'},
+    matched_orders:[{id:'necklace',order_number:'18-15441-13719',status:'fulfilled',total_price:36},{id:'watch',order_number:'16-15429-83826',status:'fulfilled',total_price:420}],
+    matched_order_lines:[{id:'necklace-line',order_id:'necklace',order_number:'18-15441-13719',item_title:'#022 - 925 SILVER NECKLACE - AS SEEN ON SCREEN'},
+     {id:'sibling-line',order_id:'watch',order_number:'16-15429-83826',item_title:'Another item in the same order'},
+     {id:'watch-line',order_id:'watch',order_number:'16-15429-83826',item_title:'SOLD - #007 - WATCH AUCTION AS SEEN ON SCREEN'}],
+    links:[{ebay_order_id:'watch',ebay_order_line_id:'watch-line',status:'confirmed',match_method:'listing_buyer_unique_order_line'}]}});
+  }
   if(orderChoices){
    window.fixtureSelectedOrder=null;window.fixtureOrderLinkFail=false;
    const orders=[{id:'choice-1',order_number:'01-11111-11111',buyer_username:'jewelrybuyer',status:'fulfilled',sale_date:'2026-10-01T12:00:00Z',total_price:200,lines:[{id:'choice-line-1',order_id:'choice-1',line_status:'fulfilled',item_title:'Gold watch',quantity:1}]},{id:'choice-2',order_number:'02-22222-22222',buyer_username:'jewelrybuyer',status:'pending',sale_date:'2026-10-06T12:00:00Z',total_price:300,lines:[{id:'choice-line-2',order_id:'choice-2',line_status:'pending',item_title:'Diamond chain',quantity:1}]}];
@@ -127,7 +136,7 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    api.fetchEbayConversationById=async(_ctx,id)=>({conversation:fixtureConversations.find(c=>c.id===id)});
    api.requestEbayConversationDraftAction=async(_ctx,args)=>{if(args.mode!=='order_chat_context')throw Error('No live sends');return {ok:true,line:{id:'11111111-1111-4111-8111-111111111111',item_title:'Gold chain',item_number:'287123456789',quantity:1},order:{id:'order-1',order_number:'12-34567-89012',buyer_username:'jewelrybuyer'},conversations:[{...fixtureConversations[0],match:'item'}],preferred_conversation_id:'chat-0'};};
   }
- },{linked,orderChoices,orderEntry,sendReply,improveFailure});
+ },{linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext});
  await page.addScriptTag({url:origin+'/email-triage.order-chat.js'});
  await page.addScriptTag({url:origin+'/buyer-tasks.js'});
  await page.addScriptTag({url:origin+'/email-triage.js'});
@@ -136,6 +145,17 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
  return page;
 }
 const noOverflow=async page=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+for(const width of [390,1366])test(`eBay purchase context ${width}px shows the referenced watch and order, not the first history row`,async t=>{
+ const page=await open(t,width,{watchContext:true});
+ if(width<1021)await page.locator('.ebay-conversation-row').first().click();
+ const card=page.locator('.ebay-purchase-context-header');
+ await expect(card).toContainText('SOLD - #007 - WATCH AUCTION AS SEEN ON SCREEN');
+ await expect(card).toContainText('16-15429-83826');await expect(card).toContainText('$420.00');
+ await expect(card).not.toContainText('NECKLACE');await expect(card).not.toContainText('18-15441-13719');
+ await expect(card).not.toContainText('Possible order');
+ await expect(card.getByRole('link',{name:'eBay order',exact:true})).toHaveAttribute('href',/16-15429-83826/);
+ await noOverflow(page);await page.screenshot({path:`test-results/triage-watch-order-${width}.png`});
+});
 for(const width of [390,1366])test(`AI credit failure ${width}px explains recovery and preserves the unsent message`,async t=>{
  const page=await open(t,width,{improveFailure:true});
  await page.locator('.ebay-conversation-row').first().click();

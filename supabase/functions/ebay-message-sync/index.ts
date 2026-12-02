@@ -114,6 +114,8 @@ type ExistingConversation = {
   pending_provider_update: boolean;
   read_sync_status: string | null;
   read_sync_error: string | null;
+  reference_id?: string | null;
+  reference_type?: string | null;
 };
 
 type CanonicalRecentConversation = {
@@ -954,7 +956,7 @@ async function existingConversationsById(
   if (!ids.length) return new Map<string, ExistingConversation>();
   const { data, error } = await supabase
     .from("ebay_conversations")
-    .select("id, ebay_conversation_id, unread_count, latest_message_id, last_detail_synced_at, provider_read_state, local_read_state, pending_provider_update, read_sync_status, read_sync_error")
+    .select("id, ebay_conversation_id, unread_count, latest_message_id, last_detail_synced_at, provider_read_state, local_read_state, pending_provider_update, read_sync_status, read_sync_error, reference_id, reference_type")
     .eq("seller_account_id", accountId)
     .eq("conversation_type", conversationType)
     .in("ebay_conversation_id", ids);
@@ -971,6 +973,8 @@ async function existingConversationsById(
       pending_provider_update: row.pending_provider_update === true,
       read_sync_status: text(row.read_sync_status) || null,
       read_sync_error: text(row.read_sync_error) || null,
+      reference_id: text(row.reference_id) || null,
+      reference_type: text(row.reference_type) || null,
     }])
     .filter(([id]: [string, ExistingConversation]) => Boolean(id));
   return new Map(entries);
@@ -1027,9 +1031,11 @@ async function upsertConversation(
     conversation_type: conversationType,
     conversation_status: firstText(payload.conversationStatus, payload.status) || null,
     conversation_title: firstText(payload.conversationTitle, payload.title) || null,
-    other_party_username: otherPartyUsername(payload),
-    reference_id: referenceId(payload),
-    reference_type: referenceType(payload),
+    // getConversation omits fields supplied by getConversations. A timeline
+    // refresh must not erase the listing reference saved by the list import.
+    other_party_username: otherPartyUsername(payload) || undefined,
+    reference_id: referenceId(payload) || undefined,
+    reference_type: referenceType(payload) || undefined,
     unread_count: unreadCount,
     provider_read_state: providerReadState,
     local_read_state: localReadState,
@@ -1038,13 +1044,13 @@ async function upsertConversation(
     last_read_sync_at: pendingProviderUpdate ? undefined : now,
     read_sync_status: readSyncStatus,
     read_sync_error: pendingProviderUpdate ? existing?.read_sync_error || null : null,
-    latest_message_id: firstText(latest.messageId, latest.id) || null,
-    latest_message_created_at: isoOrNull(latest.createdDate) || isoOrNull(payload.createdDate),
-    latest_message_preview: preview(firstText(latest.messageBody, latest.body, latest.text)) || null,
+    latest_message_id: firstText(latest.messageId, latest.id) || undefined,
+    latest_message_created_at: isoOrNull(latest.createdDate) || isoOrNull(payload.createdDate) || undefined,
+    latest_message_preview: preview(firstText(latest.messageBody, latest.body, latest.text)) || undefined,
     last_synced_at: now,
     last_sync_run_id: runId,
     last_seen_at: now,
-    raw_summary: stripLargeFields(payload),
+    raw_summary: existing && Array.isArray(payload.messages) && !referenceId(payload) ? undefined : stripLargeFields(payload),
   };
 
   Object.keys(row).forEach((key) => {
@@ -2192,6 +2198,44 @@ async function enqueueBuyerMessageSmsAfterLinking(options: {
   }
 }
 
+async function recoverConversationReference(options: {
+  supabase: ServiceClient; token: string; account: EbayAccount; input: SyncInput;
+  conversationType: ConversationType; detail: JsonRecord; counters: Counters;
+}) {
+  const detail = options.detail;
+  if (referenceId(detail) || options.conversationType !== "FROM_MEMBERS") return detail;
+  const id = firstText(detail.conversationId, options.input.conversationId);
+  const existing = (await existingConversationsById(options.supabase, options.account.id, options.conversationType, [id])).get(id);
+  if (existing?.reference_id) return detail;
+  const seller = text(options.account.seller_username).toLowerCase();
+  const participants = new Set<string>();
+  for (const message of Array.isArray(detail.messages) ? detail.messages as JsonRecord[] : []) {
+    const sender = text(message.senderUsername), recipient = text(message.recipientUsername);
+    if (seller && sender.toLowerCase() === seller && recipient) participants.add(recipient.toLowerCase());
+    if (seller && recipient.toLowerCase() === seller && sender) participants.add(sender.toLowerCase());
+  }
+  const buyer = otherPartyUsername(detail) || (participants.size === 1 ? [...participants][0] : null);
+  if (!buyer) return detail;
+  // Recover only this conversation from a bounded buyer-filtered provider list.
+  // A failure must not prevent the messages themselves from being imported.
+  try {
+    const input = { ...options.input, otherPartyUsername: buyer, referenceId: null,
+      startTime: null, endTime: null, conversationPageLimit: MAX_PAGE_LIMIT };
+    for (let offset = 0; offset < 3 * MAX_PAGE_LIMIT; offset += MAX_PAGE_LIMIT) {
+      const payload = await ebayGet(options.token, conversationPath(input, options.conversationType, offset));
+      const summaries = Array.isArray(payload.conversations) ? payload.conversations as JsonRecord[] : [];
+      const summary = summaries.find((row) => firstText(row.conversationId, row.id) === id);
+      if (summary && referenceId(summary)) return { ...summary, ...detail,
+        referenceId: referenceId(summary), referenceType: referenceType(summary),
+        otherPartyUsername: otherPartyUsername(summary) || buyer, latestMessage: summary.latestMessage };
+      if (summary || summaries.length < MAX_PAGE_LIMIT) break;
+    }
+  } catch (error) {
+    options.counters.warnings.push({ code: "conversation_reference_recovery_unavailable", conversationId: id, error_code: compactError(error) });
+  }
+  return detail;
+}
+
 async function syncConversationType(options: {
   supabase: ServiceClient;
   token: string;
@@ -2202,11 +2246,12 @@ async function syncConversationType(options: {
   counters: Counters;
 }): Promise<ConversationTypeSyncResult> {
   if (options.input.conversationId) {
-    const detail = await ebayGet(
+    const fetchedDetail = await ebayGet(
       options.token,
       conversationDetailPath(options.input.conversationId, options.conversationType, options.input.messagePageLimit, 0),
     );
     options.counters.detailPagesFetched += 1;
+    const detail = await recoverConversationReference({ ...options, detail: fetchedDetail });
     const conversations = [{
       ...detail,
       conversationId: firstText(detail.conversationId, options.input.conversationId),

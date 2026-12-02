@@ -1,4 +1,4 @@
-const CONTEXT_VERSION = "ebay-conversation-context-v7";
+const CONTEXT_VERSION = "ebay-conversation-context-v8";
 const MAX_LINKS = 80;
 const MAX_MESSAGES = 100;
 const MAX_RETURNS = 20;
@@ -119,95 +119,76 @@ function compactContextValue(value: unknown, depth = 0): unknown {
   return output;
 }
 
-function rawMetadataSearchText(value: unknown, depth = 0): string[] {
-  if (value === null || value === undefined || depth > 4) return [];
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    const result = text(value, 700);
-    return result ? [result] : [];
-  }
-  if (Array.isArray(value)) return value.slice(0, 40).flatMap((item) => rawMetadataSearchText(item, depth + 1));
-  if (typeof value !== "object") return [];
-
-  const rows: string[] = [];
-  for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 100)) {
-    if (/(raw|payload|token|secret|credential|authorization|access_token|refresh_token|html|body_html|body_text|attachment|blob|image|media|thumbnail|photo|picture|content)/i.test(key)) continue;
-    const keyMayContainLink = /(order|purchase|transaction|txn|item|listing|offer|reference|return|case|request|dispute|buyer|username|member|title|subject|url|href|action|link|id)/i.test(key);
-    if (keyMayContainLink) {
-      const keyText = text(key, 160);
-      if (keyText) rows.push(keyText);
-      rows.push(...rawMetadataSearchText(item, depth + 1));
-    } else if (depth <= 1 && typeof item === "object") {
-      rows.push(...rawMetadataSearchText(item, depth + 1));
+function extractConversationIdentifiers(conversation: Record<string, any>, messages: Array<Record<string, any>>) {
+  // Message/conversation IDs are not item IDs. Only typed provider fields and
+  // explicitly labelled references in text may identify a purchase.
+  const provider = { orderNumbers: [] as string[], itemNumbers: [] as string[], transactionIds: [] as string[], returnIds: [] as string[] };
+  const collect = (value: unknown, depth = 0, target = provider) => {
+    if (!value || typeof value !== "object" || depth > 4) return;
+    if (Array.isArray(value)) { value.slice(0, 100).forEach((entry) => collect(entry, depth + 1, target)); return; }
+    const row = value as Record<string, any>;
+    const reference = text(row.referenceId || row.reference_id);
+    const referenceType = text(row.referenceType || row.reference_type).toUpperCase();
+    if (reference && /ORDER/.test(referenceType)) target.orderNumbers.push(reference);
+    if (reference && /LISTING|ITEM/.test(referenceType)) target.itemNumbers.push(reference);
+    for (const [key, entry] of Object.entries(row)) {
+      const field = key.replace(/_/g, "").toLowerCase();
+      if (/^(orderid|ordernumber|purchaseorderid)$/.test(field)) target.orderNumbers.push(text(entry));
+      else if (/^(listingid|itemid|itemnumber|legacyitemid)$/.test(field)) target.itemNumbers.push(text(entry));
+      else if (/^(transactionid|legacytransactionid)$/.test(field)) target.transactionIds.push(text(entry));
+      else if (/^(returnid|returncaseid)$/.test(field)) target.returnIds.push(text(entry));
+      else if (/^(reference|listingreference|orderreference)$/.test(field)) {
+        const nested = entry && typeof entry === "object" ? entry as Record<string, any> : {};
+        const type = field === "listingreference" ? "LISTING" : field === "orderreference" ? "ORDER" : nested.type;
+        collect({ ...nested, referenceId: nested.referenceId || nested.id, referenceType: nested.referenceType || type }, depth + 1, target);
+      } else if (!/(body|text|subject|title|messageid|conversationid|url|href|link|token|secret|credential)/i.test(key)) {
+        collect(entry, depth + 1, target);
+      }
+    }
+  };
+  // Prefer detail metadata over older summary/flattened fields. Do not merge
+  // conflicting references from separate provider snapshots into one match.
+  const sources = [conversation.raw_detail_metadata, conversation.raw_summary,
+    { referenceId: conversation.reference_id, referenceType: conversation.reference_type || "LISTING" },
+    ...[...messages].reverse().map((message) => message.raw_message_metadata)];
+  for (const source of sources) {
+    const found = { orderNumbers: [] as string[], itemNumbers: [] as string[], transactionIds: [] as string[], returnIds: [] as string[] };
+    collect(source, 0, found);
+    found.orderNumbers = unique(found.orderNumbers).filter((value) => /^\d{2}-\d{5}-\d{5}$/.test(value));
+    found.itemNumbers = unique(found.itemNumbers).filter((value) => /^\d{9,15}$/.test(value));
+    for (const key of ["orderNumbers", "itemNumbers", "transactionIds", "returnIds"] as const) {
+      if (!provider[key].length) provider[key] = found[key];
     }
   }
-  return rows.filter(Boolean);
-}
-
-function daysBetween(left?: string | null, right?: string | null) {
-  if (!left || !right) return null;
-  const leftTime = Date.parse(left);
-  const rightTime = Date.parse(right);
-  if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return null;
-  return Math.abs((leftTime - rightTime) / 86400000);
-}
-
-function conversationTime(conversation: Record<string, any>) {
-  return conversation.last_message_created_at ||
-    conversation.latest_message_created_at ||
-    conversation.first_message_created_at ||
-    conversation.updated_at ||
-    conversation.created_at ||
-    null;
-}
-
-function buildSearchText(conversation: Record<string, any>, messages: Array<Record<string, any>>) {
-  return [
-    conversation.ebay_conversation_id,
-    conversation.conversation_title,
-    conversation.other_party_username,
-    conversation.reference_id,
-    conversation.reference_type,
-    conversation.latest_message_preview,
-    ...messages.flatMap((message) => [
-      message.ebay_message_id,
-      message.sender_username,
-      message.recipient_username,
-      message.subject,
-      message.message_body,
-      message.message_body_preview,
-      ...rawMetadataSearchText(message.raw_message_metadata),
-    ]),
-    ...rawMetadataSearchText(conversation.raw_summary),
-    ...rawMetadataSearchText(conversation.raw_detail_metadata),
-  ].filter(Boolean).join("\n").slice(0, 60000);
-}
-
-function extractConversationIdentifiers(conversation: Record<string, any>, messages: Array<Record<string, any>>) {
-  const source = buildSearchText(conversation, messages);
+  const source = [conversation.conversation_title, conversation.latest_message_preview,
+    ...messages.flatMap((message) => [message.subject, message.message_body, message.message_body_preview])]
+    .filter(Boolean).join("\n").slice(0, 60000);
+  const providerOrders = unique(provider.orderNumbers).filter((value) => /^\d{2}-\d{5}-\d{5}$/.test(value));
+  const providerItems = unique(provider.itemNumbers).filter((value) => /^\d{9,15}$/.test(value));
   const labels = unique(source.match(/#\d+\b/g) || []);
   const labelValues = unique([
     ...labels.map((label) => label.replace(/^#/, "")),
     ...Array.from(source.matchAll(/\b(?:custom\s+label|sku|label)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{2,40})\b/gi), (match) => match[1]),
   ]);
-  const listingIds = unique([
-    conversation.reference_id,
-    ...Array.from(source.matchAll(/\b(?:listing\s+id|listing|offer\s+id|offer|item\s+id|item)\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{5,40})\b/gi), (match) => match[1]),
-  ]).filter((value) => /\d/.test(value));
-  const buyerUsernames = unique([
-    conversation.other_party_username,
-    ...messages.flatMap((message) =>
+  const listingIds = providerItems.length ? providerItems : unique([
+    ...Array.from(source.matchAll(/\b(?:listing|item)(?:\s+(?:id|number))?\s*[:#-]?\s*(\d{9,15})\b/gi), (match) => match[1]),
+    ...Array.from(source.matchAll(/ebay\.[a-z.]+\/itm\/(?:[^\s/?]+\/)?(\d{9,15})\b/gi), (match) => match[1]),
+  ]);
+  const buyerUsernames = unique(conversation.other_party_username ? [conversation.other_party_username] :
+    messages.flatMap((message) =>
       [message.direction === "inbound" ? message.sender_username : null, message.direction === "outbound" ? message.recipient_username : null]
-    ),
-  ]).map(lowerTrim).filter(Boolean);
+    )).map(lowerTrim).filter(Boolean);
 
   return {
-    orderNumbers: unique(source.match(/\b\d{2}-\d{5}-\d{5}\b/g) || []),
-    itemNumbers: unique(source.match(/\b\d{12}\b/g) || []),
-    transactionIds: unique(source.match(/\b\d{14}\b/g) || []),
+    orderNumbers: providerOrders.length ? providerOrders : providerItems.length ? [] : unique(source.match(/\b\d{2}-\d{5}-\d{5}\b/g) || []),
+    itemNumbers: listingIds,
+    transactionIds: provider.transactionIds.length ? unique(provider.transactionIds) : unique(
+      Array.from(source.matchAll(/\btransaction(?:\s+(?:id|number))?\s*[:#-]?\s*(\d+)\b/gi), (match) => match[1])),
     labels,
     labelValues,
     listingIds,
     returnIds: unique([
+      ...provider.returnIds,
       ...Array.from(source.matchAll(/\b(?:return\s+(?:case\s+)?id|ebay\s+return\s+id|return)\s*[:#-]?\s*([A-Z0-9-]{6,40})\b/gi), (match) => match[1]),
     ]).filter((value) => /\d/.test(value)),
     buyerUsernames,
@@ -236,7 +217,16 @@ function linkMetadata(identifiers: ReturnType<typeof extractConversationIdentifi
 }
 
 function orderLineSelect() {
-  return "id, order_id, item_number, transaction_id, item_title, custom_label, quantity, sold_for, total_price, line_status, internal_item_id, sale_id, order:ebay_orders(id, order_number, buyer_username, buyer_name, buyer_email, status, sale_date, paid_on_date, ship_by_date, shipped_on_date, total_price, net_payout, tracking_number, shipping_service, ebay_shipment_id, label_status, label_metadata)";
+  return "id, order_id, item_number, transaction_id, item_title, custom_label, quantity, sold_for, total_price, line_status, internal_item_id, sale_id, order:ebay_orders(id, order_number, buyer_username, buyer_identity:raw_payload->ebay_buyer_identity, buyer_name, buyer_email, status, sale_date, paid_on_date, ship_by_date, shipped_on_date, total_price, net_payout, tracking_number, shipping_service, ebay_shipment_id, label_status, label_metadata)";
+}
+
+function orderBuyerMatches(order: Record<string, any> | null | undefined, usernames: string[]) {
+  if (usernames.includes(lowerTrim(order?.buyer_username))) return true;
+  const identity = order?.buyer_identity;
+  // Renamed accounts are valid only with identity evidence bound to this order.
+  if (!order?.order_number || identity?.source !== "ebay_fulfillment_api" || identity.order_number !== order.order_number) return false;
+  return [identity.current_username, ...(Array.isArray(identity.aliases) ? identity.aliases : [])]
+    .some((username) => usernames.includes(lowerTrim(username)));
 }
 
 async function queryByChunks<T>(values: string[], load: (chunk: string[]) => Promise<T[]>) {
@@ -302,9 +292,9 @@ async function upsertConversationLink(supabase: EbayConversationContextClient, c
   const existing = (existingRows || [])[0];
   if (existing?.id) {
     // Automatic matching must not overwrite an operator-confirmed link.
-    if (existing.match_method === "operator_selected_order") return { created: 0, updated: 0, unchanged: 1 };
+    if (isOperatorOrderLink(existing) || existing.status === "rejected") return { created: 0, updated: 0, unchanged: 1 };
     const existingConfidence = Number(existing.confidence || 0);
-    const shouldUpdate = candidate.confidence > existingConfidence ||
+    const shouldUpdate = existing.status === "stale" || candidate.confidence > existingConfidence ||
       (existing.status === "suggested" && candidate.status === "confirmed") ||
       JSON.stringify(existing.metadata || {}) !== JSON.stringify(candidate.metadata || {});
     if (!shouldUpdate) return { created: 0, updated: 0, unchanged: 1 };
@@ -496,90 +486,6 @@ function returnCandidateFrom(
   };
 }
 
-const TITLE_STOP_WORDS = new Set([
-  "about",
-  "and",
-  "ebay",
-  "for",
-  "from",
-  "item",
-  "listing",
-  "message",
-  "order",
-  "question",
-  "sale",
-  "sold",
-  "that",
-  "the",
-  "this",
-  "with",
-]);
-
-function normalizeTitleForMatch(value: unknown) {
-  return text(value, 400)
-    .toLowerCase()
-    .replace(/\bsold\s*[-:]\s*/g, " ")
-    .replace(/#[0-9]+\b/g, " ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function titleTokens(value: unknown) {
-  return unique(normalizeTitleForMatch(value).split(" "), 80)
-    .filter((token) => token.length >= 3 && !TITLE_STOP_WORDS.has(token));
-}
-
-function titleMatchScore(left: unknown, right: unknown) {
-  const leftText = normalizeTitleForMatch(left);
-  const rightText = normalizeTitleForMatch(right);
-  if (!leftText || !rightText) return 0;
-  if ((leftText.length >= 12 && rightText.includes(leftText)) || (rightText.length >= 12 && leftText.includes(rightText))) {
-    return 0.96;
-  }
-
-  const leftTokens = titleTokens(leftText);
-  const rightTokens = titleTokens(rightText);
-  if (!leftTokens.length || !rightTokens.length) return 0;
-  const rightSet = new Set(rightTokens);
-  const common = leftTokens.filter((token) => rightSet.has(token)).length;
-  const overlap = common / Math.min(leftTokens.length, rightTokens.length);
-  const union = new Set([...leftTokens, ...rightTokens]).size || 1;
-  const jaccard = common / union;
-  return (overlap * 0.82) + (jaccard * 0.18);
-}
-
-function conversationTitleCandidates(conversation: Record<string, any>, messages: Array<Record<string, any>>) {
-  return unique([
-    conversation.conversation_title,
-    ...messages.map((message) => message.subject),
-  ], 12).filter((value) => titleTokens(value).length >= 2);
-}
-
-function bestLineByBuyerAndTime(lines: Array<Record<string, any>>, buyerUsernames: string[], targetTime: string | null) {
-  const buyerKeys = new Set(buyerUsernames.map(lowerTrim).filter(Boolean));
-  const buyerMatched = buyerKeys.size
-    ? lines.filter((line) => buyerKeys.has(lowerTrim(line.order?.buyer_username)))
-    : lines;
-  const pool = buyerMatched.length ? buyerMatched : lines;
-  const scored = pool
-    .map((line) => ({
-      line,
-      days: daysBetween(targetTime, line.order?.sale_date || line.order?.paid_on_date),
-    }))
-    .sort((a, b) => (a.days ?? 999999) - (b.days ?? 999999));
-  const best = scored[0] || null;
-  const second = scored[1] || null;
-  if (!best) return null;
-  return {
-    line: best.line,
-    buyerMatched: buyerMatched.includes(best.line),
-    days: best.days,
-    uniqueByTime: best.days !== null && (!second || second.days === null || second.days - best.days >= 2),
-    candidateCount: lines.length,
-  };
-}
-
 // Escape LIKE wildcards: underscores are literal parts of eBay usernames.
 function exactBuyerPattern(value: unknown) {
   return text(value, 120).replace(/[\\%_*]/g, "\\$&");
@@ -598,115 +504,6 @@ async function loadBuyerOrders(supabase: EbayConversationContextClient, username
   return mergeRowsById(...groups);
 }
 
-async function pushBuyerTitleOrderLineCandidates(
-  supabase: EbayConversationContextClient,
-  candidates: LinkCandidate[],
-  conversation: Record<string, any>,
-  messages: Array<Record<string, any>>,
-  identifiers: ReturnType<typeof extractConversationIdentifiers>,
-  targetTime: string | null,
-  warnings: Array<Record<string, unknown>>,
-) {
-  const buyerUsernames = unique(identifiers.buyerUsernames, 10);
-  const titleCandidates = conversationTitleCandidates(conversation, messages);
-  if (!buyerUsernames.length || !titleCandidates.length) return;
-
-  const orders = await loadBuyerOrders(supabase, buyerUsernames);
-  const orderIds = uniqueIds((orders || []).map((order: Record<string, any>) => order.id), 80);
-  if (!orderIds.length) return;
-
-  const lines = await queryByChunks<Record<string, any>>(orderIds, async (chunk) => {
-    const { data, error } = await supabase
-      .from("ebay_order_lines")
-      .select(orderLineSelect())
-      .in("order_id", chunk)
-      .limit(120);
-    if (error) throw new EbayConversationContextError("order_line_lookup_failed", { phase: "buyer_title_line_lookup", message: error.message });
-    return data || [];
-  });
-
-  const scored = lines
-    .flatMap((line) => titleCandidates.map((candidateTitle) => ({
-      line,
-      candidateTitle,
-      titleScore: titleMatchScore(candidateTitle, line.item_title),
-      days: daysBetween(targetTime, line.order?.sale_date || line.order?.paid_on_date),
-    })))
-    .filter((entry) => entry.titleScore >= 0.72)
-    .sort((a, b) => {
-      const scoreDelta = b.titleScore - a.titleScore;
-      if (Math.abs(scoreDelta) > 0.001) return scoreDelta;
-      return (a.days ?? 999999) - (b.days ?? 999999);
-    });
-
-  const best = scored[0] || null;
-  if (!best) {
-    warnings.push(warning("buyer_title_order_line_not_found", "Buyer was found, but no stored order line title matched the eBay conversation title.", "info"));
-    return;
-  }
-  const second = scored.find((entry) => String(entry.line.id) !== String(best.line.id)) || null;
-  const closeSecond = second && second.titleScore >= best.titleScore - 0.08 && Math.abs((second.days ?? 999999) - (best.days ?? 999999)) <= 2;
-  const status: LinkStatus = best.titleScore >= 0.86 && !closeSecond ? "confirmed" : "suggested";
-  candidates.push(lineCandidateFrom(conversation, identifiers, best.line, {
-    matchedValue: text(best.candidateTitle, 180),
-    method: "buyer_title_time_order_line",
-    confidence: status === "confirmed" ? 0.88 : 0.74,
-    status,
-    extra: {
-      buyer_matched: true,
-      title_score: Number(best.titleScore.toFixed(3)),
-      proximity_days: best.days,
-      candidate_count: scored.length,
-    },
-  }));
-}
-
-async function pushBuyerRecentOrderCandidates(
-  supabase: EbayConversationContextClient,
-  candidates: LinkCandidate[],
-  conversation: Record<string, any>,
-  identifiers: ReturnType<typeof extractConversationIdentifiers>,
-  targetTime: string | null,
-  warnings: Array<Record<string, unknown>>,
-) {
-  const buyerUsernames = unique(identifiers.buyerUsernames, 10);
-  if (!buyerUsernames.length || !targetTime) return;
-
-  const orders = await loadBuyerOrders(supabase, buyerUsernames, 40);
-
-  const scored = (orders || [])
-    .map((order: Record<string, any>) => ({
-      order,
-      days: daysBetween(targetTime, order.sale_date || order.paid_on_date),
-    }))
-    .filter((entry: { days: number | null }) => entry.days !== null && entry.days <= 14)
-    .sort((a: { days: number | null }, b: { days: number | null }) => (a.days ?? 999999) - (b.days ?? 999999));
-  const best = scored[0] || null;
-  if (!best) return;
-
-  const second = scored[1] || null;
-  const uniqueByTime = !second || second.days === null || (second.days ?? 999999) - (best.days ?? 999999) >= 2;
-  const veryClose = (best.days ?? 999999) <= 2;
-  if (!uniqueByTime && !veryClose) {
-    warnings.push(warning("ambiguous_buyer_recent_orders", "Buyer has multiple recent orders near this conversation time, so no automatic buyer-only order link was created.", "info"));
-    return;
-  }
-
-  const status: LinkStatus = "suggested";
-  candidates.push(orderCandidateFrom(conversation, identifiers, best.order, {
-    matchedValue: String(best.order.order_number || best.order.id),
-    method: "buyer_recent_unique_order",
-    confidence: 0.68,
-    status,
-    extra: {
-      buyer_matched: true,
-      proximity_days: best.days,
-      candidate_count: scored.length,
-      title_not_required: true,
-    },
-  }));
-}
-
 async function buildLinkCandidates(
   supabase: EbayConversationContextClient,
   conversation: Record<string, any>,
@@ -715,7 +512,11 @@ async function buildLinkCandidates(
 ) {
   const identifiers = extractConversationIdentifiers(conversation, messages);
   const candidates: LinkCandidate[] = [];
-  const targetTime = conversationTime(conversation);
+  const memberConversation = conversation.conversation_type === "FROM_MEMBERS";
+  const buyerMatches = (order: Record<string, any> | null | undefined) =>
+    orderBuyerMatches(order, identifiers.buyerUsernames);
+  const allowedOrder = (order: Record<string, any> | null | undefined) =>
+    !memberConversation || buyerMatches(order);
   pushDirectConversationCandidates(candidates, conversation, identifiers);
   pushParticipantBuyerCandidates(candidates, conversation, identifiers);
 
@@ -723,12 +524,16 @@ async function buildLinkCandidates(
     const orders = await queryByChunks<Record<string, any>>(identifiers.orderNumbers, async (chunk) => {
       const { data, error } = await supabase
         .from("ebay_orders")
-        .select("id, order_number, buyer_username, buyer_name, buyer_email, status, sale_date, paid_on_date")
+        .select("id, order_number, buyer_username, buyer_identity:raw_payload->ebay_buyer_identity, buyer_name, buyer_email, status, sale_date, paid_on_date")
         .in("order_number", chunk);
       if (error) throw new EbayConversationContextError("order_lookup_failed", { phase: "order_lookup", message: error.message });
       return data || [];
     });
     for (const order of orders) {
+      if (memberConversation && identifiers.buyerUsernames.length && !buyerMatches(order)) {
+        warnings.push(warning("conversation_order_buyer_mismatch", `Referenced order ${order.order_number} belongs to a different stored buyer.`, "warning"));
+        continue;
+      }
       candidates.push(orderCandidateFrom(conversation, identifiers, order, {
         matchedValue: order.order_number,
         method: "order_number_exact",
@@ -747,6 +552,12 @@ async function buildLinkCandidates(
     }
   }
 
+  const exactOrderIds = uniqueIds(candidates.map((candidate) => candidate.ebay_order_id));
+  // An explicit order reference wins over other purchases of the same listing.
+  // A missing referenced order must stay unresolved, never fall back to a guess.
+  const allowedLine = (line: Record<string, any>) => allowedOrder(line.order) &&
+    (!identifiers.orderNumbers.length || exactOrderIds.includes(String(line.order_id))) &&
+    (!identifiers.transactionIds.length || identifiers.transactionIds.includes(String(line.transaction_id)));
   if (identifiers.itemNumbers.length && identifiers.transactionIds.length) {
     const lines = await queryByChunks<Record<string, any>>(identifiers.itemNumbers, async (chunk) => {
       const { data, error } = await supabase
@@ -758,6 +569,7 @@ async function buildLinkCandidates(
       return data || [];
     });
     for (const line of lines) {
+      if (!allowedLine(line)) continue;
       candidates.push(lineCandidateFrom(conversation, identifiers, line, {
         matchedValue: `${line.item_number}:${line.transaction_id}`,
         method: "item_transaction_exact",
@@ -780,6 +592,7 @@ async function buildLinkCandidates(
 
     const byItem = new Map<string, Array<Record<string, any>>>();
     for (const line of lines) {
+      if (!allowedLine(line)) continue;
       const itemNumber = String(line.item_number || "");
       byItem.set(itemNumber, [...(byItem.get(itemNumber) || []), line]);
     }
@@ -787,23 +600,20 @@ async function buildLinkCandidates(
       if (candidates.some((candidate) => candidate.link_type === "ebay_order_line" && candidate.ebay_order_line_id && matchedLines.some((line) => line.id === candidate.ebay_order_line_id))) continue;
       if (matchedLines.length === 1) {
         const line = matchedLines[0];
-        const buyerMatches = identifiers.buyerUsernames.includes(lowerTrim(line.order?.buyer_username));
+        const matchesBuyer = buyerMatches(line.order);
         candidates.push(lineCandidateFrom(conversation, identifiers, line, {
           matchedValue: itemNumber,
-          method: buyerMatches ? "listing_buyer_unique_order_line" : "listing_unique_order_line",
-          confidence: buyerMatches ? 0.9 : 0.76,
-          status: buyerMatches ? "confirmed" : "suggested",
-          extra: { buyer_matched: buyerMatches },
+          method: matchesBuyer ? "listing_buyer_unique_order_line" : "listing_unique_order_line",
+          confidence: matchesBuyer ? 0.9 : 0.76,
+          status: matchesBuyer ? "confirmed" : "suggested",
+          extra: { buyer_matched: matchesBuyer },
         }));
       } else if (matchedLines.length > 1) {
-        const best = bestLineByBuyerAndTime(matchedLines, identifiers.buyerUsernames, targetTime);
-        if (best && best.buyerMatched && (best.uniqueByTime || best.candidateCount <= 3)) {
-          candidates.push(lineCandidateFrom(conversation, identifiers, best.line, {
-            matchedValue: itemNumber,
-            method: "listing_buyer_time_proximity",
-            confidence: best.uniqueByTime ? 0.82 : 0.72,
-            status: best.uniqueByTime ? "confirmed" : "suggested",
-            extra: { buyer_matched: true, proximity_days: best.days, candidate_count: best.candidateCount },
+        const orderIds = uniqueIds(matchedLines.map((line) => line.order_id));
+        if (orderIds.length === 1) {
+          // Duplicate/split lines can identify an order, but not one specific line.
+          candidates.push(orderCandidateFrom(conversation, identifiers, { ...matchedLines[0].order, id: orderIds[0] }, {
+            matchedValue: itemNumber, method: "listing_buyer_unique_order", confidence: 0.9, status: "confirmed",
           }));
         } else {
           warnings.push(warning("ambiguous_listing_order_lines", `Listing/item ${itemNumber} matched multiple order lines.`, "warning"));
@@ -812,7 +622,7 @@ async function buildLinkCandidates(
     }
   }
 
-  if (identifiers.labelValues.length) {
+  if (!memberConversation && !identifiers.orderNumbers.length && !listingValues.length && identifiers.labelValues.length) {
     const labels = unique([...identifiers.labels, ...identifiers.labelValues]);
     const lines = await queryByChunks<Record<string, any>>(labels, async (chunk) => {
       const { data, error } = await supabase
@@ -841,13 +651,8 @@ async function buildLinkCandidates(
     }
   }
 
-  const hasOrderCandidate = candidates.some((candidate) => candidate.link_type === "ebay_order" || candidate.link_type === "ebay_order_line");
-  if (!hasOrderCandidate) {
-    await pushBuyerTitleOrderLineCandidates(supabase, candidates, conversation, messages, identifiers, targetTime, warnings);
-  }
-  const hasFallbackOrderCandidate = candidates.some((candidate) => candidate.link_type === "ebay_order" || candidate.link_type === "ebay_order_line");
-  if (!hasFallbackOrderCandidate) {
-    await pushBuyerRecentOrderCandidates(supabase, candidates, conversation, identifiers, targetTime, warnings);
+  if (memberConversation && !candidates.some((candidate) => candidate.ebay_order_id)) {
+    warnings.push(warning("conversation_order_unresolved", "No unique order matches this eBay conversation's purchase reference and buyer. Review the buyer's orders instead of using a guessed match.", "info"));
   }
 
   const orderIds = uniqueIds(candidates.map((candidate) => candidate.ebay_order_id), MAX_LINKS);
@@ -884,6 +689,9 @@ async function buildLinkCandidates(
       for (const row of data || []) returnRows.set(String(row.id), row);
     }
     for (const returnCase of returnRows.values()) {
+      if (memberConversation && (!allowedOrder(returnCase) ||
+        (identifiers.orderNumbers.length && !exactOrderIds.includes(String(returnCase.order_id))) ||
+        (listingValues.length && !orderIds.includes(String(returnCase.order_id))))) continue;
       const exactReturn = identifiers.returnIds.includes(String(returnCase.ebay_return_id || ""));
       candidates.push(returnCandidateFrom(conversation, identifiers, returnCase, {
         matchedValue: String(returnCase.ebay_return_id || returnCase.order_number || returnCase.id),
@@ -941,13 +749,29 @@ async function buildLinkCandidates(
   }
 
   const deduped = new Map<string, LinkCandidate>();
+  const ambiguousOrder = memberConversation && uniqueIds(candidates.map((candidate) => candidate.ebay_order_id)).length > 1;
+  if (ambiguousOrder) warnings.push(warning("ambiguous_conversation_orders", "The references identify multiple purchases. No automatic order association was made.", "warning"));
   for (const candidate of candidates) {
+    if (ambiguousOrder && candidate.ebay_order_id) continue;
     const existing = deduped.get(`${candidate.link_type}:${candidate.link_key}`);
     if (!existing || candidate.confidence > existing.confidence || (existing.status === "suggested" && candidate.status === "confirmed")) {
       deduped.set(`${candidate.link_type}:${candidate.link_key}`, candidate);
     }
   }
   return [...deduped.values()];
+}
+
+function isOperatorOrderLink(link: Record<string, any>) {
+  return link.match_method === "operator_selected_order" || link.match_method === "operator_order_chat";
+}
+
+function isAutomaticOrderLink(link: Record<string, any>) {
+  return !isOperatorOrderLink(link) &&
+    (Boolean(link.ebay_order_id) || ["ebay_order", "ebay_order_line", "ebay_return_case"].includes(link.link_type));
+}
+
+function linkIdentity(link: Record<string, any>) {
+  return `${link.link_type}:${link.link_key}`;
 }
 
 export async function linkEbayConversationContext(
@@ -971,6 +795,19 @@ export async function linkEbayConversationContext(
     counters.links_created += result.created;
     counters.links_updated += result.updated;
     counters.links_unchanged += result.unchanged;
+  }
+  const { data: savedLinks, error: linksError } = await supabase.from("ebay_conversation_links")
+    .select("id, link_type, link_key, ebay_order_id, match_method, status")
+    .eq("conversation_id", conversation.id).in("status", ["confirmed", "suggested"]);
+  if (linksError) throw new EbayConversationContextError("link_lookup_failed", { message: linksError.message });
+  const currentKeys = new Set(candidates.map(linkIdentity));
+  const staleIds = (savedLinks || []).filter((link: Record<string, any>) =>
+    isAutomaticOrderLink(link) && !currentKeys.has(linkIdentity(link))).map((link: Record<string, any>) => link.id);
+  if (staleIds.length) {
+    const { error } = await supabase.from("ebay_conversation_links").update({ status: "stale" })
+      .eq("conversation_id", conversation.id).in("id", staleIds);
+    if (error) throw new EbayConversationContextError("conversation_link_update_failed", { message: error.message });
+    counters.links_updated += staleIds.length;
   }
   return counters;
 }
@@ -1488,11 +1325,21 @@ export async function buildEbayConversationContext(
     .from("ebay_conversation_links")
     .select("id, link_type, link_key, ebay_order_id, ebay_order_line_id, ebay_return_case_id, reference_id, reference_type, buyer_username, matched_value, match_method, confidence, status, metadata, created_at, updated_at")
     .eq("conversation_id", conversation.id)
-    .in("status", ["confirmed", "suggested"])
+    .in("status", ["confirmed", "suggested", "rejected"])
     .order("confidence", { ascending: false, nullsFirst: false })
     .limit(MAX_LINKS);
   if (linksError) throw new EbayConversationContextError("link_lookup_failed", { phase: "link_lookup", message: linksError.message });
-  const activeLinks = (linksData || []) as Array<Record<string, any>>;
+  // Reads also validate old associations. Drafts and classification use this
+  // path without running sync, and must never consume a stale saved guess.
+  const savedLinks = (linksData || []) as Array<Record<string, any>>;
+  const freshCandidates = await buildLinkCandidates(supabase, conversation, messages, warnings);
+  const freshKeys = new Set(freshCandidates.map(linkIdentity));
+  const savedByKey = new Map(savedLinks.map((link) => [linkIdentity(link), link]));
+  const activeLinks = [
+    ...savedLinks.filter((link) => !isAutomaticOrderLink(link) && !freshKeys.has(linkIdentity(link))),
+    ...freshCandidates.filter((link) => savedByKey.get(linkIdentity(link))?.status !== "rejected")
+      .map((link) => ({ ...savedByKey.get(linkIdentity(link)), ...link })),
+  ].filter((link) => link.status === "confirmed" || link.status === "suggested");
   const selectedOrderLink = activeLinks.find((link) => link.match_method === "operator_selected_order");
   const links = selectedOrderLink
     ? activeLinks.filter((link) => !link.ebay_order_id || link.ebay_order_id === selectedOrderLink.ebay_order_id)

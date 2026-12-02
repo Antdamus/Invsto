@@ -51,3 +51,36 @@ test('message sync does not run an order sync by default',async()=>{
  const c=runtime();c.request=new Request('https://test.invalid',{method:'POST',body:JSON.stringify({conversationId:'one'})});
  const input=await vm.runInContext('parseInput(request)',c);assert.equal(input.syncRecentOrdersBeforeMessages,false);
 });
+
+test('detail-only refresh preserves the listing, buyer, and native summary saved by the list API',async()=>{
+ const c=runtime();const saved={id:'row',reference_id:'287735453304',reference_type:'LISTING',other_party_username:'pirelli0425',raw_summary:{referenceId:'287735453304',referenceType:'LISTING'}};
+ c.db={from:()=>({upsert:row=>{Object.assign(saved,row);return {select(){return this;},single:async()=>({data:saved,error:null})};}})};
+ c.existing={id:'row',unread_count:0};c.payload={conversationId:'129862365703',messages:[],conversationTitle:'Watch authentication'};
+ await vm.runInContext("upsertConversation(db,{id:'seller'},'run','FROM_MEMBERS',payload,existing)",c);
+ assert.equal(saved.reference_id,'287735453304');assert.equal(saved.reference_type,'LISTING');assert.equal(saved.other_party_username,'pirelli0425');
+ assert.equal(saved.raw_summary.referenceId,'287735453304');
+});
+
+test('missing references recover from the exact native conversation, never a nearby buyer conversation',async()=>{
+ const c=runtime();vm.runInContext(`var paths=[];
+ existingConversationsById=async()=>new Map();
+ ebayGet=async(_token,path)=>{paths.push(path);return {conversations:[
+ {conversationId:'another-chat',referenceId:'287743839118',referenceType:'LISTING'},
+ {conversationId:'129862365703',referenceId:'287735453304',referenceType:'LISTING',latestMessage:{messageId:'latest'}}]};};`,c);
+ c.options={account:{id:'seller',seller_username:'ogjewelers'},input:{conversationId:'129862365703'},conversationType:'FROM_MEMBERS',counters:{warnings:[]},detail:{conversationId:'129862365703',messages:[{senderUsername:'pirelli0425',recipientUsername:'ogjewelers'}]}};
+ const result=await vm.runInContext('recoverConversationReference(options)',c);
+ assert.equal(result.referenceId,'287735453304');assert.equal(result.otherPartyUsername,'pirelli0425');assert.equal(result.messages.length,1);
+ assert.match(c.paths[0],/other_party_username=pirelli0425/);
+ assert.equal(new URL(c.paths[0],'https://api.ebay.com').searchParams.get('limit'),'50');
+});
+
+test('reference recovery is bounded, skips known references, and cannot stop message import on provider failure',async()=>{
+ const c=runtime();vm.runInContext(`var paths=[];existingConversationsById=async()=>new Map();
+ ebayGet=async(_token,path)=>{paths.push(path);return {conversations:Array.from({length:50},(_,i)=>({conversationId:'other-'+i}))};};`,c);
+ c.options={account:{id:'seller',seller_username:'ogjewelers'},input:{conversationId:'target'},conversationType:'FROM_MEMBERS',counters:{warnings:[]},detail:{conversationId:'target',messages:[{senderUsername:'pirelli0425',recipientUsername:'ogjewelers'}]}};
+ let result=await vm.runInContext('recoverConversationReference(options)',c);assert.equal(c.paths.length,3);assert.equal(result.referenceId,undefined);
+ vm.runInContext("existingConversationsById=async()=>new Map([['target',{reference_id:'287735453304'}]])",c);
+ await vm.runInContext('recoverConversationReference(options)',c);assert.equal(c.paths.length,3);
+ vm.runInContext("existingConversationsById=async()=>new Map();ebayGet=async()=>{throw Error('unavailable')}",c);
+ result=await vm.runInContext('recoverConversationReference(options)',c);assert.equal(result.messages.length,1);assert.equal(c.options.counters.warnings[0].code,'conversation_reference_recovery_unavailable');
+});

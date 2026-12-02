@@ -7145,8 +7145,13 @@
   function ebayConversationContextFacts(state, conversation) {
     const payload = state.ebayConversationContextsById?.[conversation?.id] || null;
     const context = contextFromEbayPayload(payload);
-    const orders = safeArray(context?.matched_orders);
-    const lines = safeArray(context?.matched_order_lines);
+    const linkedIds = ebayConversationLinkedTargetIds(context);
+    const allOrders = safeArray(context?.matched_orders);
+    const allLines = safeArray(context?.matched_order_lines);
+    const orders = linkedIds.orderIds.length
+      ? allOrders.filter((order) => linkedIds.orderIds.includes(String(order.id))) : allOrders;
+    const lines = linkedIds.orderIds.length
+      ? allLines.filter((line) => linkedIds.orderIds.includes(String(line.order_id))) : allLines;
     const returns = safeArray(context?.matched_returns);
     const orderNumbers = uniqueCompactValues([
       ...orders.map((order) => order.order_number),
@@ -7161,7 +7166,8 @@
     const orderTotal = sumNumericContextValue(orders, "total_price");
     const lineTotal = sumNumericContextValue(lines, "total_price");
     const netPayout = sumNumericContextValue(orders, "net_payout");
-    const firstLine = lines.find((line) => compactConversationText(line.item_title)) || null;
+    const firstLine = lines.find((line) => linkedIds.lineIds.includes(String(line.id)) && compactConversationText(line.item_title)) ||
+      lines.find((line) => compactConversationText(line.item_title)) || null;
     const facts = {
       context,
       orders,

@@ -42,15 +42,135 @@ test('manual selection validates buyer, persists, takes precedence, and can be r
  await vm.runInContext("selectEbayConversationOrder(db,'chat',null,'operator')",c);assert.equal(selected.status,'rejected');assert.equal(tables.ebay_orders[0].status,'pending');
  assert.ok(c.db.writes.every(w=>w.table==='ebay_conversation_links'));
 });
-test('same-buyer proximity alone is never confirmed and ambiguity stays unlinked',async()=>{
- const c=runtime();c.db=database(fixture());c.chat=conversation;c.identifiers=vm.runInContext('extractConversationIdentifiers(chat,[])',c);c.identifiers.buyerUsernames=['buyer_one'];c.candidates=[];c.warnings=[];
- await vm.runInContext("pushBuyerRecentOrderCandidates(db,candidates,chat,identifiers,'2026-10-02T12:00:00Z',warnings)",c);assert.equal(c.candidates[0].status,'suggested');
- c.db=database(fixture({ebay_orders:[order,{...order,id:'two'}]}));c.candidates=[];
- await vm.runInContext("pushBuyerRecentOrderCandidates(db,candidates,chat,identifiers,'2026-10-08T12:00:00Z',warnings)",c);assert.equal(c.candidates.length,0);
+test('same-buyer proximity and a similar auction title never invent an order association',async()=>{
+ const c=runtime();c.db=database(fixture({ebay_conversations:[{...conversation,conversation_title:'SOLD - #007 - WATCH AUCTION AS SEEN ON SCREEN'}],ebay_order_lines:[{id:'line',order_id:order.id,order,item_title:'#007 - WATCH AUCTION AS SEEN ON SCREEN',custom_label:'007'}]}));
+ const result=await vm.runInContext("buildEbayConversationContext(db,'chat',db,{includeBuyerOrders:true})",c);
+ assert.equal(result.matched_orders.length,0);assert.equal(result.buyer_order_options.length,1);assert.equal(c.db.writes.length,0);
 });
 test('automatic relinking cannot overwrite an operator choice',async()=>{
  const c=runtime();c.db=database(fixture({ebay_conversation_links:[{id:'link',conversation_id:'chat',link_type:'ebay_order',link_key:'operator:order',match_method:'operator_selected_order',confidence:1,status:'confirmed'}]}));c.candidate={conversation_id:'chat',link_type:'ebay_order',link_key:'operator:order',confidence:.8,status:'suggested'};
  await vm.runInContext('upsertConversationLink(db,candidate)',c);assert.equal(c.db.writes.length,0);
+});
+
+function watchFixture({reference=true,explicitOrder=false}={}) {
+ const watch={id:'watch-order',order_number:'16-15429-83826',buyer_username:'pirelli0425',sale_date:'2026-11-20T12:00:00Z',status:'fulfilled',total_price:420};
+ const necklace={id:'necklace-order',order_number:'18-15441-13719',buyer_username:'pir-6097',sale_date:'2026-11-28T00:54:00Z',status:'fulfilled',total_price:36};
+ const watchLine={id:'watch-line',order_id:watch.id,order:watch,item_number:'287007123456',transaction_id:'12345678901234',custom_label:'007',item_title:'SOLD - #007 - WATCH AUCTION AS SEEN ON SCREEN'};
+ const necklaceLine={id:'necklace-line',order_id:necklace.id,order:necklace,item_number:'287022123456',custom_label:'007',item_title:'#022 - 925 SILVER NECKLACE - AS SEEN ON SCREEN'};
+ return fixture({
+  ebay_conversations:[{...conversation,other_party_username:'pirelli0425',conversation_title:watchLine.item_title,last_message_created_at:'2026-11-28T00:54:00Z',
+   reference_id:reference?watchLine.item_number:null,reference_type:'LISTING',raw_detail_metadata:explicitOrder?{orderId:watch.order_number}:{} }],
+  ebay_conversation_messages:[{...message,ebay_message_id:necklaceLine.item_number,sender_username:'pirelli0425',message_body:"Is ebay authentication department looking over this watch first. It's still doesn't show a inspection date ?",raw_message_metadata:{messageId:necklaceLine.item_number}}],
+  ebay_orders:[necklace,watch],ebay_order_lines:[necklaceLine,watchLine],
+  ebay_conversation_links:[{id:'stale-necklace',conversation_id:'chat',seller_account_id:'seller',link_type:'ebay_order_line',link_key:'order_line:necklace-line',ebay_order_id:necklace.id,ebay_order_line_id:necklaceLine.id,status:'suggested',confidence:.78,match_method:'custom_label_exact'}],
+ });
+}
+const contextFor = async tables => {const c=runtime();c.db=database(tables);return {c,result:await vm.runInContext("buildEbayConversationContext(db,'chat',db,{includeBuyerOrders:true})",c)};};
+
+test('watch message resolves to 16-15429-83826, not the necklace, including previously saved guesses',async()=>{
+ const tables=watchFixture();const {c,result}=await contextFor(tables);
+ assert.deepEqual(Array.from(result.matched_orders,o=>o.order_number),['16-15429-83826']);
+ assert.deepEqual(Array.from(result.matched_order_lines,l=>l.id),['watch-line']);
+ assert.ok(result.links.some(l=>l.ebay_order_id==='watch-order'&&l.status==='confirmed'));
+ assert.ok(!result.links.some(l=>l.ebay_order_id==='necklace-order'));
+ assert.equal(c.db.writes.length,0,'context reads must remain read-only');
+ await vm.runInContext("linkEbayConversationContext(db,'chat')",c);
+ assert.equal(tables.ebay_conversation_links.find(l=>l.id==='stale-necklace').status,'stale');
+ assert.equal(tables.ebay_conversation_links.find(l=>l.ebay_order_id==='watch-order').status,'confirmed');
+ const snapshot=JSON.stringify(tables.ebay_conversation_links);
+ await vm.runInContext("linkEbayConversationContext(db,'chat')",c);
+ assert.equal(JSON.stringify(tables.ebay_conversation_links),snapshot,'relinking is idempotent');
+ assert.ok(c.db.writes.every(w=>w.table==='ebay_conversation_links'));
+});
+
+test('message IDs, unlabelled numbers, and reused auction labels are never treated as purchase references',async()=>{
+ const tables=watchFixture({reference:false});tables.ebay_conversation_messages[0].message_body+=' 287022123456';
+ tables.ebay_conversations[0].raw_summary={conversationId:'287022123456',latestMessage:{messageId:'287022123456'}};
+ const {result}=await contextFor(tables);
+ assert.equal(result.matched_orders.length,0);assert.equal(result.buyer_order_options.length,1);
+});
+
+test('provider order number takes precedence over an incidental order mentioned in message text',async()=>{
+ const tables=watchFixture({explicitOrder:true});tables.ebay_conversation_messages[0].message_body+=' My other order was 18-15441-13719.';
+ const {result}=await contextFor(tables);
+ assert.deepEqual(Array.from(result.matched_orders,o=>o.order_number),['16-15429-83826']);
+});
+
+test('a missing provider order does not substitute another order for the same listing',async()=>{
+ const tables=watchFixture({explicitOrder:true});tables.ebay_conversations[0].raw_detail_metadata.orderId='01-99999-99999';
+ const {result}=await contextFor(tables);assert.equal(result.matched_orders.length,0);
+ assert.ok(result.warnings.some(w=>w.code==='conversation_order_not_found_locally'));
+});
+
+test('listing matches require the actual buyer even when only one local order exists',async()=>{
+ const tables=watchFixture();tables.ebay_conversations[0].reference_id='287022123456';
+ const {result}=await contextFor(tables);assert.equal(result.matched_orders.length,0);
+});
+
+test('the provider buyer takes precedence over conflicting message participants',async()=>{
+ const tables=watchFixture();tables.ebay_conversations[0].reference_id='287022123456';
+ tables.ebay_conversation_messages[0].sender_username='pir-6097';
+ const {result}=await contextFor(tables);assert.equal(result.matched_orders.length,0);
+});
+
+test('a missing referenced transaction cannot fall back to a different purchase of the item',async()=>{
+ const tables=watchFixture();tables.ebay_conversations[0].raw_detail_metadata={reference:{referenceId:'287007123456',referenceType:'LISTING'},transactionId:'99999999999999'};
+ const {result}=await contextFor(tables);assert.equal(result.matched_orders.length,0);
+});
+
+test('a listing sold to several buyers resolves to the unique purchase by the message buyer',async()=>{
+ const tables=watchFixture();tables.ebay_order_lines[0].item_number='287007123456';
+ const {result}=await contextFor(tables);assert.deepEqual(Array.from(result.matched_orders,o=>o.id),['watch-order']);
+});
+
+test('renamed buyers match only through verified identity evidence for that exact order',async()=>{
+ const tables=watchFixture();const watch=tables.ebay_orders.find(o=>o.id==='watch-order');watch.buyer_username='pir-6097';
+ watch.buyer_identity={source:'ebay_fulfillment_api',order_number:watch.order_number,current_username:'pirelli0425',aliases:['pir-6097','pirelli0425']};
+ let {result}=await contextFor(tables);assert.deepEqual(Array.from(result.matched_orders,o=>o.id),['watch-order']);
+ watch.buyer_identity.order_number='18-15441-13719';
+ ({result}=await contextFor(tables));assert.equal(result.matched_orders.length,0);
+});
+
+test('repeat purchases of one listing stay unresolved until eBay provides an order or transaction',async()=>{
+ const tables=watchFixture();tables.ebay_orders[0].buyer_username='pirelli0425';tables.ebay_order_lines[0].item_number='287007123456';
+ let {result}=await contextFor(tables);assert.equal(result.matched_orders.length,0,'nearest date is not an order identity');
+ tables.ebay_conversation_messages[0].raw_message_metadata={reference:{referenceType:'LISTING',referenceId:'287007123456'},transactionId:'12345678901234'};
+ ({result}=await contextFor(tables));assert.deepEqual(Array.from(result.matched_orders,o=>o.id),['watch-order']);
+});
+
+test('structured listing references work without a flattened reference and outrank body references',async()=>{
+ const tables=watchFixture({reference:false});tables.ebay_conversations[0].raw_detail_metadata={listingReference:{itemId:'287007123456'}};
+ tables.ebay_conversation_messages[0].message_body+=' Other item: 287022123456';
+ const {result}=await contextFor(tables);assert.deepEqual(Array.from(result.matched_orders,o=>o.id),['watch-order']);
+});
+
+test('the provider listing outranks another order mentioned in the text and an older summary reference',async()=>{
+ const tables=watchFixture();tables.ebay_orders[0].buyer_username='pirelli0425';
+ tables.ebay_conversations[0].raw_detail_metadata={reference:{referenceId:'287007123456',referenceType:'LISTING'}};
+ tables.ebay_conversations[0].raw_summary={referenceId:'287022123456',referenceType:'LISTING'};
+ tables.ebay_conversation_messages[0].message_body+=' My other order is 18-15441-13719.';
+ const {result}=await contextFor(tables);assert.deepEqual(Array.from(result.matched_orders,o=>o.id),['watch-order']);
+});
+
+test('conflicting provider order references remain unresolved',async()=>{
+ const tables=watchFixture();tables.ebay_orders[0].buyer_username='pirelli0425';
+ tables.ebay_conversations[0].raw_detail_metadata={orders:[{orderId:'16-15429-83826'},{orderId:'18-15441-13719'}]};
+ const {result}=await contextFor(tables);assert.equal(result.matched_orders.length,0);
+ assert.ok(result.warnings.some(w=>w.code==='ambiguous_conversation_orders'));
+});
+
+test('same-order split lines identify the order without arbitrarily selecting one line',async()=>{
+ const tables=watchFixture();tables.ebay_order_lines.push({...tables.ebay_order_lines[1],id:'watch-line-split'});
+ const {result}=await contextFor(tables);assert.deepEqual(Array.from(result.matched_orders,o=>o.id),['watch-order']);
+ assert.equal(result.links.filter(l=>l.ebay_order_line_id).length,0);assert.equal(result.matched_order_lines.length,2);
+});
+
+test('stale exact links are reactivated and explicit operator links survive reconciliation',async()=>{
+ const tables=watchFixture();tables.ebay_conversation_links.push({id:'manual',conversation_id:'chat',seller_account_id:'seller',link_type:'ebay_order',link_key:'operator:order',ebay_order_id:'watch-order',status:'confirmed',confidence:1,match_method:'operator_selected_order'});
+ const c=runtime();c.db=database(tables);await vm.runInContext("linkEbayConversationContext(db,'chat')",c);
+ const link=tables.ebay_conversation_links.find(l=>l.link_key==='order_line:watch-line');link.status='stale';
+ await vm.runInContext("linkEbayConversationContext(db,'chat')",c);
+ assert.equal(link.status,'confirmed');assert.equal(tables.ebay_conversation_links.find(l=>l.id==='manual').status,'confirmed');
 });
 
 for(const name of ['sync','draft','classify'])test(`deployed ${name} compatibility: unchanged ordinary context, selected order takes precedence`,async t=>{

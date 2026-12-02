@@ -92,10 +92,32 @@ end-to-end loading also includes assets, selected messages, and context).
 
 ## Chat order links
 
-The v7 conversation context shows up to 80 recent purchases for the identified
+The v8 conversation context shows up to 80 recent purchases for the identified
 buyer, with bounded item previews. These remain separate from chat matches and
 are not added to task targets until linked. Exact username lookup ignores case
-and escapes wildcard characters. Buyer/time proximity alone is a suggestion.
+and escapes wildcard characters.
+
+Timeline refreshes preserve list-only eBay references and native summaries.
+For a conversation whose reference was previously erased, targeted refresh
+checks up to three buyer-filtered eBay list pages (50 conversations per page),
+accepting only the exact conversation ID. Failure to recover a reference never
+prevents importing its messages. Verified buyer aliases are accepted only when
+eBay fulfillment identity evidence is bound to the exact order number.
+
+Buyer chats now require purchase identifiers: an explicit order number or a
+listing/transaction reference that resolves uniquely for that buyer. Typed eBay
+metadata takes precedence over incidental references in message text. Message
+IDs are not listing IDs. Reused auction labels, similar titles, and purchase-date
+proximity no longer create buyer-chat order associations. A missing referenced
+order or repeat purchases of the same listing stay unresolved; the buyer's
+orders remain available for staff selection.
+
+Context reads re-evaluate automatic matches from the stored eBay metadata, so
+old guesses cannot appear in the order card, draft context, or classification
+context while waiting for another sync. Sync marks obsolete automatic order
+links `stale`, preserving their audit history and operator selections. The main
+order card uses the directly linked order and item even when related history
+groups include other purchases or sibling lines.
 
 Staff can select one buyer order through the existing authenticated context
 endpoint. The server checks the conversation participant against the order buyer,
@@ -111,11 +133,43 @@ orders under those exact usernames. A missing local order is not proof that the
 buyer never purchased; it can also require an order import or identity check.
 Tests: order-linking.test.mjs and the Buyer order choices browser cases.
 
-Deploy the current shared context source with ebay-conversation-context. Only the
-interactive endpoint requests buyer order choices. The existing sync, draft and
-classification deployments contain older shared bundles; preserve their other
-behavior with scripts/patch-deployed-order-selection.mjs until a full release of
-those functions. This narrow, idempotent patch gives operator selections precedence
-and keeps buyer/time-only matches suggested. Compatibility tests compare ordinary
-context before/after and verify manual selection against the actual deployment
-backups when available.
+Release v8 by publishing `email-triage.js` and deploying the updated shared
+context module with all four consumers: `ebay-conversation-context`,
+`ebay-message-sync`, `ebay-conversation-draft`, and `ebay-conversation-classify`.
+Preserve each function's existing JWT configuration and unrelated deployed
+behavior. No schema migration or buyer-message send is needed. Only the
+interactive endpoint requests buyer order choices. The older
+`scripts/patch-deployed-order-selection.mjs` patch alone does not include this fix.
+
+Regression fixtures cover pirelli0425's watch order `16-15429-83826` versus the
+incorrect necklace order `18-15441-13719`, stale-link cleanup, reused listings,
+missing orders, and conflicting references in `order-linking.test.mjs`. These
+are synthetic provider payloads based on the supplied screenshots, not a live
+eBay verification. `workspace-browser.test.mjs` checks the linked watch's title,
+order number, value, and eBay order URL on phone and desktop.
+
+December 1, 2026: the four backend functions were deployed with their existing
+JWT settings preserved. The existing Supabase login was accessible outside the
+sandbox; no new account login was required. Live eBay GET diagnostics confirmed
+conversation `129862365703` references listing `287735453304`, while the necklace
+listing has no corresponding conversation. eBay's detail response omits the
+reference that its list response supplies; targeted refresh had been replacing
+the saved reference with null and enabling the recent-purchase fallback.
+
+The watch order's existing details-only refresh verified the buyer's name change
+from `pir-6097` to `pirelli0425`. The conversation now resolves to the confirmed
+watch order `16-15429-83826` and its `#007` watch line. Two subsequent targeted
+refreshes retained that association. Classification and SMS enqueueing were
+disabled for these checks; no buyer message was sent, and fulfillment status
+remained unchanged.
+
+Validation: 51 Node checks passed in the isolated release checkout across order
+linking, context lines, message API/sync reliability, notification recovery, and
+order chat; three optional older-deployment compatibility tests were skipped
+there because their historical backups were absent. The shared module and
+message-sync entry point passed `deno check`; the frontend passed `node --check`. Chromium's full
+workspace suite passed 35/37; the two inbox-position failures at 320px/390px
+also reproduce with the original frontend at exactly the same position.
+The four focused purchase-context/order-selection checks passed in both
+Chromium and WebKit. Five new matching regressions were also run against the
+original context source and failed as expected, including the necklace match.
