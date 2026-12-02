@@ -59,7 +59,9 @@ async function openHistory(t, {width = 390, saved = receiptUrl, screenshot = tru
     state.lines = [normalizeLine(line)];
     state.relatedOrderTaskEvents = screenshot ? [{id: 'capture', order_line_ids: [line.id], category: 'task',
       created_at: '2026-10-03T21:03:00Z', signed_by_email: 'staff@example.test',
-      photo_attachments: [{bucket: 'proof', path: 'video-receipts/123456789012.png', label: 'Video receipt - 123456789012'}]}] : [];
+      photo_attachments: [{bucket: 'proof', path: 'video-receipts/123456789012.png', label: 'Video receipt - 123456789012',
+        thumbnail_bucket: 'proof', thumbnail_path: 'video-receipts/123456789012-thumb.jpg'}]}] : [];
+    window.historyOriginalSigner = signEventEvidencePhoto;
     signEventEvidencePhoto = async () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=';
     document.getElementById('history-from').value = '2026-10-01';
     document.getElementById('history-to').value = '2026-10-16';
@@ -209,7 +211,9 @@ for (const width of [390,1366]) test(`normal completion cards keep their own pac
   await expect(card).toContainText('packer@example.test');
   await card.locator('[data-history-group-toggle]').click();
   await expect(card.locator('.history-line-row')).toHaveCount(2);
-  const photo=card.locator('[data-evidence-photo-url]');
+  const photo=card.locator('[data-history-evidence-photo]');
+  await photo.scrollIntoViewIfNeeded();
+  await expect(photo).toHaveAttribute('data-loaded','true');
   await expect(photo).toHaveCount(1);
   await expect(photo).toHaveAttribute('data-evidence-photo-label','Batch one packing photo');
   await photo.click();
@@ -219,4 +223,62 @@ for (const width of [390,1366]) test(`normal completion cards keep their own pac
   await card.scrollIntoViewIfNeeded();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await page.screenshot({path:`test-results/order-history-completion-batches-${width}.png`,fullPage:true});
+});
+
+async function installStorageFixture(page, mode) {
+  await page.evaluate(mode => {
+    window.photoMode = mode; window.photoSigns = [];
+    signEventEvidencePhoto = window.historyOriginalSigner;
+    supabase.storage = {from(bucket) {return {async createSignedUrl(path, expires, options) {
+      photoSigns.push({bucket, path, options});
+      if (photoMode === 'denied') return {error: {message: 'Temporary failure'}};
+      if (photoMode === 'missing-thumbnail' && path.endsWith('-thumb.jpg')) return {error: {message: 'Missing thumbnail'}};
+      if (photoMode === 'broken-thumbnail' && path.endsWith('-thumb.jpg')) return {data: {signedUrl: 'data:image/png;base64,broken'}};
+      return {data: {signedUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII='}};
+    }}; }};
+    applyFilters();
+  }, mode);
+}
+
+for (const mode of ['saved-thumbnail', 'missing-thumbnail', 'broken-thumbnail']) test(`receipt loads pixels using ${mode} and opens the original`, async t => {
+  const page = await openHistory(t, {width: 1366});
+  await installStorageFixture(page, mode);
+  const photo = page.locator('[data-history-video-receipt-photo]');
+  await photo.scrollIntoViewIfNeeded();
+  await expect(photo).toHaveAttribute('data-loaded', 'true');
+  assert.equal(await photo.locator('img').evaluate(img => img.complete && img.naturalWidth > 0), true);
+  const requests = await page.evaluate(() => photoSigns);
+  assert.ok(requests.some(r => r.path.endsWith('-thumb.jpg')));
+  assert.ok(requests.some(r => r.path.endsWith('123456789012.png')));
+  assert.ok(requests.every(r => !r.options), 'must not depend on Storage image transformations');
+  await photo.click();
+  await expect(page.locator('#evidence-photo-viewer-modal')).toBeVisible();
+});
+
+test('failed receipt and completion photos remain visible and can be retried', async t => {
+  const page = await openHistory(t, {width: 390});
+  await page.evaluate(() => {
+    const line = state.lines[0];
+    state.adminEvents = [{id: 'completed', action: 'fulfilled_no_inventory', order_line_ids: [line.id],
+      signed_by_email: line.fulfilled_by_email, created_at: line.fulfilled_at,
+      payload: {source: 'worker_physical_item_not_in_inventory_batch', completed_at: line.fulfilled_at,
+        evidence_photos: [{bucket: 'proof', path: 'packing/completed.jpg', label: 'Completion photo',
+          variants: {thumbnail: {bucket: 'proof', path: 'packing/completed-thumb.jpg'}}}]}}];
+    state.expandedHistoryGroupIds.clear();
+  });
+  await installStorageFixture(page, 'denied');
+  await page.locator('[data-history-group-toggle]').click();
+  for (const selector of ['[data-history-evidence-photo]', '[data-history-video-receipt-photo]']) {
+    const photo = page.locator(selector);
+    await photo.scrollIntoViewIfNeeded();
+    await expect(photo).toContainText('Retry photo');
+    await page.evaluate(() => {photoMode = 'saved-thumbnail';});
+    await photo.click();
+    await expect(photo).toHaveAttribute('data-loaded', 'true');
+    assert.equal(await photo.locator('img').evaluate(img => img.complete && img.naturalWidth > 0), true);
+    await photo.click();
+    await expect(page.locator('#evidence-photo-viewer-modal')).toBeVisible();
+    await page.locator('#close-evidence-photo-viewer').click();
+    await page.evaluate(() => {photoMode = 'denied';});
+  }
 });

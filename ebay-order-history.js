@@ -1638,24 +1638,53 @@ function getOrderTaskEventSearchTextForLine(line) {
   ]));
 }
 
+function getHistoryPhotoThumbnail(photo) {
+  const variant = photo.variants?.thumbnail || {};
+  return {
+    bucket: photo.thumbnail_bucket || variant.bucket || photo.bucket,
+    path: photo.thumbnail_path || variant.path || photo.path,
+  };
+}
+
+function historyPhotoTimeout(promise) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Photo request timed out")), 12000);
+  })]).finally(() => clearTimeout(timer));
+}
+
 async function signEventEvidencePhoto(photo, options = {}) {
-  const thumbnail = options.thumbnail !== false && getHistoryEvidenceMediaType(photo) !== "pdf";
-  try {
-    const storage = supabase.storage.from(photo.bucket);
-    const { data, error } = thumbnail
-      ? await storage.createSignedUrl(photo.path, 600, {
-        transform: { width: 260, height: 260, resize: "contain", quality: 60 },
-      })
-      : await storage.createSignedUrl(photo.path, 600);
-    if (!error && data?.signedUrl) return data.signedUrl;
-  } catch (_) {}
-
-  try {
-    const { data, error } = await supabase.storage.from(photo.bucket).createSignedUrl(photo.path, 600);
-    if (!error && data?.signedUrl) return data.signedUrl;
-  } catch (_) {}
-
+  const thumbnail = options.thumbnail !== false && getHistoryEvidenceMediaType(photo) === "image";
+  const ref = thumbnail ? getHistoryPhotoThumbnail(photo) : photo;
+  // Saved derivatives also work when Storage image transformations are unavailable.
+  const refs = [ref];
+  if (ref.bucket !== photo.bucket || ref.path !== photo.path) refs.push(photo);
+  for (const entry of refs) {
+    try {
+      const { data, error } = await historyPhotoTimeout(
+        supabase.storage.from(entry.bucket).createSignedUrl(entry.path, 600)
+      );
+      if (!error && data?.signedUrl) return data.signedUrl;
+    } catch (_) {}
+  }
   return "";
+}
+
+function historyPhotoThumbnailAttributes(photo) {
+  const ref = getHistoryPhotoThumbnail(photo);
+  return `data-thumbnail-bucket="${escapeHtml(ref.bucket)}" data-thumbnail-path="${escapeHtml(ref.path)}"`;
+}
+
+function renderHistoryEvidencePhoto(photo, index) {
+  const label = photo.label || `Evidence ${index + 1}`;
+  return `<button type="button" class="event-photo-thumb" data-history-evidence-photo="1"
+    data-bucket="${escapeHtml(photo.bucket)}" data-path="${escapeHtml(photo.path)}"
+    ${historyPhotoThumbnailAttributes(photo)} data-label="${escapeHtml(label)}"
+    data-meta="${escapeHtml(getEvidencePhotoViewerMeta(photo))}"
+    data-evidence-photo-label="${escapeHtml(label)}" data-evidence-media-type="${escapeHtml(getHistoryEvidenceMediaType(photo))}">
+    <span data-history-video-receipt-image>Loading photo…</span><span>${escapeHtml(label)}</span>
+    <small>${escapeHtml(getEvidencePhotoAuditText(photo))}</small>
+  </button>`;
 }
 
 function applyEvidencePhotoViewerTransform() {
@@ -5588,6 +5617,7 @@ function renderHistoryLineVideoReceiptPhotos(line = {}, events = []) {
                 data-history-video-receipt-photo="1"
                 data-bucket="${escapeHtml(photo.bucket)}"
                 data-path="${escapeHtml(photo.path)}"
+                ${historyPhotoThumbnailAttributes(photo)}
                 data-label="${escapeHtml(label)}"
                 data-meta="${escapeHtml(meta)}"
               >
@@ -5656,6 +5686,7 @@ function renderHistoryLineNoteEvents(line = {}, events = []) {
                         data-history-video-receipt-photo="1"
                         data-bucket="${escapeHtml(photo.bucket)}"
                         data-path="${escapeHtml(photo.path)}"
+                        ${historyPhotoThumbnailAttributes(photo)}
                         data-label="${escapeHtml(label)}"
                         data-meta="${escapeHtml(meta)}"
                       >
@@ -5738,6 +5769,7 @@ function renderReturnLineVideoReceiptPanel(line = {}, options = {}) {
                 data-history-video-receipt-photo="1"
                 data-bucket="${escapeHtml(photo.bucket)}"
                 data-path="${escapeHtml(photo.path)}"
+                ${historyPhotoThumbnailAttributes(photo)}
                 data-label="${escapeHtml(label)}"
                 data-meta="${escapeHtml(meta)}"
               >
@@ -6783,37 +6815,7 @@ async function hydrateHistoryGroupEvidencePhotos(groups) {
     const photos = getHistoryGroupEvidencePhotos(groups[groupIndex]);
     if (!photos.length) continue;
 
-    const signed = await Promise.all(photos.map(async (photo, index) => ({
-      ...photo,
-      thumbUrl: await signEventEvidencePhoto(photo),
-      fullUrl: await signEventEvidencePhoto(photo, { thumbnail: false }),
-      media_type: getHistoryEvidenceMediaType(photo),
-      label: photo.label || `Evidence ${getHistoryEvidenceMediaType(photo) === "video" ? "video" : getHistoryEvidenceMediaType(photo) === "pdf" ? "PDF" : "photo"} ${index + 1}`,
-    })));
-    const visible = signed.filter((photo) => photo.thumbUrl || photo.fullUrl);
-    if (!visible.length) continue;
-
-    container.innerHTML = visible.map((photo) => `
-      <button class="event-photo-thumb" type="button" data-evidence-photo-url="${escapeHtml(photo.fullUrl || photo.thumbUrl)}" data-evidence-photo-label="${escapeHtml(photo.label)}" data-evidence-photo-meta="${escapeHtml(photo.bucket + "/" + photo.path)}" data-evidence-media-type="${escapeHtml(photo.media_type || "image")}">
-        ${photo.media_type === "video"
-          ? `<video src="${escapeHtml(photo.thumbUrl || photo.fullUrl)}" muted playsinline preload="metadata"></video>`
-          : photo.media_type === "pdf"
-            ? `<span class="event-file-thumb" aria-hidden="true">PDF</span>`
-            : `<img src="${escapeHtml(photo.thumbUrl || photo.fullUrl)}" alt="${escapeHtml(photo.label)}" />`}
-        <span>${escapeHtml(photo.label)}</span>
-      </button>
-    `).join("");
-
-    container.querySelectorAll("[data-evidence-photo-url]").forEach((button) => {
-      button.addEventListener("click", () => {
-        openEvidencePhotoViewer(
-          button.dataset.evidencePhotoUrl,
-          button.dataset.evidencePhotoLabel,
-          button.dataset.evidencePhotoMeta,
-          button.dataset.evidenceMediaType || "image"
-        );
-      });
-    });
+    container.innerHTML = photos.map(renderHistoryEvidencePhoto).join("");
   }
 }
 
@@ -6842,12 +6844,24 @@ function drainHistoryReceiptPhotoQueue() {
 async function hydrateHistoryVideoReceiptThumbnails() {
   historyReceiptPhotoObserver?.disconnect();
   historyReceiptPhotoQueue = [];
-  const buttons = [...document.querySelectorAll("[data-history-video-receipt-photo]")]
+  const buttons = [...document.querySelectorAll("[data-history-video-receipt-photo], [data-history-evidence-photo]")]
     .filter((button) => button.dataset.loaded !== "true" && !historyReceiptPhotoPending.has(button));
   const enqueue = (button) => {
     if (!historyReceiptPhotoQueue.includes(button)) historyReceiptPhotoQueue.push(button);
     drainHistoryReceiptPhotoQueue();
   };
+  buttons.forEach((button) => {
+    if (button.dataset.bound === "true") return;
+    button.dataset.bound = "true";
+    button.addEventListener("click", () => {
+      if (button.dataset.loaded !== "true") {
+        enqueue(button);
+        return;
+      }
+      openEvidencePhotoViewer(button.dataset.evidencePhotoUrl, button.dataset.label,
+        button.dataset.meta, button.dataset.evidenceMediaType || "image");
+    });
+  });
   if (typeof IntersectionObserver === "undefined") {
     buttons.forEach(enqueue);
     return;
@@ -6874,27 +6888,55 @@ async function loadHistoryVideoReceiptThumbnail(button) {
   const path = button.dataset.path || "";
   if (!bucket || !path) return;
 
-  const photo = { bucket, path };
-  const [thumbUrl, fullUrl] = await Promise.all([
-    signEventEvidencePhoto(photo),
-    signEventEvidencePhoto(photo, { thumbnail: false }),
-  ]);
-  const url = fullUrl || thumbUrl;
-  if (!url || !button.isConnected || !button.getClientRects().length) return;
-
-  button.dataset.evidencePhotoUrl = url;
-  button.dataset.loaded = "true";
   const host = button.querySelector("[data-history-video-receipt-image]");
-  if (host) {
-    host.innerHTML = `<img src="${escapeHtml(thumbUrl || url)}" alt="${escapeHtml(button.dataset.label || "Video receipt screenshot")}" />`;
-  }
-  if (button.dataset.bound !== "true") {
-    button.dataset.bound = "true";
-    button.addEventListener("click", () => openEvidencePhotoViewer(
-      button.dataset.evidencePhotoUrl,
-      button.dataset.label || "Video receipt screenshot",
-      button.dataset.meta || `${bucket}/${path}`
-    ));
+  if (!host) return;
+  host.textContent = "Loading…";
+  button.setAttribute("aria-busy", "true");
+  const mediaType = button.dataset.evidenceMediaType || "image";
+  const photo = { bucket, path, media_type: mediaType,
+    thumbnail_bucket: button.dataset.thumbnailBucket, thumbnail_path: button.dataset.thumbnailPath };
+  try {
+    const [thumbUrl, fullUrl] = await Promise.all([
+      signEventEvidencePhoto(photo),
+      signEventEvidencePhoto(photo, { thumbnail: false }),
+    ]);
+    let url = fullUrl || thumbUrl;
+    if (!url) throw new Error("Photo link unavailable");
+    if (mediaType === "image") {
+      const candidates = [...new Set([thumbUrl, fullUrl].filter(Boolean))];
+      let image;
+      for (const candidate of candidates) {
+        const attempt = new Image();
+        attempt.alt = button.dataset.label || "Order evidence photo";
+        try {
+          await historyPhotoTimeout(new Promise((resolve, reject) => {
+            attempt.onload = resolve;
+            attempt.onerror = () => reject(new Error("Photo could not load"));
+            attempt.src = candidate;
+          }));
+          image = attempt;
+          // If the original is unavailable, the working thumbnail can still be opened.
+          if (!fullUrl) url = candidate;
+          break;
+        } catch (_) {}
+        finally { attempt.onload = null; attempt.onerror = null; }
+      }
+      if (!image) throw new Error("Photo could not load");
+      if (!button.isConnected) return;
+      host.replaceChildren(image);
+    } else {
+      host.innerHTML = mediaType === "pdf" ? '<span class="event-file-thumb">PDF</span>'
+        : `<video src="${escapeHtml(url)}" muted playsinline preload="metadata"></video>`;
+    }
+    button.dataset.evidencePhotoUrl = url;
+    button.dataset.loaded = "true";
+    button.removeAttribute("title");
+  } catch (_) {
+    delete button.dataset.loaded;
+    host.textContent = "Retry photo";
+    button.title = "Photo could not load. Select to retry.";
+  } finally {
+    button.removeAttribute("aria-busy");
   }
 }
 

@@ -19,6 +19,7 @@ function app() {
     var realGetFilteredEvents=getFilteredEvents;
     getFilteredEvents=()=>[];
     getEventEvidencePhotos=event=>event.photos;
+    var realSignEventEvidencePhoto=signEventEvidencePhoto;
     signEventEvidencePhoto=async()=>{signed++;return 'https://example.test/photo.jpg'};`);
   return {run};
 }
@@ -205,8 +206,10 @@ test('receipt photos wait for the viewport, bound requests, and cancel detached 
     };
     var receiptButtons=Array.from({length:100},(_,i)=>({
       dataset:{bucket:'proof',path:i+'.png'},isConnected:true,getClientRects:()=>[{}],
-      addEventListener(){},querySelector:()=>null
+      addEventListener(){},setAttribute(){},removeAttribute(){},
+      querySelector:()=>({textContent:'',replaceChildren(){}})
     }));
+    var Image=class {set src(value){this.onload();}};
     document.querySelectorAll=()=>receiptButtons;
     signEventEvidencePhoto=photo=>{
       receiptStarts.push(photo.path);return new Promise(resolve=>finishReceipts.push(()=>resolve('https://example.test/photo.jpg')));
@@ -249,6 +252,17 @@ test('task event chunks overlap with at most three reads and preserve result ord
   run('pendingChunks[3]()');
   const result=await pending;
   assert.equal(result.events.map(e=>e.id).join(','),'task-0,task-150,task-300,task-450');
+});
+
+test('an unresponsive storage request times out instead of holding the photo queue forever', async () => {
+  const {run}=app();
+  run(`var expirePhotoRequest;
+    signEventEvidencePhoto=realSignEventEvidencePhoto;
+    setTimeout=callback=>{expirePhotoRequest=callback;return 1;};
+    var supabase={storage:{from:()=>({createSignedUrl:()=>new Promise(()=>{})})}};`);
+  const pending=run(`signEventEvidencePhoto({bucket:'proof',path:'packing/photo.jpg'})`);
+  run('expirePhotoRequest()');
+  assert.equal(await pending,'');
 });
 
 test('failed concurrent task event reads reject the load', async () => {
