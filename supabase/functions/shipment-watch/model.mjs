@@ -25,7 +25,8 @@ export function trackingEvent(data, expected, {source = 'webhook'} = {}) {
     && valid.every(e => date(e.status_date) <= date(current.status_date));
   // Missing dates cannot prove delivery or acceptance.
   return {tracking_number:expected.tracking_number,carrier:expected.carrier,status,
-    status_at:date(current.status_date),details:String(current.status_details || current.substatus?.text || '').slice(0,500),
+    status_at:date(current.status_date),details:String(current.status_details || current.substatus?.text ||
+      (status === 'UNKNOWN' ? (Array.isArray(data.messages) ? data.messages.map(m => m.text || m.message || m.code || '').filter(Boolean).join('; ') : '') || 'The carrier returned no usable tracking status. Delivery and acceptance remain unconfirmed.' : '')).slice(0,500),
     accepted_at:accepted,delivered_at:delivered,last_movement_at:lastMovement,
     movement_checked:historyChecked,movement_check_source:source === 'poll' ? 'carrier_poll' : 'webhook'};
 }

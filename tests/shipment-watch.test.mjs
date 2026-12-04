@@ -46,6 +46,9 @@ before(async()=>{
  backfilledDeadline=(await db.query('select to_jsonb(p) as value from shipment_watch_packages p')).rows[0].value;
  await db.exec(await readFile(new URL('../supabase/migrations/20261128060000_shipment_watch_movement.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261202010000_shipment_alert_accuracy.sql',import.meta.url),'utf8'));
+ const financeIndex=await readFile(new URL('../supabase/migrations/20261128070000_shipment_watch_financials.sql',import.meta.url),'utf8');
+ await db.exec(financeIndex.slice(0,financeIndex.indexOf('create function public.shipment_watch_page')));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261204010000_shipment_tracking_identity.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -62,6 +65,46 @@ const pack=async()=>{
  return await val('select id value from shipment_watch_packages limit 1');
 };
 const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,movement_check_source:'carrier_poll',last_movement_at:event.accepted_at||null,...event}]);
+
+const fedexCode='385923086877',fedexBarcode='1289408270170008534000385923086877';
+const fedexProof=()=>({checkedAt:new Date().toISOString(),results:[{orderNumber:'11-11111-11111',orderFulfillmentStatus:'FULFILLED',lineItems:[{lineItemId:'line-1',quantity:1}],fulfillments:[{shippingCarrierCode:'FedEx',shipmentTrackingNumber:fedexCode,lineItems:[{lineItemId:'line-1'}]}]}]});
+async function packFedex(){
+ await db.query('update ebay_orders set label_metadata=$1 where id=$2',[{trackingNumber:fedexBarcode},oid]);
+ const sid=await val("select begin_shipping_label_scan('ebay',array[$1]) value",[lid]);
+ await db.query('select verify_shipping_label_scan($1,$2)',[sid,fedexBarcode]);
+ await db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${lid}'`);
+ return val('select id value from shipment_watch_packages limit 1');
+}
+test('corroborated FedEx barcode correction preserves packing evidence and does not fabricate scans',async()=>{
+ const id=await packFedex();assert.equal(await val('select shipment_watch_reconcile_fedex($1,$2) value',[id,fedexProof()]),true);
+ const p=(await db.query('select * from shipment_watch_packages')).rows[0];
+ assert.equal(p.tracking_number,fedexCode);assert.equal(p.scanned_tracking_number,fedexBarcode);assert.equal(p.carrier,'fedex');
+ assert.equal(p.accepted_at,null);assert.equal(p.delivered_at,null);assert.equal(p.registration_attempt_at,null);
+ assert.equal(await val('select matched_tracking value from shipping_label_scan_checks limit 1'),fedexBarcode);
+ assert.equal(await val('select count(*)::int value from shipment_watch_identity_evidence'),1);
+ assert.equal(await val('select shipment_watch_reconcile_fedex($1,$2) value',[id,fedexProof()]),false);
+ const index=await val('select shipment_watch_index() value');assert.equal(index.packages[0].carrier,'fedex');assert.equal(index.packages[0].tracking_number,fedexCode);
+ const second='20000000-0000-4000-8000-000000000002';
+ await db.exec(`insert into ebay_order_lines(id,order_id,item_title) values('${second}','${oid}','Second ring')`);
+ const sid=await val("select begin_shipping_label_scan('ebay',array[$1]) value",[second]);await db.query('select verify_shipping_label_scan($1,$2)',[sid,fedexBarcode]);
+ await db.exec(`update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id='${second}'`);
+ assert.equal(await val('select count(*)::int value from shipment_watch_packages'),1);assert.equal(await val('select count(*)::int value from shipment_watch_items'),2);
+});
+test('FedEx identity correction rejects incomplete, conflicting, stale and unrelated evidence',async()=>{
+ const id=await packFedex();
+ for(const change of [p=>p.results=[],p=>p.checkedAt='2000-01-01',p=>p.results[0].fulfillments[0].shipmentTrackingNumber='111111111111',p=>p.results[0].fulfillments[0].shippingCarrierCode='USPS',p=>p.results[0].lineItems.push({lineItemId:'uncovered',quantity:1})]){
+  const proof=fedexProof();change(proof);await assert.rejects(db.query('select shipment_watch_reconcile_fedex($1,$2)',[id,proof]));
+ }
+ assert.equal(await val('select tracking_number value from shipment_watch_packages'),fedexBarcode);
+ await db.exec('set role authenticated');await assert.rejects(db.query('select shipment_watch_reconcile_fedex($1,$2)',[id,fedexProof()]),/permission/);
+});
+test('FedEx correction leaves registered trackers and duplicate package identities for review',async()=>{
+ const id=await packFedex();
+ await db.query("insert into shipment_watch_packages(tracking_number,carrier,packed_at,due_at) values($1,'fedex',now(),now())",[fedexCode]);
+ await assert.rejects(db.query('select shipment_watch_reconcile_fedex($1,$2)',[id,fedexProof()]),/Another package/);
+ await db.query('update shipment_watch_packages set registration_attempt_at=now() where id=$1',[id]);
+ assert.equal(await val('select shipment_watch_reconcile_fedex($1,$2) value',[id,fedexProof()]),false);
+});
 
 test('normal closure atomically adds the exact scanned package and excludes unrelated labels',async()=>{
  const id=await pack();assert.ok(id);

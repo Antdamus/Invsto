@@ -57,6 +57,14 @@ Stopping live monitoring pauses outgoing registration/polling; already registere
 
 ## Verification
 
+### Delivery and funds report
+
+The report uses **Carrier accepted · delivery pending** and **Delivery not confirmed · total**. The latter includes packages without usable tracking evidence; it never asserts that they were not shipped or delivered. Its breakdown separates carrier-accepted orders, fresh pre-transit orders awaiting a scan, and unconfirmed tracking. Unique-order values reconcile across those groups. For split orders, accepted evidence takes priority, then unknown evidence, then pre-transit; package counts describe each package's own evidence. The expandable order list and CSV include carrier, tracking and saved-check timestamps.
+
+The tracking worker verifies unknown numerical carrier identities against fresh eBay shipping fulfillments before registering them. Every linked order and purchased item must corroborate the same 12-digit FedEx number, matching the saved number or the suffix of its 32/34-digit scanned label. Ambiguous labels, competing package records, registered trackers and incomplete lookups remain for review. `shipment_watch_reconcile_fedex` is service-only and stores the complete evidence privately. The physical scan, packing sessions and order links remain intact; later closures with that same barcode reuse the corrected package. Verification never creates acceptance or delivery evidence. Lookup failures are throttled for six hours, and existing registration limits still apply.
+
+Administrators can verify a carrier with eBay or recheck an existing registered tracker from package details. A carrier returning an empty history remains **Tracking status unconfirmed**. Delivered holds continue to use actual held funds rather than merchandise values.
+
 ### Values, buyer reports and transit filters
 
 Shipment Watch loads a complete lightweight index before paginating, so value, first-scan date and elapsed-transit sorting applies to the entire matching result. Financial evidence loads separately in batches of at most 50 orders with three concurrent requests; carrier records stay usable during that work. The overview deduplicates orders across split/replacement labels and counts each linked order once. Card values describe the **whole linked orders**, not a fabricated allocation to individual packages. USD net item values and earnings reuse the dashboard/history reconciliation, including refunds, cancellations, incomplete deductions and negative earnings. Missing values remain unverified and are excluded from value ranges; unknown values sort last.

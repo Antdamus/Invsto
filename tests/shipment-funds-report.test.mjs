@@ -41,3 +41,22 @@ test('CSV keeps unknown values blank and escapes spreadsheet formulas', () => {
   const csv=reportCsv([{order_number:'=HYPERLINK("bad")',sales:null,heldCents:null,source:'@unsafe'}]);
   assert.match(csv,/"'=HYPERLINK\(""bad""\)"/);assert.match(csv,/"'@unsafe"/);assert.doesNotMatch(csv,/NaN/);
 });
+
+test('delivery-pending categories reconcile without treating missing tracking as pre-transit', () => {
+  const packages=[pkg('a',['a'],{carrier:'usps'}),pkg('b',['b'],{accepted_at:null,state:'overdue',carrier:'usps'}),
+    pkg('c',['c'],{accepted_at:null,state:'unavailable',carrier:'fedex'}),pkg('d',['d'],{accepted_at:null,state:'needs_carrier'})];
+  const r=buildShipmentFundsReport(packages,[],new Map(['a','b','c','d'].map((key,i)=>[key,rec((i+1)*100,90)])),now);
+  assert.deepEqual(r.breakdown.map(g=>[g.stage,g.orders,g.itemValue]),[['accepted',1,100],['awaiting',1,200],['unknown',2,700]]);
+  assert.equal(r.breakdown.reduce((n,g)=>n+g.itemValue,0),r.undelivered.itemValue);
+  assert.equal(r.acceptanceUnconfirmed.orders,3);assert.equal(r.acceptanceUnconfirmed.itemValue,900);
+  assert.equal(r.rows.find(r=>r.key==='c').delivery,'not_confirmed');
+  assert.equal(r.carrierBreakdown.find(g=>g.carrier==='fedex').itemValue,300);
+  assert.match(reportCsv(r.rows),/Tracking status unconfirmed/);assert.doesNotMatch(reportCsv(r.rows),/undelivered/);
+});
+
+test('mixed package evidence keeps unique-order values additive across the categories', () => {
+  const r=buildShipmentFundsReport([pkg('accepted',['a']),pkg('unknown',['a','b'],{accepted_at:null,state:'unavailable'}),pkg('waiting',['b'],{accepted_at:null,state:'awaiting'})],[],new Map([['a',rec(100,90)],['b',rec(200,180)]]),now);
+  assert.deepEqual(r.breakdown.map(g=>g.orders),[1,0,1]);
+  assert.equal(r.breakdown.reduce((n,g)=>n+g.itemValue,0),300);
+  assert.equal(r.breakdown.reduce((n,g)=>n+g.packages,0),3);
+});

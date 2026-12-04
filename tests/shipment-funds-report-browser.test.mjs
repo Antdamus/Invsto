@@ -27,6 +27,10 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await page.goto(origin+'/shipment-funds-report.html');await expect(page.locator('#report-status')).toContainText('Report ready');
  const cards=page.locator('#report-summary article');await expect(cards.nth(0)).toContainText('1 orders');await expect(cards.nth(0)).toContainText('$100.00');
  await expect(cards.nth(1)).toContainText('2 orders');await expect(cards.nth(1)).toContainText('$400.00');
+ await expect(cards.nth(1)).toContainText('Delivery not confirmed');
+ await expect(page.locator('#report-breakdown')).toContainText('1 orders · $300.00');
+ await expect(page.locator('#report-breakdown')).toContainText('Tracking status unconfirmed');
+ await expect(page.locator('#report-breakdown')).toContainText('Missing tracking does not prove');
  await expect(cards.nth(2)).toContainText('$40.00 · partial');await expect(cards.nth(2)).toContainText('1 of 2 amounts verified');
  await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
  await expect(page.locator('#report-held-rows tr')).toHaveCount(2);await expect(page.locator('#report-held-rows')).toContainText('Needs verification');

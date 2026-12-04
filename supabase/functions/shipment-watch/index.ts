@@ -2,6 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { trackingEvent, providerError } from './model.mjs';
 
 const base = Deno.env.get('SUPABASE_URL')!;
+const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const service = createClient(base,Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,{auth:{persistSession:false}});
 const cors = {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Access-Control-Allow-Methods':'POST, OPTIONS'};
 const json = (status:number,data:unknown) => new Response(JSON.stringify(data),{status,headers:{...cors,'Content-Type':'application/json','Cache-Control':'no-store'}});
@@ -14,6 +15,28 @@ async function shippo(key:string,path:string,body?:unknown) {
   return await response.json();
 }
 async function credentials(){return await rpc('shipment_watch_credentials');}
+async function reconcileCarrier(p:any){
+  const {data:items,error}=await service.from('shipment_watch_items').select('platform,order_number').eq('package_id',p.id);
+  if(error)throw Error('Could not load linked orders');
+  const orderIds=[...new Set((items||[]).map((i:any)=>i.order_number))];
+  if(!orderIds.length||orderIds.length>50||items?.some((i:any)=>i.platform!=='ebay')||!/^([0-9]{12}|[0-9]{32}|[0-9]{34})$/.test(p.tracking_number))return false;
+  const response=await fetch(base+'/functions/v1/ebay-order-sync',{method:'POST',headers:{Authorization:'Bearer '+serviceKey,apikey:serviceKey,'Content-Type':'application/json'},
+    body:JSON.stringify({shipmentsOnly:true,orderIds}),signal:AbortSignal.timeout(60000)});
+  if(!response.ok)throw Error('eBay shipping evidence is unavailable');
+  return await rpc('shipment_watch_reconcile_fedex',{_id:p.id,_evidence:await response.json()});
+}
+async function repairUnconfirmedCarrier(){
+  const {data:packages,error}=await service.from('shipment_watch_packages').select('id,tracking_number').is('carrier',null)
+    .is('stopped_at',null).is('accepted_at',null).is('delivered_at',null).eq('marketplace_delivered',false)
+    .is('registration_attempt_at',null).is('review_reason',null).lte('next_check_at',new Date().toISOString())
+    .gte('packed_at',new Date(Date.now()-90*86400000).toISOString()).order('next_check_at').limit(1);
+  if(error)throw Error('Could not load carrier verification queue');
+  for(const p of packages||[]){
+    // Throttle unavailable/ambiguous evidence; the normal registration quota still applies after repair.
+    await service.from('shipment_watch_packages').update({next_check_at:new Date(Date.now()+6*3600000).toISOString()}).eq('id',p.id).is('carrier',null);
+    try{await reconcileCarrier(p);}catch{await service.from('shipment_watch_packages').update({last_error:'eBay could not confirm one matching FedEx shipment for every linked order. Verification will retry; check the original label.'}).eq('id',p.id).is('carrier',null);}
+  }
+}
 async function checkPackage(key:string,p:any){
   try{
     const data=p.mode==='register'
@@ -59,6 +82,7 @@ Deno.serve(async request=>{
       try{
         const secrets=await credentials();
         if(secrets?.key&&secrets.enabled){
+          await repairUnconfirmedCarrier();
           const jobs=await rpc('shipment_watch_jobs');
           let successes=0;
           for(let i=0;i<jobs.length;i+=3){const results=await Promise.all(jobs.slice(i,i+3).map((p:any)=>checkPackage(secrets.key,p)));successes+=results.filter(Boolean).length;}
@@ -77,6 +101,22 @@ Deno.serve(async request=>{
     if(authError||!auth.user)return json(401,{error:'Sign in required'});
     const {data:employee,error:employeeError}=await service.from('employees').select('role,active').eq('user_id',auth.user.id).maybeSingle();
     if(employeeError||!employee||employee.role!=='admin'||employee.active===false)return json(403,{error:'Administrator access required'});
+    if(body.action==='verify_carrier'||body.action==='check_tracking'){
+      if(!/^[a-f0-9-]{36}$/i.test(String(body.packageId||'')))return json(400,{error:'Choose a package'});
+      const {data:p,error}=await service.from('shipment_watch_packages').select('*').eq('id',body.packageId).maybeSingle();
+      if(error||!p||p.stopped_at||p.delivered_at||p.marketplace_delivered)return json(400,{error:'Choose an active package awaiting delivery'});
+      if(body.action==='verify_carrier'){
+        if(p.carrier||p.registration_attempt_at)return json(400,{error:'Carrier identity is already recorded'});
+        const changed=await reconcileCarrier(p);
+        return json(200,{ok:changed,message:changed?'FedEx tracking verified with eBay. Original packing evidence retained. Carrier checks will run within the existing allowance.':'eBay could not confirm one matching FedEx shipment. Review the original label.'});
+      }
+      const secrets=await credentials();
+      if(!secrets?.enabled||!secrets.key||!p.registration_attempt_at)return json(400,{error:'Tracking must be enabled and registered before rechecking'});
+      if(p.last_checked_at&&Date.now()-Date.parse(p.last_checked_at)<60000)return json(200,{ok:true,message:'Tracking was checked within the last minute. Refresh to see the saved evidence.'});
+      const ok=await checkPackage(secrets.key,{...p,mode:'poll'});
+      await rpc('shipment_watch_alerts');
+      return json(200,{ok,message:ok?'Carrier response saved. An unavailable response remains unconfirmed.':'The carrier check could not finish. Automatic retry remains scheduled.'});
+    }
     if(body.action!=='connect')return json(400,{error:'Unknown action'});
     const key=String(body.key||'').trim();
     if(!/^shippo_live_[a-zA-Z0-9]{20,100}$/.test(key))return json(400,{error:'Enter your Shippo live API token. Test tokens cannot monitor real shipments.'});
