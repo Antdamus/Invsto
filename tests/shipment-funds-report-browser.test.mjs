@@ -5,14 +5,15 @@ import {test,before,after} from 'node:test';
 import {chromium,expect} from '@playwright/test';
 let server,browser,origin;
 const root=new URL('../',import.meta.url);
-const orders=['a','b','c','d','e'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
-const packages=orders.map((o,i)=>({id:'package-'+i,orders:['ebay:'+o.order_id],state:i===2?'stopped':i===1||i===3?'delivered':'moving',accepted_at:i===4?null:'2026-12-01',marketplace_delivered:i===1||i===3,stopped_at:i===2?'2026-12-03':null}));
-const financials=orders.map((o,i)=>({key:'ebay:'+o.order_id,...o,currency:'USD',net_sales:[100,50,0,200,300][i],sales_complete:true,payment:i===4?{}:{fund:'held',credit:[90,40,0,170,270][i],held:i===3?null:[90,40,0,170,270][i],checked:'2026-12-03T23:00:00Z',source:'Finances API'}}));
+const orders=['a','b','c','d','e','f'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
+const packages=orders.map((o,i)=>({id:'package-'+i,orders:['ebay:'+o.order_id],state:i===2?'stopped':[1,3,5].includes(i)?'delivered':'moving',accepted_at:i===4?null:'2026-12-01',marketplace_delivered:[1,3,5].includes(i),delivered_at:[1,3,5].includes(i)?'2026-11-20T15:00Z':null,stopped_at:i===2?'2026-12-03':null}));
+const financials=orders.map((o,i)=>({key:'ebay:'+o.order_id,...o,currency:'USD',net_sales:[100,50,0,200,300,65][i],sales_complete:true,payment:i===4?{}:{fund:'held',credit:[90,40,0,170,270,60][i],held:i===3?null:[90,40,0,170,270,60][i],checked:'2026-12-03T23:00:00Z',source:'Finances API'}}));
+const followup=orders.map(o=>({key:'ebay:'+o.order_id,buyer:'buyer-'+o.order_id,issues_checked_at:'2026-12-04T01:00Z',exclusions:o.order_id==='f'?['Open return']:[],hold_memos:['Estimated release on Dec 4']}));
 before(async()=>{
  server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
   if(path==='/initSupabase.js'){
-   res.setHeader('Content-Type','text/javascript');return res.end(`window.supabaseClient={rpc:async(name,args)=>{window.calls.push({name,args});if(name==='shipment_watch_index')return {data:${JSON.stringify({packages,orders,settings:{can_finance:true}})}};if(name==='shipment_watch_financials')return window.failFinance?{error:{message:'Unavailable'}}:{data:${JSON.stringify(financials)}};throw Error('Unexpected RPC');},auth:{getSession:async()=>({data:{session:{user:{id:'test'}}}}),onAuthStateChange:()=>{}}};window.calls=[];`);
+   res.setHeader('Content-Type','text/javascript');return res.end(`window.supabaseClient={rpc:async(name,args)=>{window.calls.push({name,args});if(name==='shipment_watch_index')return {data:${JSON.stringify({packages,orders,settings:{can_finance:true}})}};if(name==='shipment_watch_financials')return window.failFinance?{error:{message:'Unavailable'}}:{data:${JSON.stringify(financials)}};if(name==='shipment_funds_followup')return window.failFollowup?{error:{message:'Unavailable'}}:{data:${JSON.stringify(followup)}};throw Error('Unexpected RPC');},auth:{getSession:async()=>({data:{session:{user:{id:'test'}}}}),onAuthStateChange:()=>{}}};window.calls=[];`);
   }
   if(!/^\/[\w./-]+$/.test(path)||path.includes('..'))return res.writeHead(404).end();
   try{res.setHeader('Content-Type',path.endsWith('.html')?'text/html':path.endsWith('.css')?'text/css':'text/javascript');res.end(await readFile(new URL('.'+path,root)));}catch{res.writeHead(404).end();}
@@ -24,6 +25,7 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  const context=await browser.newContext({viewport:{width,height:950}});t.after(()=>context.close());
  await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.install({time:new Date('2026-12-04T02:00Z')});
  await page.goto(origin+'/shipment-funds-report.html');await expect(page.locator('#report-status')).toContainText('Report ready');
  const cards=page.locator('#report-summary article');await expect(cards.nth(0)).toContainText('1 orders');await expect(cards.nth(0)).toContainText('$100.00');
  await expect(cards.nth(1)).toContainText('2 orders');await expect(cards.nth(1)).toContainText('$400.00');
@@ -33,13 +35,21 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-breakdown')).toContainText('Missing tracking does not prove');
  await expect(cards.nth(2)).toContainText('$40.00 · partial');await expect(cards.nth(2)).toContainText('1 of 2 amounts verified');
  await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
+ await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr')).toHaveCount(1);
+ await expect(page.locator('#report-followup-notes')).toContainText('1 delivered orders with returns');
+ const callDownload=page.waitForEvent('download');await page.locator('#report-call-export').click();const callCsv=await readFile(await(await callDownload).path(),'utf8');
+ assert.match(callCsv,/order-b/);assert.doesNotMatch(callCsv,/order-f/);assert.equal(callCsv.split('\r\n').length,2);
+ await page.locator('#report-held-view').selectOption('all');
  await expect(page.locator('#report-held-rows tr')).toHaveCount(2);await expect(page.locator('#report-held-rows')).toContainText('Needs verification');
+ await expect(page.locator('#report-held-rows')).not.toContainText('order-f');
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);assert.equal(overflow,false);
  await mkdir(new URL('../outputs/shipment-funds-report/',import.meta.url),{recursive:true});
  await page.screenshot({path:new URL(`../outputs/shipment-funds-report/report-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1'),fullPage:true});
  const download=page.waitForEvent('download');await page.locator('#report-export').click();const csv=await readFile(await(await download).path(),'utf8');
- assert.equal(csv.split('\r\n').length,5);assert.doesNotMatch(csv,/order-c/);
- assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_watch_index','shipment_watch_financials']);
+ assert.equal(csv.split('\r\n').length,6);assert.doesNotMatch(csv,/order-c/);assert.match(csv,/excluded_issue/);
+ assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_watch_index','shipment_watch_financials','shipment_funds_followup']);
+ await page.evaluate(()=>window.failFollowup=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified');
+ await expect(cards.nth(2)).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
  await page.evaluate(()=>window.failFinance=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
- await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 4 orders');assert.deepEqual(errors,[]);
+ await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 5 orders');assert.deepEqual(errors,[]);
 });

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildShipmentFundsReport, reportCsv } from '../shipment-funds-report.mjs';
 const now = Date.parse('2026-12-04T02:00:00Z');
-const rec = (sales, held, extra = {}) => ({currency:'USD',net_sales:sales,sales_complete:true,payment:{fund:'held',held,credit:held,checked:'2026-12-04T01:00:00Z',source:'Finances API'},...extra});
+const rec = (sales, held, extra = {}) => ({currency:'USD',net_sales:sales,sales_complete:true,payment:{fund:'held',held,credit:held,checked:'2026-12-04T01:00:00Z',source:'Finances API'},followup:{issues_checked_at:'2026-12-04T01:00:00Z',exclusions:[],hold_memos:[]},...extra});
 const pkg = (id, orders, extra = {}) => ({id,orders,state:'moving',accepted_at:'2026-12-01T12:00:00Z',...extra});
 test('in-transit counts include stalls and exceptions, but exclude unscanned, delivered and stopped packages', () => {
   const packages = [pkg('a',['a']),pkg('b',['b'],{state:'stalled'}),pkg('c',['c'],{state:'exception'}),pkg('d',['d'],{accepted_at:null}),pkg('e',['e'],{marketplace_delivered:true}),pkg('f',['f'],{stopped_at:'2026-12-03'})];
@@ -20,8 +20,51 @@ test('shared and split orders are counted once and partially delivered orders st
 test('missing and non-USD amounts stay unverified; zero refunded values remain verified', () => {
   const r=buildShipmentFundsReport([pkg('p',['a','b','c','d'],{marketplace_delivered:true})],[],new Map([['a',rec(0,0)],['b',rec(100,null)],['c',rec(80,70,{currency:'EUR'})]]),now);
   assert.equal(r.total.itemValueKnown,2);assert.equal(r.total.itemValue,100);
-  assert.equal(r.deliveredHeld.heldAmountKnown,1);assert.equal(r.deliveredHeld.heldAmount,0);
+  assert.equal(r.deliveredHeld.heldAmountKnown,0);assert.equal(r.deliveredHeld.heldAmount,0);
   assert.equal(r.allDelivered.unknownFunds,1);
+});
+
+test('active issues are excluded from held totals and call lists; missing issue evidence is not treated as clear',()=>{
+ const records=new Map([
+  ['clear',rec(100,90)],['return',rec(100,90,{followup:{issues_checked_at:'2026-12-04T01:00Z',exclusions:['Active return']}})],
+  ['missing',rec(100,90,{followup:null})],['refund',rec(100,90,{refunded:10})],
+  ['staleIssue',rec(100,90,{followup:{issues_checked_at:'2026-11-30',exclusions:[]}})]
+ ]);
+ const r=buildShipmentFundsReport([pkg('p',[...records.keys()],{delivered_at:'2026-11-27T14:00Z'})],[],records,now);
+ assert.equal(r.deliveredHeld.orders,1);assert.equal(r.deliveredHeld.heldAmount,90);
+ assert.equal(r.overdueHeld.orders,1);assert.equal(r.overdueHeld.heldAmount,90);
+ assert.equal(r.excludedHeld.orders,2);assert.equal(r.unverifiedIssues.orders,2);
+});
+
+test('call list waits for all packages, two full business days and a fresh hold check after that window',()=>{
+ const records=new Map(['old','recent','split','missingDate','stale','preWindow','unknownAmount','zero'].map(k=>[k,rec(100,90)]));
+ records.get('stale').payment.checked='2026-12-01T12:00Z';
+ records.get('preWindow').payment.checked='2026-12-03T20:00Z';
+ records.get('unknownAmount').payment.held=null;records.get('zero').payment.held=0;
+ const testNow=Date.parse('2026-12-04T15:00Z');
+ for(const record of records.values()) {record.followup.issues_checked_at='2026-12-04T14:00Z';}
+ const packages=[pkg('old',['old','stale','unknownAmount','zero'],{delivered_at:'2026-11-27T15:00Z'}),
+  pkg('recent',['recent','split'],{delivered_at:'2026-12-03T15:00Z'}),pkg('split-old',['split'],{delivered_at:'2026-11-20T15:00Z'}),
+  pkg('no-date',['missingDate'],{marketplace_delivered:true}),pkg('pre-window',['preWindow'],{delivered_at:'2026-12-01T15:00Z'})];
+ records.get('old').payment.checked='2026-12-04T14:00Z';
+ const r=buildShipmentFundsReport(packages,[],records,testNow),find=k=>r.rows.find(r=>r.key===k);
+ assert.equal(r.overdueHeld.orders,1);assert.equal(r.overdueHeld.heldAmount,90);
+ assert.equal(find('recent').followupStatus,'waiting');assert.equal(find('split').deliveryDay,'2026-12-03');
+ assert.equal(find('missingDate').followupStatus,'verify_delivery');assert.equal(find('stale').followupStatus,'verify_payment');
+ assert.equal(find('preWindow').followupStatus,'verify_payment');assert.equal(find('unknownAmount').followupStatus,'verify_amount');
+ assert.equal(find('zero').followupStatus,'not_applicable');
+});
+
+test('verified marketplace time can fill missing delivery dates; descriptions and future dates cannot',()=>{
+ const evidence={issues_checked_at:'2026-12-04T01:00Z',exclusions:[]};
+ const records=new Map([
+  ['dated',rec(100,90,{followup:{...evidence,delivery:{at:'2026-11-23T15:00Z'}}})],
+  ['text',rec(100,90,{followup:{...evidence,delivery:{description:'Delivered on Nov 23'}}})],
+  ['future',rec(100,90,{followup:{...evidence,delivery:{at:'2027-01-01'}}})]
+ ]);
+ const r=buildShipmentFundsReport([pkg('p',[...records.keys()],{marketplace_delivered:true})],[],records,now);
+ assert.equal(r.overdueHeld.orders,1);assert.equal(r.followupNeedsVerification.orders,2);
+ assert.match(reportCsv(r.rows),/Two business days end New York/);
 });
 test('paid-out sale credits override stale hold labels, and partial holds use the actual held amount', () => {
   const r=buildShipmentFundsReport([pkg('p',['a','b'],{marketplace_delivered:true})],[],new Map([

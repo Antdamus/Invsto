@@ -1,4 +1,5 @@
 import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
+import { deliveryBusinessWindow, newYorkDay } from './shipment-business-days.mjs?v=20261204-followup';
 
 const cents = value => Math.round(Number(value) * 100);
 export const shipmentLabels = {
@@ -23,6 +24,25 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const status = funds(record).group;
     const held = ['held', 'mixed'].includes(status);
     const checked = Date.parse(payment.checked);
+    const stale = !Number.isFinite(checked) || checked > now || now - checked > 86400000;
+    const followup = record?.followup;
+    const issueCheck = Date.parse(followup?.issues_checked_at);
+    const issuesFresh = Number.isFinite(issueCheck) && issueCheck <= now && now - issueCheck <= 86400000;
+    const exclusions = [...(followup?.exclusions || [])];
+    if (Number(record?.refunded) > 0 || Number(record?.cancelled) > 0) exclusions.push('Refund or cancellation recorded');
+    const heldCents = held && known(payment.held) && Number(payment.held) >= 0 && record?.currency === 'USD' ? cents(payment.held) : null;
+    const dates = linked.map(p => p.delivered_at).filter(value => value && Number.isFinite(Date.parse(value)) && Date.parse(value) <= now);
+    const marketplaceDate = followup?.delivery?.at;
+    const fallbackDate = marketplaceDate && Number.isFinite(Date.parse(marketplaceDate)) && Date.parse(marketplaceDate) <= now ? marketplaceDate : null;
+    const deliveredAt = !open.length && (dates.length === linked.length || fallbackDate)
+      ? new Date(Math.max(...dates.map(Date.parse), ...(fallbackDate ? [Date.parse(fallbackDate)] : []))).toISOString() : null;
+    const window = deliveredAt ? deliveryBusinessWindow(deliveredAt, now) : null;
+    const deliveredHold = !open.length && held && heldCents !== 0;
+    const routineHold = deliveredHold && !exclusions.length && issuesFresh;
+    const followupStatus = !deliveredHold ? 'not_applicable' : exclusions.length ? 'excluded_issue'
+      : !issuesFresh ? 'verify_issues' : !window ? 'verify_delivery' : heldCents === null ? 'verify_amount'
+      : window.overdue && (stale || !payment.checked || newYorkDay(payment.checked) <= window.dueDay) ? 'verify_payment'
+      : window.overdue ? 'overdue' : 'waiting';
     const stage = !open.length ? 'delivered' : open.some(p => packageStage(p) === 'accepted') ? 'accepted'
       : open.some(p => packageStage(p) === 'unknown') ? 'unknown' : 'awaiting';
     return {
@@ -36,9 +56,12 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       splitDelivery: open.length > 0 && linked.some(delivered),
       sales: record?.sales_complete && known(record.net_sales) && record.currency === 'USD' ? cents(record.net_sales) : null,
       held, fundStatus: status,
-      heldCents: held && known(payment.held) && Number(payment.held) >= 0 && record?.currency === 'USD' ? cents(payment.held) : null,
+      heldCents, buyer:followup?.buyer || '', deliveredAt,
+      deliveryDay:window?.deliveryDay || '', followupDueDay:window?.dueDay || '', businessDays:window?.completed ?? null,
+      routineHold, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
+      holdMemo:(followup?.hold_memos || []).join('; '),
       checked: payment.checked || '', source: payment.source || 'Unconfirmed',
-      stale: !Number.isFinite(checked) || checked > now || now - checked > 86400000,
+      stale,
     };
   });
   function group(selected, packageCount) {
@@ -56,8 +79,9 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
   }
   const undelivered = rows.filter(r => r.delivery === 'not_confirmed');
   const transit = rows.filter(r => r.inTransit);
-  const deliveredHeld = rows.filter(r => r.delivery === 'delivered' && r.held);
+  const deliveredHeld = rows.filter(r => r.routineHold);
   const heldKeys = new Set(deliveredHeld.map(r => r.key));
+  const selectedGroup = selected => group(selected, new Set(selected.flatMap(r => byOrder.get(r.key).map(p => p.id))).size);
   const breakdown = ['accepted', 'awaiting', 'unknown'].map(stage => ({stage, label:shipmentLabels[stage],
     ...group(rows.filter(r => r.stage === stage), live.filter(p => !delivered(p) && packageStage(p) === stage).length)}));
   const pendingAcceptance = undelivered.filter(r => !r.inTransit);
@@ -69,6 +93,10 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     inTransit: group(transit, live.filter(p => !delivered(p) && p.accepted_at).length),
     undelivered: group(undelivered, live.filter(p => !delivered(p)).length),
     deliveredHeld: group(deliveredHeld, live.filter(p => delivered(p) && p.orders?.some(key => heldKeys.has(key))).length),
+    overdueHeld: selectedGroup(rows.filter(r => r.followupStatus === 'overdue')),
+    excludedHeld: selectedGroup(rows.filter(r => r.followupStatus === 'excluded_issue')),
+    unverifiedIssues: selectedGroup(rows.filter(r => r.followupStatus === 'verify_issues')),
+    followupNeedsVerification: selectedGroup(rows.filter(r => r.followupStatus.startsWith('verify_'))),
     allDelivered: group(rows.filter(r => r.delivery === 'delivered'), live.filter(delivered).length),
     total: group(rows, live.length),
     stoppedPackages: packages.length - live.length,
@@ -83,7 +111,7 @@ export function reportCsv(rows) {
     return '"' + text.replaceAll('"', '""') + '"';
   };
   return [
-    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check'],
-    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked]),
+    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Completed business days after delivery', 'Two business days end New York', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'Order link'],
+    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.businessDays, r.followupDueDay, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.platform === 'ebay' ? 'https://www.ebay.com/mesh/ord/details?orderid='+encodeURIComponent(r.order_number) : '']),
   ].map(row => row.map(cell).join(',')).join('\r\n');
 }
