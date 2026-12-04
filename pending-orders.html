@@ -603,6 +603,7 @@
             <div class="admin-order-actions-controls">
               <span id="admin-order-selected-count" class="count-pill">0 selected</span>
               <button id="admin-select-visible-pending" type="button" class="secondary-btn">Select Visible</button>
+              <button id="admin-bulk-cancel" type="button" class="secondary-btn danger-btn">Bulk cancellation</button>
               <button id="admin-clear-order-selection" type="button" class="secondary-btn">Clear</button>
               <button id="admin-open-ebay-labels" type="button" class="secondary-btn">Create shipping labels</button>
               <button id="admin-mark-packed-no-stock" type="button" class="secondary-btn">Confirm Packed</button>
@@ -1029,6 +1030,7 @@
         <input id="worker-cancel-order-password" type="password" autocomplete="current-password" placeholder="Sign this cancellation" />
       </label>
       <p id="worker-cancel-order-error" class="fulfill-status is-error"></p>
+      <p id="worker-cancel-order-progress" class="fulfill-status" role="status" aria-live="polite"></p>
       <div class="modal-actions">
         <button id="cancel-worker-cancel-order" type="button" class="secondary-btn">Exit</button>
         <button id="confirm-worker-cancel-order" type="button" class="primary-btn danger-primary-btn">Sign and Mark Canceled</button>
@@ -1443,7 +1445,8 @@
   <script src="order-tracking-search.js?v=20261030"></script>
   <script src="pending-shipment-evidence.js?v=20261030-verified-completion"></script>
   <script src="ebay-hold-details.js?v=20261101u"></script>
-  <script src="pending-orders.js?v=20261127-label-scan"></script>
+  <script src="bulk-order-cancellation.js?v=20261203"></script>
+  <script src="pending-orders.js?v=20261203-bulk-cancel"></script>
   <script src="pending-inventory.js?v=20261008-shared-bag-2"></script>
   <script src="pending-bag-scan.js?v=20261008-shared-inventory"></script>
   <script src="pending-orders-mobile.js?v=20261030-phone-tracking"></script>

@@ -57,6 +57,7 @@ const state = {
   workerCancelCandidates: [],
   workerCancelLineIds: new Set(),
   workerCancelMode: "cancelled",
+  workerCancelBulk: false,
   workerCancelEvidencePhotos: [],
   workerCancelEvidencePhotoUploadKeys: new Set(),
   workerCancelCaptureBusy: false,
@@ -4616,6 +4617,7 @@ function renderAdminOrderActions() {
   $("admin-mark-packed-no-stock")?.toggleAttribute("disabled", count === 0);
   $("admin-mark-cancelled")?.toggleAttribute("disabled", count === 0);
   $("admin-select-visible-pending")?.toggleAttribute("disabled", visibleSelectableCount === 0);
+  $("admin-bulk-cancel")?.toggleAttribute("disabled", !state.filteredOrders.some(isOpenOrderLine));
 }
 
 function setAdminLineSelection(lineId, checked) {
@@ -10278,17 +10280,20 @@ function updateWorkerCancelOrderSelectionSummary() {
     state.workerCancelCandidates.some((line) => line.id === lineId)
   ).length;
   const countEl = $("worker-cancel-order-count");
-  if (countEl) countEl.textContent = `${count} selected`;
-  $("confirm-worker-cancel-order")?.toggleAttribute("disabled", count === 0);
+  const orderCount = new Set(getWorkerCancelSelectedLines().map((line) => line.order_id)).size;
+  if (countEl) countEl.textContent = `${count} line(s) / ${orderCount} order(s) selected`;
+  $("confirm-worker-cancel-order")?.toggleAttribute("disabled", state.busy || count === 0);
 }
 
 function setWorkerCancelOrderLineSelection(lineId, checked) {
+  if (state.busy) return;
   if (checked) state.workerCancelLineIds.add(lineId);
   else state.workerCancelLineIds.delete(lineId);
   renderWorkerCancelOrderList();
 }
 
 function setAllWorkerCancelOrderLines(checked) {
+  if (state.busy) return;
   state.workerCancelLineIds = new Set(checked ? state.workerCancelCandidates.map((line) => line.id) : []);
   renderWorkerCancelOrderList();
 }
@@ -10389,11 +10394,13 @@ function closeWorkerCancelOrderModal(options = {}) {
   state.workerCancelCandidates = [];
   state.workerCancelLineIds = new Set();
   state.workerCancelMode = "cancelled";
+  state.workerCancelBulk = false;
   state.workerCancelEvidencePhotos = [];
   state.workerCancelEvidencePhotoUploadKeys.clear();
   $("worker-cancel-order-note").value = "";
   $("worker-cancel-order-password").value = "";
   $("worker-cancel-order-error").textContent = "";
+  $("worker-cancel-order-progress").textContent = "";
   $("open-ebay-cancel-flow")?.classList.remove("hidden");
   setWorkerCancelPhotoStatus("");
   renderWorkerCancelEvidencePhotos();
@@ -10406,29 +10413,34 @@ function openWorkerCancelOrderModal(options = {}) {
   if (state.busy) return;
   const line = state.selectedLine;
   const isRefund = options.mode === "refunded";
-  if (!line) {
+  const isBulk = options.bulk === true && !isRefund;
+  if (isBulk && !isAdminUser()) return;
+  if (!isBulk && !line) {
     setStatus("Select an eBay order first.", "error");
     return;
   }
-  if (!isOpenOrderLine(line)) {
+  if (!isBulk && !isOpenOrderLine(line)) {
     setStatus("This eBay line is already closed.", "error");
     return;
   }
 
-  const candidates = getCancelableOrderLines(line);
+  const candidates = isBulk
+    ? state.filteredOrders.filter(isOpenOrderLine)
+    : getCancelableOrderLines(line);
   if (!candidates.length) {
     setStatus(`No open lines are available to mark ${isRefund ? "refunded" : "canceled"} for this order.`, "error");
     return;
   }
 
-  const order = line.order || {};
+  const order = line?.order || {};
   const requestedLineIds = Array.isArray(options.lineIds)
     ? options.lineIds.filter((lineId) => candidates.some((candidate) => candidate.id === lineId))
     : [];
-  const initialLineIds = requestedLineIds.length ? requestedLineIds : candidates.map((entry) => entry.id);
+  const initialLineIds = isBulk ? requestedLineIds : requestedLineIds.length ? requestedLineIds : candidates.map((entry) => entry.id);
   state.workerCancelCandidates = candidates;
   state.workerCancelLineIds = new Set(initialLineIds);
   state.workerCancelMode = isRefund ? "refunded" : "cancelled";
+  state.workerCancelBulk = isBulk;
   state.workerCancelEvidencePhotos.forEach((photo) => {
     if (photo?.localId && photo.previewUrl) URL.revokeObjectURL(photo.previewUrl);
   });
@@ -10442,6 +10454,11 @@ function openWorkerCancelOrderModal(options = {}) {
     isRefund
       ? `This closes ${initialLineIds.length} selected open line(s) for ${order.buyer_username || "this buyer"} as refunded. No inventory will be removed, and the signed audit trail will stay in Order History.`
       : `This closes ${initialLineIds.length} selected open line(s) for ${order.buyer_username || "this buyer"} as canceled. It will be signed by your logged-in account and recorded in Order History.`;
+  if (isBulk) {
+    $("worker-cancel-order-eyebrow").textContent = "Bulk cancellation";
+    $("worker-cancel-order-title").textContent = "Select orders to mark canceled";
+    $("worker-cancel-order-subtitle").textContent = `${candidates.length} open line(s) match your current filters. Select the orders below, enter one note, and sign once. This records cancellations in Invsto and Order History. It does not issue eBay refunds or change inventory.`;
+  }
   $("worker-cancel-order-note").value = "";
   $("worker-cancel-order-note").placeholder = isRefund
     ? "Example: Refund verified in eBay; do not ship."
@@ -10449,19 +10466,20 @@ function openWorkerCancelOrderModal(options = {}) {
   $("worker-cancel-order-password").value = "";
   $("worker-cancel-order-password").placeholder = isRefund ? "Sign this refund verification" : "Sign this cancellation";
   $("worker-cancel-order-error").textContent = "";
+  $("worker-cancel-order-progress").textContent = "";
   $("worker-cancel-evidence-title").textContent = isRefund ? "Refund Evidence" : "Cancellation Evidence";
   $("worker-cancel-evidence-copy").textContent = isRefund
     ? "Attach proof when the refund needs extra context. These photos are saved with the signed audit trail."
     : "Attach photos when the cancellation needs proof or extra context. These photos are saved with the signed audit trail.";
   $("confirm-worker-cancel-order").textContent = isRefund ? "Sign and Mark Refunded" : "Sign and Mark Canceled";
-  $("open-ebay-cancel-flow")?.classList.toggle("hidden", isRefund);
+  $("open-ebay-cancel-flow")?.classList.toggle("hidden", isRefund || isBulk);
   setWorkerCancelPhotoStatus("");
   renderWorkerCancelOrderList();
   renderWorkerCancelEvidencePhotos();
   openModal("worker-cancel-order-modal");
-  if (!isRefund) window.postMessage({ type: "OG_EBAY_REQUEST_CANCEL_PROOFS", orderNumber: normalizeEbayOrderNumber(order.order_number) }, window.location.origin);
+  if (!isRefund && !isBulk) window.postMessage({ type: "OG_EBAY_REQUEST_CANCEL_PROOFS", orderNumber: normalizeEbayOrderNumber(order.order_number) }, window.location.origin);
   setTimeout(() => $("worker-cancel-order-note")?.focus(), 80);
-  if (options.openEbayCancel && !isRefund) {
+  if (options.openEbayCancel && !isRefund && !isBulk) {
     openEbayCancelFlowForWorkerModal({ silent: true });
     setWorkerCancelPhotoStatus('On eBay, click “Export cancellation + screenshot to OG” on the canceled order or its cancellation details. The screenshot will appear here; review and sign to save it.', "info");
   }
@@ -10503,6 +10521,26 @@ function buildCancellationEvidenceFallbackNote(note, savedEvidencePhotos = []) {
   ].join("\n");
 }
 
+async function saveSignedWorkerCancellation(rpcName, cancellationPayload, savedEvidencePhotos) {
+  const isRefund = rpcName === "refund_ebay_order_lines";
+  let { data, error } = await supabase.rpc(rpcName, cancellationPayload);
+  if (isRefund && isRpcSchemaCacheMiss(error, rpcName)) {
+    throw new Error("Refund closeout is not deployed yet. Push the new Supabase migration, then try again.");
+  }
+  if (!isRefund && isRpcSchemaCacheMiss(error, rpcName)) {
+    const legacyPayload = { ...cancellationPayload };
+    delete legacyPayload._evidence_photos;
+    legacyPayload._notes = buildCancellationEvidenceFallbackNote(cancellationPayload._notes, savedEvidencePhotos);
+    ({ data, error } = await supabase.rpc(rpcName, legacyPayload));
+    if (isRpcSchemaCacheMiss(error, rpcName)) {
+      delete legacyPayload._checkout_store_id;
+      ({ data, error } = await supabase.rpc(rpcName, legacyPayload));
+    }
+  }
+  if (error) throw error;
+  return data;
+}
+
 async function confirmWorkerCancelOrder() {
   if (state.busy) return;
   const errorEl = $("worker-cancel-order-error");
@@ -10512,6 +10550,7 @@ async function confirmWorkerCancelOrder() {
   const password = String($("worker-cancel-order-password")?.value || "").trim();
   const validCandidateIds = new Set(state.workerCancelCandidates.map((line) => line.id));
   const selectedLineIds = [...state.workerCancelLineIds].filter((lineId) => validCandidateIds.has(lineId));
+  let completedLineIds = [];
 
   if (!selectedLineIds.length) {
     if (errorEl) errorEl.textContent = `Select at least one pending order line to mark ${isRefund ? "refunded" : "canceled"}.`;
@@ -10532,6 +10571,8 @@ async function confirmWorkerCancelOrder() {
     state.busy = true;
     if (errorEl) errorEl.textContent = "";
     if (confirmButton) confirmButton.disabled = true;
+    $("worker-cancel-order-list")?.setAttribute("aria-busy", "true");
+    $("worker-cancel-order-list")?.querySelectorAll("input").forEach((input) => { input.disabled = true; });
     const currentBuyerKey = state.activeBuyerKey;
     const cancelledOrderNumbers = [...new Set(selectedLineIds
       .map((lineId) => state.orders.find((entry) => entry.id === lineId)?.order?.order_number)
@@ -10561,30 +10602,28 @@ async function confirmWorkerCancelOrder() {
       _evidence_photos: savedEvidencePhotos,
     };
     const rpcName = isRefund ? "refund_ebay_order_lines" : "cancel_ebay_order_lines";
-    let { data, error } = await supabase.rpc(rpcName, cancellationPayload);
-    if (isRefund && isRpcSchemaCacheMiss(error, rpcName)) {
-      throw new Error("Refund closeout is not deployed yet. Push the new Supabase migration, then try again.");
+    let data;
+    if (isRefund) {
+      data = await saveSignedWorkerCancellation(rpcName, cancellationPayload, savedEvidencePhotos);
+    } else {
+      const result = await window.BulkOrderCancellation.run({
+        lineIds: selectedLineIds,
+        readLines: async (ids) => {
+          const { data: rows, error } = await supabase.from("ebay_order_lines")
+            .select("id,line_status").in("id", ids);
+          if (error) throw error;
+          return rows || [];
+        },
+        saveBatch: (ids) => saveSignedWorkerCancellation(rpcName, {
+          ...cancellationPayload, _order_line_ids: ids,
+        }, savedEvidencePhotos),
+        onProgress: ({ completedIds, total }) => {
+          completedLineIds = completedIds;
+          $("worker-cancel-order-progress").textContent = `${completedIds.length} of ${total} selected line(s) confirmed canceled. Keep this window open until finished.`;
+        },
+      });
+      data = [{ updated_lines: result.completedIds.length }];
     }
-    const canRetryLegacyCancel = !isRefund && isRpcSchemaCacheMiss(error, "cancel_ebay_order_lines");
-
-    if (canRetryLegacyCancel) {
-      const legacyPayload = { ...cancellationPayload };
-      delete legacyPayload._evidence_photos;
-      if (savedEvidencePhotos.length) {
-        legacyPayload._notes = buildCancellationEvidenceFallbackNote(note, savedEvidencePhotos);
-        setWorkerCancelPhotoStatus(
-          "The live database is using the older cancellation RPC. Saving the proof links in the signed note and completing the cancellation.",
-          "info"
-        );
-      }
-      ({ data, error } = await supabase.rpc("cancel_ebay_order_lines", legacyPayload));
-      if (isRpcSchemaCacheMiss(error, "cancel_ebay_order_lines")) {
-        const minimalLegacyPayload = { ...legacyPayload };
-        delete minimalLegacyPayload._checkout_store_id;
-        ({ data, error } = await supabase.rpc("cancel_ebay_order_lines", minimalLegacyPayload));
-      }
-    }
-    if (error) throw error;
 
     selectedPhotos.filter((photo) => photo.transferId).forEach((photo) => {
       postEbayCancelProofTransferStatus({ transferId: photo.transferId, ok: true, phase: "saved" });
@@ -10608,10 +10647,27 @@ async function confirmWorkerCancelOrder() {
     clearSelection();
   } catch (error) {
     console.error(`Worker order ${isRefund ? "refund" : "cancellation"} closeout failed:`, error);
-    if (errorEl) errorEl.textContent = error.message || `Could not mark this order ${isRefund ? "refunded" : "canceled"}.`;
+    const done = new Set(completedLineIds);
+    if (done.size) {
+      state.workerCancelCandidates = state.workerCancelCandidates.filter((line) => !done.has(line.id));
+      done.forEach((id) => {
+        state.workerCancelLineIds.delete(id);
+        state.stagedFulfillments.delete(id);
+        const line = state.orders.find((entry) => entry.id === id);
+        if (line) line.line_status = "cancelled";
+      });
+      renderOrders();
+      renderAdminOrderActions();
+    }
+    const detail = error.message || `Could not mark this order ${isRefund ? "refunded" : "canceled"}.`;
+    if (errorEl) errorEl.textContent = done.size
+      ? `${done.size} of ${selectedLineIds.length} selected line(s) are canceled. ${selectedLineIds.length - done.size} remain to verify or cancel; only those remain selected. ${detail}`
+      : detail;
   } finally {
     state.busy = false;
-    if (confirmButton) confirmButton.disabled = false;
+    $("worker-cancel-order-password").value = "";
+    $("worker-cancel-order-list")?.removeAttribute("aria-busy");
+    renderWorkerCancelOrderList();
   }
 }
 
@@ -13277,6 +13333,7 @@ function setupListeners() {
   $("admin-mark-packed-no-stock")?.addEventListener("click", () => openAdminOrderCloseoutModal("fulfilled_no_inventory"));
   $("admin-mark-cancelled")?.addEventListener("click", () => openAdminOrderCloseoutModal("cancelled"));
   $("admin-select-visible-pending")?.addEventListener("click", () => setVisibleAdminOrderSelection(true));
+  $("admin-bulk-cancel")?.addEventListener("click", () => openWorkerCancelOrderModal({ bulk: true }));
   $("close-admin-order-closeout")?.addEventListener("click", closeAdminOrderCloseoutModal);
   $("cancel-admin-order-closeout")?.addEventListener("click", closeAdminOrderCloseoutModal);
   $("confirm-admin-order-closeout")?.addEventListener("click", confirmAdminOrderCloseout);
