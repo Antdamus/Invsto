@@ -27,6 +27,11 @@
   if(old(s.cases?.last,12)||old(s.orders?.last,12))warnings.push('The signed-in Seller Hub check is overdue. On the Edge workstation, enable OG eBay Order Link v1.0.32 or later and sign in to Invsto and OG Jewelers’ Seller Hub.');
   for(const [kind,src] of Object.entries(s))if(src.errors)warnings.push(kind+' · '+src.note);
   if(s.payments?.waiting)warnings.push(num(s.payments.waiting)+' order transaction checks are queued. Refund totals show the postings verified so far.');
+  if(s.orders?.waiting)warnings.push(num(s.orders.waiting)+' order-history weeks still need verification.');
+  if(s.case_detail?.waiting)warnings.push(num(s.case_detail.waiting)+' cancellation details still need verification.');
+  const queued=Object.values(s).reduce((n,x)=>n+(Number(x.due)||0),0),checking=Object.values(s).reduce((n,x)=>n+(Number(x.checking)||0),0);
+  $('check-sources').disabled=checking>0;$('check-sources').textContent=checking?'Seller Hub checks running':'Check Seller Hub';
+  if(queued)warnings.push(num(queued)+' scheduled source checks remain'+(checking?' · '+num(checking)+' in progress':'')+'. The latest successful check does not mean the full report is current.');
   const el=$('attention');el.hidden=!warnings.length;el.textContent=warnings.join(' ');
   return '<p class="note">Order pages last checked '+escape(time(s.orders?.last))+' · Cancellation register '+escape(time(s.cases?.last))+
    ' · Refund postings '+escape(time(s.payments?.last))+'.</p><p class="note">The Edge workstation checks Seller Hub in the background. Changes apply to the original purchase period. Recent sales have had less time to develop a refund.</p>';
@@ -213,7 +218,7 @@
     if(force||!data||Date.now()-lastLoaded>=15*60000){const r=await db.rpc('ebay_health_report');if(r.error)throw r.error;if(seq!==requestId)return;data=r.data;idx=M.index(data);lastLoaded=Date.now();}
     if(which==='refunds')renderRefunds();else renderTrends();
    }
-   $('print').disabled=false;$('status').textContent='Checked '+time(new Date())+' · Updates every minute while open.';
+   $('print').disabled=false;$('status').textContent='Saved figures loaded '+time(new Date())+' · Updates every minute while open. Seller Hub verification times appear below.';
   }catch(e){if(seq===requestId)$('status').textContent=e.code==='42501'?'This report requires an active Invsto admin account.':'Could not refresh. Previously loaded figures remain visible. Invsto will retry automatically.';}
   finally{if(seq===requestId)active=false;}
  }
@@ -224,6 +229,12 @@
   history.replaceState(null,'','#'+which);load();
  }
  $('refresh').onclick=()=>load(true);$('period').onchange=()=>renderTrends();$('print').onclick=()=>window.print();
+ $('check-sources').onclick=()=>{
+  const helper=window.open('ebay-report-refresh.html?job='+Date.now()+'&performance=catchup','invsto-performance-catchup');
+  if(!helper){$('status').textContent='Allow the helper tab to open, then retry Check Seller Hub.';return;}
+  $('check-sources').disabled=true;$('status').textContent='Seller Hub checks started in the helper tab. This report reloads saved results every minute.';
+  setTimeout(()=>load(true),12000);
+ };
  $('refund-filters').onsubmit=e=>{e.preventDefault();renderRefunds();};
  $('refund-basis').onchange=renderRefunds;$('last-months').onclick=()=>comparePreset(true);$('last-28').onclick=()=>comparePreset(false);
  $('refunds-tab').onclick=()=>tab('refunds');$('trends-tab').onclick=()=>tab('trends');$('release-tab').onclick=()=>tab('release');

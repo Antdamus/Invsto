@@ -32,17 +32,35 @@
     });
    }
    if(document.documentElement?.dataset?.invstoPerformanceWorker&&Date.now()-started<5*60000){
-    const batch=await db.rpc(manual?'claim_requested_ebay_performance_checks':'claim_ebay_health_jobs');
-    if(batch.error)throw Error('Could not check the performance report schedule.');
-    for(const job of batch.data||[]){
-     if(Date.now()-started>8*60000)break;
-     let rows=[],error=null;
-     try{const result=await request('OG_PERFORMANCE_READ',{job:{kind:job.kind,id:job.id}},185000);rows=result.rows;}
-     catch(e){error=e.message;}
-     const result=await db.rpc('finish_ebay_health_job',{_ticket:job.ticket,_rows:rows,_count:rows.length,_error:error});
-     if(result.error&&!error)await db.rpc('finish_ebay_health_job',{_ticket:job.ticket,_rows:[],_count:0,_error:'The source did not reconcile. The previous figures are preserved.'});
-    }
-   }else if(manual)throw Error('Refresh queued. Enable OG eBay Order Link v1.0.32 or later on the Edge workstation. The next signed-in check will pick it up.');
+    let completed=0,failures=0,consecutiveFailures=0;
+    // Keep catching up during this run. Two independent pages at a time keep
+    // the workstation usable, with enough time left to finish a slow page.
+    do{
+     const batch=await db.rpc(manual?'claim_requested_ebay_performance_checks':'claim_ebay_health_jobs');
+     if(batch.error)throw Error('Could not check the performance report schedule.');
+     const pending=[...(batch.data||[])];if(!pending.length)break;
+     const check=async()=>{
+      while(pending.length&&Date.now()-started<6*60000&&consecutiveFailures<4){
+       const job=pending.shift();let rows=[],error=null;
+       try{const result=await request('OG_PERFORMANCE_READ',{job:{kind:job.kind,id:job.id}},185000);
+        if(!Array.isArray(result.rows))throw Error('Incomplete Seller Hub page set.');rows=result.rows;
+       }catch(e){error=e.message;}
+       const saved=await db.rpc('finish_ebay_health_job',{_ticket:job.ticket,_rows:rows,_count:rows.length,_error:error});
+       if(saved.error){
+        error=error||('Could not reconcile: '+(saved.error.message||'the source did not match the saved evidence.'));
+        const recorded=await db.rpc('finish_ebay_health_job',{_ticket:job.ticket,_rows:[],_count:0,_error:error});
+        if(recorded.error)throw Error('Could not save the check result. The remaining checks will retry.');
+       }
+       if(error){failures++;consecutiveFailures++;}else{completed++;consecutiveFailures=0;}
+       document.querySelector('#status').textContent=completed+' source checks verified'+(failures?' · '+failures+' need a retry':'')+'. Checking the remaining scheduled sources…';
+      }
+     };
+     try{const results=await Promise.allSettled([check(),check()]);const failed=results.find(r=>r.status==='rejected');if(failed)throw failed.reason;}
+     finally{if(pending.length){const released=await db.rpc('release_ebay_health_jobs',{_tickets:pending.map(j=>j.ticket)});if(released.error)throw Error('The remaining reservations will expire and retry.');}}
+     if(manual||consecutiveFailures>=4)break;
+    }while(Date.now()-started<6*60000);
+    document.querySelector('#status').textContent=completed+' source checks verified'+(failures?' · '+failures+' need a retry':'')+'. Any remaining scheduled checks will continue automatically.';
+   }else if(manual||new URL(location.href).searchParams.has('performance'))throw Error('Enable OG eBay Order Link v1.0.32 or later on the Edge workstation, then retry this check.');
  }
  async function run(){
   if(!new URL(location.href).searchParams.has('job')||window.top!==window)return;
@@ -50,9 +68,9 @@
   const manual=new URL(location.href).searchParams.get('performance')==='manual';
   let pause=false,performanceCheck;
   try{
-   const db=window.supabaseClient;if(!db||!(await db.auth.getSession()).data?.session){pause=!manual;if(manual)document.querySelector('#status').textContent='Sign in to Invsto on the Edge workstation, then retry from Needs your action.';return;}
+   const db=window.supabaseClient;if(!db||!(await db.auth.getSession()).data?.session){pause=!manual;document.querySelector('#status').textContent='Sign in to Invsto on the Edge workstation, then retry the Seller Hub check.';return;}
    if(manual){document.querySelector('#status').textContent='Checking the overdue sources in Seller Hub. You can return to the dashboard; the result will appear on the action card.';await updatePerformance(db,started,true);return;}
-   performanceCheck=updatePerformance(db,started).catch(()=>{});
+   performanceCheck=updatePerformance(db,started).catch(e=>{document.querySelector('#status').textContent=e.message;});
    if(new URL(location.href).searchParams.has('performance'))return;
    const job=await db.rpc('claim_ebay_browser_reports');if(job.error){pause=true;return;}if(!job.data)return;
    const work=job.data,notes=[];let observations=[],statementNote=null;

@@ -43,6 +43,7 @@ test('only admins see the report; a failed or replayed refresh cannot overwrite 
  await db.exec(await fs.readFile(new URL('supabase/migrations/20261102212000_verify_performance_cancel_details.sql',root),'utf8'));
  await db.exec(await fs.readFile(new URL('supabase/migrations/20261104064000_verify_later_ebay_payments.sql',root),'utf8'));
  await db.exec(await fs.readFile(new URL('supabase/migrations/20261104071000_verify_ebay_paid_listing_identity.sql',root),'utf8'));
+ await db.exec(await fs.readFile(new URL('supabase/migrations/20261205180000_finish_ebay_performance_refresh.sql',root),'utf8'));
  const query=async(s,p)=>(await db.query(s,p)).rows[0]?.v;
  await db.query("select store_ebay_health_rows('orders',$1)",[JSON.stringify([order])]);
  await db.query("select store_ebay_health_rows('payments',$1)",[JSON.stringify(transactions)]);
@@ -59,6 +60,33 @@ test('only admins see the report; a failed or replayed refresh cannot overwrite 
  await assert.rejects(pay({...paidOrder,items:[{id:'123456789013'}]}),/outside/);
  await pay(paidOrder);assert.equal(await query("select count(*)::int v from ebay_health_orders where items->0->>'id'='123456789012'"),1);
  assert.equal(await query("select id v from ebay_health_orders where items->0->>'id'='123456789012'"),paidOrder.id);
+ // The auction win is before midnight; Fulfillment creationDate is payment
+ // just after midnight. All listing identities and the paid day must agree.
+ const midnight={...order,id:'11-15434-34727',buyer:'hall_9812',purchased:'2026-11-16T07:59:00Z',paid_day:'2026-11-16',items:[{id:'287733003831'}]};
+ const midnightId='00000000-0000-4000-8000-000000000002';
+ await db.query("insert into ebay_orders(id,order_number,buyer_username,sale_date,paid_on_date,raw_payload) values($1,$2,$3,'2026-11-16T08:01:27Z','2026-11-16T08:01:27.569Z','{\"source\":\"ebay_fulfillment_api\"}')",[midnightId,midnight.id,midnight.buyer]);
+ await db.query('insert into ebay_order_lines(order_id,item_number) values($1,$2)',[midnightId,midnight.items[0].id]);
+ const midnightTicket=await query("insert into ebay_health_jobs(kind,id,ticket,owner_id,lease_until) values('orders','2026-11-16',gen_random_uuid(),auth.uid(),now()+interval '5 minutes') returning ticket v");
+ const saveMidnight=row=>db.query('select finish_ebay_health_job($1,$2,1,null)',[midnightTicket,JSON.stringify([row])]);
+ for(const bad of [{buyer:'other'},{paid_day:'2026-11-17'},{paid:false},{items:[{id:'wrong'}]},{items:[...midnight.items,{id:'extra'}]}])
+  await assert.rejects(saveMidnight({...midnight,...bad}),/outside/);
+ await db.query('insert into ebay_order_lines(order_id,item_number) values($1,$2)',[midnightId,'missing']);
+ await assert.rejects(saveMidnight(midnight),/outside/);
+ await db.query("delete from ebay_order_lines where order_id=$1 and item_number='missing'",[midnightId]);
+ await saveMidnight(midnight);
+ assert.equal(await query("select purchased='2026-11-16T07:59:00Z'::timestamptz v from ebay_health_orders where id='11-15434-34727'"),true);
+ // Newly discovered checks beat old successful rechecks, and releasing a
+ // reservation neither advances verification nor releases another owner.
+ await db.exec("update ebay_health_jobs set due=now()+interval '1 day';insert into ebay_health_jobs(kind,id,due,verified) select 'payments','old-'||n,now()-interval '10 days',now()-interval '8 days' from generate_series(1,10)n;insert into ebay_health_jobs(kind,id) values('payments','new-evidence');");
+ const priority=(await query('select claim_ebay_health_jobs() v')).filter(j=>j.kind==='payments');
+ assert.ok(priority.some(j=>j.id==='new-evidence'));
+ const freshBefore=await query('select ebay_health_freshness() v');
+ await db.query('select release_ebay_health_jobs($1)',[priority.map(j=>j.ticket)]);
+ assert.equal(await query("select verified v from ebay_health_jobs where id='new-evidence'"),null);
+ assert.notEqual((await query('select ebay_health_freshness() v')).version,freshBefore.version);
+ assert.equal(await query("select count(*)::int v from ebay_health_jobs where kind='payments' and lease_until is not null"),0);
+ assert.equal(await query("select has_function_privilege('anon','release_ebay_health_jobs(uuid[])','execute') v"),false);
+ await db.exec("update ebay_health_jobs set due=now(),lease_until=null where kind='cases'");
  const next=await query('select claim_ebay_health_jobs() v');const job=next.find(j=>j.kind==='cases');assert.ok(job);
  await assert.rejects(db.query("select finish_ebay_health_job($1,$2,2,null)",[job.ticket,JSON.stringify([c])]),/Incomplete/);
  await db.query("select finish_ebay_health_job($1,$2,1,null)",[job.ticket,JSON.stringify([c])]);
