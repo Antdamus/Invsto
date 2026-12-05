@@ -29,9 +29,13 @@ before(async()=>{
  await db.exec(`create trigger ebay_live_order_payment_changed after insert or update of status,raw_payload on ebay_orders for each row execute function ebay_live_order_changed()`);
  await db.exec(await read('20261008160000_background_order_finance.sql'));
  await db.exec(await read('20261008161000_finance_worker_schedule.sql'));
+ await db.exec(`create table shipment_watch_packages(id uuid primary key,stopped_at timestamptz,delivered_at timestamptz,marketplace_delivered boolean,packed_at timestamptz);
+ create table shipment_watch_items(package_id uuid,platform text,order_id text);
+ create table ebay_report_watch(order_number text primary key,active boolean default true,next_finance timestamptz default now());`);
+ await db.exec(await read('20261205190000_queue_missing_shipment_payments.sql'));
 });
 beforeEach(async()=>{
- await db.exec(`reset role;set test.allowed='yes';truncate ebay_finance_jobs,ebay_order_lines,ebay_orders,ebay_live_attempts,reconciliation_calls,dispatches cascade;
+ await db.exec(`reset role;set test.allowed='yes';truncate ebay_finance_jobs,ebay_order_lines,ebay_orders,ebay_live_attempts,reconciliation_calls,dispatches,shipment_watch_items,shipment_watch_packages,ebay_report_watch cascade;
  update ebay_finance_worker set dispatch_token='${token}',lease_until=now()+interval '2 minutes',claimed_at=null;
  insert into ebay_orders values('${order}','order-one','buyer','fulfilled','{"note":"keep","orderPaymentStatus":"PAID"}');
  insert into ebay_order_lines values('${line}','${order}','listing',50,'fulfilled','{"source":"ebay_fulfillment_api","orderPaymentStatus":"PAID"}');
@@ -120,4 +124,42 @@ test('worker and queue are private; progress and retries enforce inventory permi
  await db.exec("set test.allowed='no'");
  await assert.rejects(db.query('select get_ebay_finance_sync_status()'),/Inventory access required/);
  await assert.rejects(db.query('select retry_ebay_finance_sync()'),/Inventory access required/);
+});
+
+test('tracked paid orders receive their first finance check without resetting previous attempts or stopped shipments',async()=>{
+ await db.exec(`insert into shipment_watch_packages values('${order}',null,null,false,now());
+ insert into shipment_watch_items values('${order}','ebay','${order}'),('${order}','ebay','${order}');
+ select maintain_ebay_report_jobs();`);
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where job_key='order-one'"),1,'shared item rows queue one order');
+ await claim();await db.exec('select maintain_ebay_report_jobs()');
+ assert.equal(await scalar("select state value from ebay_finance_jobs where job_key='order-one'"),'working');
+ await finish();await db.exec('select maintain_ebay_report_jobs()');
+ assert.equal(await scalar("select state value from ebay_finance_jobs where job_key='order-one'"),'no_data','a completed empty lookup is evidence, not an unattempted job');
+ await db.exec("delete from ebay_finance_jobs where job_key='order-one';update shipment_watch_packages set stopped_at=now();select maintain_ebay_report_jobs();");
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where job_key='order-one'"),0);
+ await db.exec("update shipment_watch_packages set stopped_at=null;update ebay_orders set raw_payload='{\"orderPaymentStatus\":\"PENDING\"}';select maintain_ebay_report_jobs();");
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where job_key='order-one'"),0,'unpaid orders must not create payout guesses');
+ await db.exec("update ebay_orders set raw_payload='{\"orderPaymentStatus\":\"PAID\"}';update shipment_watch_packages set delivered_at=now();select maintain_ebay_report_jobs();");
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where job_key='order-one'"),1,'delivered orders still need their payment evidence');
+ for(const role of ['anon','authenticated'])assert.equal(await scalar(`select has_function_privilege('${role}','maintain_ebay_report_jobs()','execute') value`),false);
+});
+
+test('missing shipment checks are bounded and prioritize undelivered orders while the existing hold watch continues',async()=>{
+ await db.exec(`insert into ebay_orders select gen_random_uuid(),'historical-'||n,'buyer','fulfilled','{"orderPaymentStatus":"PAID"}' from generate_series(1,40)n;
+ insert into shipment_watch_packages select id,null,case when order_number='order-one' then null else now() end,false,now() from ebay_orders;
+ insert into shipment_watch_items select id,'ebay',id::text from ebay_orders;
+ insert into ebay_report_watch values('watched',true,now());select maintain_ebay_report_jobs();`);
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where order_id is not null"),32);
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where job_key='order-one'"),1,'the undelivered order must be in the first batch');
+ assert.equal(await scalar("select next_finance>now()+interval '3 hours' value from ebay_report_watch where order_number='watched'"),true);
+ await db.exec('select maintain_ebay_report_jobs()');
+ assert.equal(await scalar("select count(*)::int value from ebay_finance_jobs where order_id is not null"),41);
+});
+
+test('first-time payment evidence is claimed ahead of older routine rechecks',async()=>{
+ await db.exec(`insert into ebay_orders select gen_random_uuid(),'routine-'||n,'buyer','fulfilled','{}' from generate_series(1,20)n;
+ select enqueue_ebay_finance_jobs((select array_agg(order_number) from ebay_orders),false);
+ update ebay_finance_jobs set last_checked_at=now()-interval '1 day',requested_at=now()-interval '1 day' where job_key like 'routine-%';`);
+ const jobs=await claim();
+ assert.equal(jobs.length,12);assert.equal(jobs[0].job_key,'order-one');
 });
