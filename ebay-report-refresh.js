@@ -60,6 +60,7 @@
      if(manual||consecutiveFailures>=4)break;
     }while(Date.now()-started<6*60000);
     document.querySelector('#status').textContent=completed+' source checks verified'+(failures?' · '+failures+' need a retry':'')+'. Any remaining scheduled checks will continue automatically.';
+    return {continue:!manual&&Date.now()-started>=6*60000&&completed>0&&consecutiveFailures<4};
    }else if(manual||new URL(location.href).searchParams.has('performance'))throw Error('Enable OG eBay Order Link v1.0.32 or later on the Edge workstation, then retry this check.');
  }
  async function run(){
@@ -110,7 +111,12 @@
 
   }catch(e){document.querySelector('#status').textContent=manual?e.message:'The next check will retry. Previously verified records are preserved.';}
   finally{
-   await performanceCheck;
+   const more=await performanceCheck;
+   if(more?.continue&&!pause){
+    // Start a fresh bounded run without waiting for the half-hour alarm.
+    // A new job timestamp also lets the extension recognize this live helper.
+    const next=new URL(location.href);next.searchParams.set('job',Date.now());location.replace(next.href);return;
+   }
    window.postMessage({channel:'invstoReportRequest',id:crypto.randomUUID(),type:'OG_REPORT_FINISH',pause},location.origin);
    if(manual&&document.documentElement?.dataset?.invstoPerformanceWorker)window.close();
   }
