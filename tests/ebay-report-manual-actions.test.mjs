@@ -112,6 +112,13 @@ test('manual performance requests queue only stale sources and never override an
   await db.exec("update ebay_health_jobs set verified=now(),note=null where kind='orders' and id<>'past'");assert.deepEqual(await actions(),[]);
   await db.exec("set test.denied='on'");await assert.rejects(claim(),/Admin only/);await assert.rejects(db.exec('select request_ebay_performance_refresh()'),/Admin only/);
   assert.equal(await v("select has_function_privilege('anon','request_ebay_performance_refresh()','execute') v"),false);
+  await db.exec(await readFile(file('supabase/migrations/20261205183000_request_live_ebay_performance_check.sql'),'utf8'));
+  await assert.rejects(db.exec('select request_live_ebay_performance_check()'),/Admin only/);
+  await db.exec("set test.denied='off';update ebay_health_jobs set due=now()+interval '1 day',lease_until=null,manual_requested=null;select request_live_ebay_performance_check();");
+  assert.equal(await v("select count(*)::int v from ebay_health_jobs where due<=now()"),2,'explicit checks refresh the current sources despite a recent success');
+  const live=await claim();assert.deepEqual(live.map(j=>j.kind),['cases','orders']);
+  await db.exec('select request_live_ebay_performance_check()');assert.deepEqual(await claim(),[],'repeated clicks preserve live reservations');
+  assert.equal(await v("select has_function_privilege('anon','request_live_ebay_performance_check()','execute') v"),false);
  }finally{await db.close();}
 });
 test('Edge starts the worker directly from the card; a rejected request closes the unused tab and keeps a retry',async()=>{

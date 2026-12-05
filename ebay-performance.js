@@ -229,11 +229,17 @@
   history.replaceState(null,'','#'+which);load();
  }
  $('refresh').onclick=()=>load(true);$('period').onchange=()=>renderTrends();$('print').onclick=()=>window.print();
- $('check-sources').onclick=()=>{
-  const helper=window.open('ebay-report-refresh.html?job='+Date.now()+'&performance=catchup','invsto-performance-catchup');
+ $('check-sources').onclick=async()=>{
+  if(!db)return;
+  const helper=window.open('about:blank','invsto-performance-catchup');
   if(!helper){$('status').textContent='Allow the helper tab to open, then retry Check Seller Hub.';return;}
-  $('check-sources').disabled=true;$('status').textContent='Seller Hub checks started in the helper tab. This report reloads saved results every minute.';
-  setTimeout(()=>load(true),12000);
+  $('check-sources').disabled=true;
+  try{
+   const result=await db.rpc('request_live_ebay_performance_check');if(result.error)throw result.error;
+   helper.location.replace('ebay-report-refresh.html?job='+Date.now()+'&performance=catchup');
+   $('status').textContent='Seller Hub checks started in the helper tab. This report reloads saved results every minute.';
+   setTimeout(()=>load(true),12000);
+  }catch{helper.close();$('check-sources').disabled=false;$('status').textContent='Could not request the Seller Hub check. Try again.';}
  };
  $('refund-filters').onsubmit=e=>{e.preventDefault();renderRefunds();};
  $('refund-basis').onchange=renderRefunds;$('last-months').onclick=()=>comparePreset(true);$('last-28').onclick=()=>comparePreset(false);

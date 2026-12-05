@@ -129,6 +129,17 @@ test('mobile admin dashboard report opens, changes period, saves targets and pri
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await p.click('#release-tab');await p.getByText('Upcoming estimated releases').waitFor();await p.click('#print');
   assert.equal(await p.evaluate(()=>window.printed),true);
+  await p.evaluate(()=>{
+   const original=window.supabaseClient.rpc;window.liveRuns=[];window.denyLive=true;
+   window.supabaseClient.rpc=async(n,args)=>n==='request_live_ebay_performance_check'?(liveRuns.push('requested'),{error:denyLive}):original(n,args);
+   window.open=()=>({close(){liveRuns.push('closed');},location:{replace(url){liveRuns.push(url);}}});
+  });
+  await p.getByRole('button',{name:'Check Seller Hub',exact:true}).click();
+  await p.getByText('Could not request the Seller Hub check. Try again.',{exact:true}).waitFor();
+  assert.deepEqual(await p.evaluate(()=>liveRuns),['requested','closed']);
+  await p.evaluate(()=>{denyLive=false;});await p.getByRole('button',{name:'Check Seller Hub',exact:true}).click();
+  await p.waitForFunction(()=>liveRuns.length===4);
+  assert.match(await p.evaluate(()=>liveRuns[3]),/^ebay-report-refresh\.html\?job=\d+&performance=catchup$/);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 });
