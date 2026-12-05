@@ -16,6 +16,18 @@ export async function verifyShipmentFinancials(db){
  assert.equal(result.length,4);assert.equal(result.find(r=>r.key==='ebay:hr').earnings,-3);assert.equal(result.find(r=>r.key==='ebay:hr').net_sales,0);
  assert.equal(result.find(r=>r.key==='ebay:hp').net_sales,100);assert.equal(result.find(r=>r.key==='ebay:hz').earnings_complete,true);
  assert.ok(result.every(r=>!r.line_ids&&!r.payment.items));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261205193000_ebay_released_hold_reconciliation.sql',import.meta.url),'utf8'));
+ const saved=(await one("select raw_payload from ebay_orders where id='hp'")).raw_payload;
+ const hold={transactionId:'RETRO_HOLD-123',transactionType:'DISPUTE',bookingEntry:'DEBIT',transactionStatus:'PAYOUT',orderNumber:'hp',currency:'USD',amount:95,transactionDate:'2026-10-28T18:11:14.069Z'};
+ const release={...hold,transactionId:'RETRO_RELEASE-123',transactionType:'CREDIT',bookingEntry:'CREDIT',transactionDate:'2026-10-30T18:42:13.946Z'};
+ const setLedger=transactions=>db.query("update ebay_orders set raw_payload=$1 where id='hp'",[JSON.stringify({...saved,ebayFinance:{source:'ebay_finances_api',orderNumber:'hp',transactions}})]);
+ const hp=async()=>(await finance([{platform:'ebay',order_id:'hp'}]))[0];
+ await setLedger([hold]);assert.equal((await hp()).net_sales,null);assert.equal((await hp()).sales_complete,false);
+ await setLedger([hold,release]);assert.equal((await hp()).net_sales,100);assert.equal((await hp()).sales_complete,true);
+ // Credits never inflate merchandise value; a separate unresolved debit still blocks it.
+ await setLedger([hold,release,{...hold,transactionId:'DISPUTE-999'}]);assert.equal((await hp()).net_sales,null);
+ await db.query("update ebay_orders set raw_payload=$1 where id='hp'",[JSON.stringify(saved)]);
+ assert.equal((await finance([{platform:'ebay',order_id:'hr'}]))[0].net_sales,0);
  await db.exec("insert into weekly_ebay_payment_observations values('hp','held',now()),('hz','available',now())");
  const states=await finance(['hp','hz'].map(order_id=>({platform:'ebay',order_id})));
  assert.equal(states.find(r=>r.key==='ebay:hp').payment.fund,'held');assert.equal(states.find(r=>r.key==='ebay:hz').payment.fund,'available');
