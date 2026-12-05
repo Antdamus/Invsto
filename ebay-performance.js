@@ -202,7 +202,7 @@
    ' Amounts reflect verified Refund entries. Claim debits appear separately in the claims report.</p>')+old+driversPanel+who+intervention+cancel+
    panel('Inspect the records','<h4>Period A</h4>'+ledger(a)+'<h4>Period B</h4>'+ledger(b))+
    '<p class="note">Latest order, case and refund evidence updates as Invsto syncs. Earlier purchases without a verified date stay in the unknown group.</p>';
-  sources();
+  $('refund-body').insertAdjacentHTML('beforeend',sources());
  }
 
  async function load(force=false){
