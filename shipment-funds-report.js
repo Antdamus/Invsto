@@ -1,5 +1,7 @@
 import { buildShipmentFundsReport, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261204-followup';
-import { money } from './shipment-watch-money.mjs?v=20261128-finance';
+import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
+import { buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261206-reconcile';
+import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261206-reconcile';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => value ? new Date(value).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'}) : 'Not verified';
@@ -31,12 +33,16 @@ async function refresh() {
   if (busy) return;
   busy = true; const run = ++generation;
   report = null; heldRows = []; $('report-summary').replaceChildren(); $('report-breakdown').replaceChildren(); $('report-coverage').replaceChildren(); $('report-held-rows').replaceChildren(); $('report-followup-notes').textContent=''; $('report-call-export').disabled=true;
+  $('report-account').replaceChildren();
   $('report-export').disabled = true; $('report-refresh').disabled = true;
   $('report-platform').disabled = true; $('report-held-count').textContent = ''; $('report-page').textContent = '';
   $('report-prev').hidden = true; $('report-next').hidden = true;
   $('report-status').textContent = 'Loading all tracked shipments…';
   try {
     const market = $('report-platform').value;
+    $('report-account').hidden=!['ebay','all'].includes(market);
+    let account=null,accountError='';
+    if(!$('report-account').hidden){try{account=await rpc('shipment_funds_account');}catch{accountError='Account-wide funds could not be loaded. The shipment totals below do not represent the whole eBay balance.';}}
     const index = await rpc('shipment_watch_index', {_filter:'all',_search:'',_platform:market});
     if (run !== generation) return;
     if (!index.settings?.can_finance) throw Error('Sign in with an active administrator account to view financial reports.');
@@ -44,7 +50,7 @@ async function refresh() {
     const packages = index.packages.map(p => ({...p, orders:(p.orders || []).filter(key => eligibleKeys.has(key))})).filter(p => p.orders.length);
     const liveKeys = new Set(packages.filter(p => !p.stopped_at && p.state !== 'stopped').flatMap(p => p.orders || []));
     const orders = [...new Map(index.orders.filter(o => liveKeys.has(o.platform + ':' + o.order_id)).map(o => [o.platform + ':' + o.order_id, o])).values()];
-    const records = new Map(); let cursor = 0, done = 0, failed = 0;
+    let records = new Map(); let cursor = 0, done = 0, failed = 0;
     await Promise.all(Array.from({length:3}, async () => {
       while (cursor < orders.length && run === generation) {
         const batch = orders.slice(cursor, cursor += 50);
@@ -54,22 +60,29 @@ async function refresh() {
         if (run === generation) $('report-status').textContent = `Checking financial evidence: ${done} of ${orders.length} orders…`;
       }
     }));
+    records=reconcileShipmentPayments(records,account);
     const initial = buildShipmentFundsReport(packages, orders, records);
-    const candidates = initial.rows.filter(r => r.delivery === 'delivered' && r.held && r.heldCents !== 0);
+    const candidates = [...new Map([
+      ...initial.rows.filter(r => r.delivery === 'delivered' && r.held && r.heldCents !== 0),
+      ...(account?.entries||[]).filter(r=>r.kind==='sale'&&r.order_id).map(r=>({platform:'ebay',order_id:r.order_id}))
+    ].map(r=>[r.platform+':'+r.order_id,r])).values()];
+    const followups=new Map();
     let followupFailed = 0;
     $('report-status').textContent = 'Checking returns, disputes and payment follow-up eligibility…';
     for (let at=0; at<candidates.length && run===generation; at+=50) {
       const batch=candidates.slice(at,at+50);
       try {
         for(const evidence of await rpc('shipment_funds_followup',{_orders:batch.map(({platform,order_id})=>({platform,order_id}))}) || []) {
+          followups.set(evidence.key,evidence);
           const record=records.get(evidence.key);if(record)record.followup=evidence;
         }
       } catch {followupFailed+=batch.length;}
     }
     if (run !== generation) return;
     report = buildShipmentFundsReport(packages, orders, records);
+    if(!$('report-account').hidden)renderAccountFunds($('report-account'),buildAccountFunds(account,report.rows,followups),accountError);
     render(report, failed); $('report-export').disabled = false;
-    $('report-status').textContent = failed || followupFailed ? 'Report ready with unverified amounts or follow-up evidence. See coverage below.' : 'Report ready. Based on the latest saved evidence.';
+    $('report-status').textContent = failed || followupFailed || accountError ? 'Report ready with unverified amounts or follow-up evidence. See coverage below.' : 'Report ready. Based on the latest saved evidence.';
   } catch (error) { if (run === generation) $('report-status').textContent = error.message; }
   finally { if (run === generation) { busy = false; $('report-refresh').disabled = false; $('report-platform').disabled = false; } }
 }
@@ -78,6 +91,7 @@ async function start() {
   const {data:{session}} = await db.auth.getSession();
   if (!session) { $('report-status').innerHTML = 'Please <a href="index.html">sign in</a> to view the report.'; return; }
   $('report-controls').addEventListener('submit', event => {event.preventDefault();refresh();});
+  $('report-platform').addEventListener('change',()=>refresh());
   $('report-prev').addEventListener('click', () => {page--;renderTable();});
   $('report-next').addEventListener('click', () => {page++;renderTable();});
   $('report-held-view').addEventListener('change',()=>{page=0;renderTable();});
@@ -86,7 +100,7 @@ async function start() {
     if (!report) return;
     downloadRows(report.rows,'shipment-funds-report');
   });
-  db.auth.onAuthStateChange(event => {if(event === 'SIGNED_OUT'){generation++;clearInterval(timer);report=null;heldRows=[];$('report-summary').replaceChildren();$('report-breakdown').replaceChildren();$('report-coverage').replaceChildren();$('report-held-rows').replaceChildren();$('report-followup-notes').textContent='';$('report-export').disabled=true;$('report-call-export').disabled=true;$('report-status').textContent='Signed out. Sign in to continue.';}});
+  db.auth.onAuthStateChange(event => {if(event === 'SIGNED_OUT'){generation++;clearInterval(timer);report=null;heldRows=[];$('report-account').replaceChildren();$('report-account').hidden=true;$('report-summary').replaceChildren();$('report-breakdown').replaceChildren();$('report-coverage').replaceChildren();$('report-held-rows').replaceChildren();$('report-followup-notes').textContent='';$('report-export').disabled=true;$('report-call-export').disabled=true;$('report-status').textContent='Signed out. Sign in to continue.';}});
   await refresh(); timer = setInterval(() => {if (!document.hidden) refresh();}, 900000);
 }
 function downloadRows(rows,name) {

@@ -7,7 +7,7 @@ export function funds(record){
  let state=p.fund||'unknown';
  if(sent>0&&known(p.credit)&&sent>=cents(p.credit))state='paid_out';
  else if(state==='held'&&known(p.held)&&known(p.credit)&&cents(p.held)<cents(p.credit)||state==='mixed'||sent>0&&!['available','initiated','paid_out'].includes(state))state='mixed';
- const labels={held:'On hold',available:'Released · available for payout',processing:'Processing',paid_out:'Paid out',initiated:'Released · payout started',mixed:'Partly released / mixed',unknown:'Funds unconfirmed'};
+ const labels={held:'On hold',not_on_hold:'No current sale hold · payout status unconfirmed',available:'Released · available for payout',processing:'Processing',paid_out:'Paid out',initiated:'Released · payout started',mixed:'Partly released / mixed',unknown:'Funds unconfirmed'};
  return {state,label:labels[state]||labels.unknown,group:['available','initiated','paid_out'].includes(state)?'released':state};
 }
 export function totals(keys,records){

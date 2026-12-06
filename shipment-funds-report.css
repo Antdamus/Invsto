@@ -2,3 +2,4 @@
 .report-breakdown{background:#fff;border:1px solid #d8ddd5;border-radius:16px;padding:24px;margin-bottom:24px;line-height:1.6;min-width:0}.report-breakdown h2{margin-top:0;font-size:22px}.report-breakdown summary{cursor:pointer;font-weight:650;margin-top:18px}.report-breakdown td small{overflow-wrap:anywhere}.report-total{font-weight:700;background:#f3f5ee}@media(max-width:760px){.report-breakdown{padding:16px}}
 
 .report-summary article:last-child{border:2px solid #245641;background:#eef6ef}.workspace{min-width:0}.workspace>p{line-height:1.6}.workspace td{overflow-wrap:anywhere}.workspace .filters{margin:20px 0}#report-followup-notes{color:#526158}
+.report-account{border:2px solid #245641;background:#f8fbf5}.account-amount{display:block;font-size:38px;letter-spacing:-1px;color:#173d32}.account-reconciliation{margin-top:24px;border-top:1px solid #d8ddd5;padding-top:12px}.report-scope{line-height:1.6;color:#526158}.report-account td{overflow-wrap:anywhere}
