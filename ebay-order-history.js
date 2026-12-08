@@ -5029,7 +5029,7 @@ function getRelatedEventsForLineIds(lineIds = []) {
 
 function getEventLabel(event) {
   if (event.category === "revert") return "Reverted";
-  if (event.category === "label") return event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached";
+  if (event.category === "label") return event.action === "cleared" ? "Shipping label cleared from pending orders" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached";
   if (event.category === "task") {
     if (isHistoryExtraPhotoTaskEvent(event)) return "Order history evidence";
     if (isPendingOrderLineNoteTaskEvent(event)) return "Order line note";
@@ -7072,7 +7072,7 @@ function renderEventList() {
     const label = event.category === "revert"
       ? "Order reverted"
       : event.category === "label"
-        ? event.action === "extra_label" ? "Extra shipping label added" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached"
+        ? event.action === "cleared" ? "Shipping label cleared from pending orders" : event.action === "extra_label" ? "Extra shipping label added" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached"
         : event.category === "return"
           ? getEventLabel(event)
           : event.category === "task"
