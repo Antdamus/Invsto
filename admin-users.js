@@ -977,8 +977,10 @@ if (!taxStatusLoaded) {
         btn.disabled = true;
         msg.textContent = "Resending invite…";
         try {
-          await window.resendInvite(email);
-          msg.textContent = "Invite resent ✅";
+          const result = await window.resendInvite(email);
+          msg.textContent = result?.method === "recovery"
+            ? "Password setup email sent ✅ Ask them to use the newest email to finish setting their password."
+            : "Invite resent ✅ Ask them to use the newest invitation email.";
         } catch (err) {
           msg.textContent = `Resend failed: ${err?.message || err}`;
         } finally {

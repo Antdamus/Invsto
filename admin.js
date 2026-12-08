@@ -298,9 +298,12 @@ if (!window.invokeEdgeJson) {
 }
 
 
-async function resendInvite(tr){
-  const employee_id = tr?.dataset?.employeeId;
-  const email = (tr?.querySelector('td.mono')?.textContent || '').trim();
+async function resendInvite(reference){
+  // The user drawer passes an email; older table actions pass their row.
+  const employee_id = typeof reference === 'string' ? undefined : reference?.dataset?.employeeId;
+  const email = (typeof reference === 'string'
+    ? reference
+    : reference?.querySelector?.('td.mono')?.textContent || '').trim().toLowerCase();
 
   if (!employee_id && !email) throw new Error('Missing employee reference.');
 
@@ -309,10 +312,11 @@ async function resendInvite(tr){
   });
 
   if (error) throw error;
-  if (!data?.ok) throw new Error('Resend failed.');
+  if (!data?.ok) throw new Error(data?.error || 'Resend failed.');
 
-  showToast('Invite resent ✉️', 'ok');
+  showToast(data.method === 'recovery' ? 'Password setup email sent ✉️' : 'Invite resent ✉️', 'ok');
   await loadUsers();
+  return data;
 }
 
 function escapeHtml(s){
