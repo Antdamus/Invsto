@@ -686,8 +686,8 @@ test('failed reply keeps the draft and owner; completion review cannot be handed
   await expect(page.locator('#task-response-handoff-option')).toBeHidden();
 });
 
-for (const source of ['team','order','return']) test(source + ': Complete my part shows the reviewer, moves to Following, and acceptance finishes only the task', async t => {
- const page=await open(t,390,{admin:false});await replyFixture(page,source);
+for (const source of ['team','order','return']) test(source + ': Complete my part stays in My work, Following remains available, and acceptance finishes only the task', async t => {
+ const page=await open(t,source==='team'?1366:390,{admin:false});await replyFixture(page,source);
  await expect(page.getByRole('button',{name:'Complete my part',exact:true})).toHaveCount(1);
  await expect(page.getByRole('button',{name:'Add update',exact:true})).toHaveCount(1);
  await page.getByRole('button',{name:'Complete my part',exact:true}).click();
@@ -698,6 +698,10 @@ for (const source of ['team','order','return']) test(source + ': Complete my par
  await page.locator('#team-task-note').fill('Certificate verified. Please review.');
  await page.evaluate(()=>{supabase.rpc=async(...args)=>{writes.push(args);const task=state.tasks[0];task.status='completed_by_employee';task.metadata.task_workflow={reviewer_user_id:'teammate',completed_by:'me'};return {data:{task},error:null};};});
  await page.locator('#submit-team-task').click();
+ await expect(page.locator('[data-task-owner-filter=assigned]')).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('[data-task-owner-filter=following]')).toHaveAttribute('aria-pressed','false');
+ await expect(page.locator('.team-task-card')).toHaveCount(0);
+ await page.locator('[data-task-owner-filter=following]').click();
  await expect(page.locator('[data-task-owner-filter=following]')).toHaveAttribute('aria-pressed','true');
  await expect(page.locator('.task-card-owner')).toHaveText('Review: Sandra');
  await expect(page.locator('[data-task-stat=overdue]')).toHaveText('0');

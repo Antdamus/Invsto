@@ -5161,9 +5161,11 @@ async function submitTaskNextAction() {
     if (error) throw error;
     closeModal();
     if (getRequestedTaskId()) history.replaceState(null, '', 'team-tasks.html');
-    state.taskOwnerFilter = ['accept','decide'].includes(action) ? 'approvals' : 'following'; state.taskFocus = 'all';
+    if (action !== 'complete') {
+      state.taskOwnerFilter = ['accept','decide'].includes(action) ? 'approvals' : 'following'; state.taskFocus = 'all';
+    }
     await loadTasks();
-    setStatus(['accept','decide'].includes(action) ? 'Task finished. It is now in History.' : action === 'return' ? 'Instructions sent. Follow the next person’s progress in Following.' : 'Your part is complete. Track acceptance in Following.', 'success');
+    setStatus(['accept','decide'].includes(action) ? 'Task finished. It is now in History.' : action === 'return' ? 'Instructions sent. Follow the next person’s progress in Following.' : 'Your part is complete.', 'success');
   } catch(error) {setModalError(error?.message || 'Could not save. Your note is still here.');}
   finally {state.replySaving=false; $('submit-team-task').disabled=false;}
 }
