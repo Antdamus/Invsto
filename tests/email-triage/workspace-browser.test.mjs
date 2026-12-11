@@ -112,7 +112,7 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
   api.fetchEbayConversationDrafts=async()=>({drafts:[]});
   api.fetchTeamTaskAssignees=async()=>({assignees:[{user_id:'me',display_name:'Jose',email:'manager@example.test',role:'admin'},{user_id:'worker',display_name:'Sandra',email:'worker@example.test',role:'worker'}]});
   api.fetchOperationalDashboard=async()=>{fixtureReads.push({name:'dashboard'});return {};};
-  api.requestEbayConversationDraftAction=async()=>{throw Error('Sending is outside these tests');};
+  api.requestEbayConversationDraftAction=async(_ctx,args)=>{fixtureWrites.push({name:'unexpected-draft-action',args});throw Error('Sending is outside these tests');};
   if(improveFailure)api.requestEbayConversationDraftAction=async(_ctx,args)=>{
    fixtureWrites.push({name:'draft-action',args});
    throw Object.assign(new Error('openai_quota_exceeded'),{code:'openai_quota_exceeded',detail:'The AI account has reached its credit or spending limit. An administrator needs to check its billing. Your message is unchanged.'});
@@ -166,6 +166,56 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
  return page;
 }
 const noOverflow=async page=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+for(const width of [390,1366])test(`Reply template ${width}px creates an editable draft without sending and keeps it with its buyer`,async t=>{
+ const page=await open(t,width);
+ if(width<1021)await page.locator('.ebay-conversation-row').first().click();
+ const input=page.locator('[name="draftText"]');
+ await page.getByRole('button',{name:'All sales are final',exact:true}).click();
+ const text=await input.inputValue();
+ assert.match(text,/All sales are final/);assert.match(text,/change of mind/);assert.match(text,/eBay's Money Back Guarantee/);
+ assert.ok(text.length<2000);await expect(input).toBeFocused();
+ await page.getByRole('button',{name:'All sales are final',exact:true}).click();
+ await expect(input).toHaveValue(text);
+ if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+ await page.locator('#ebay-conversation-refresh').click();
+ await expect(page.locator('#ebay-conversation-status')).toContainText('Inbox loaded');
+ if(width<1021)await page.locator('.ebay-conversation-row').first().click();
+ await expect(input).toHaveValue(text);
+ if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+ await page.locator('.ebay-conversation-row').nth(1).click();await expect(input).toHaveValue('');
+ if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+ await page.locator('.ebay-conversation-row').first().click();await expect(input).toHaveValue(text);
+ assert.equal(await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='unexpected-draft-action'||w.name==='set_ebay_team_read_state').length),0);
+ await noOverflow(page);await page.locator('.ebay-reply-composer').screenshot({path:`test-results/triage-reply-template-${width}.png`});
+});
+test('Reply template preserves existing text unless replacement is confirmed, then saves through the normal draft action',async t=>{
+ const page=await open(t,1366,{photoReply:true}),input=page.locator('[name="draftText"]');
+ await input.fill('I am checking your shipment.');
+ page.once('dialog',dialog=>dialog.dismiss());
+ await page.getByRole('button',{name:'All sales are final',exact:true}).click();
+ await expect(input).toHaveValue('I am checking your shipment.');
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:'All sales are final',exact:true}).click();
+ const text=await input.inputValue();assert.match(text,/All sales are final/);
+ assert.equal(await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action').length),0);
+ await page.getByRole('button',{name:'Save draft',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action').length)).toBe(1);
+ const writes=await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action'));
+ assert.equal(writes[0].args.mode,'save_edit');assert.equal(writes[0].args.draftText,text);
+ await expect(input).toHaveValue(text);
+});
+test('Reply template can be sent with the existing Send button without a separate save or AI action',async t=>{
+ const page=await open(t,1366,{photoReply:true});
+ await page.getByRole('button',{name:'All sales are final',exact:true}).click();
+ const text=await page.locator('[name="draftText"]').inputValue();
+ assert.equal(await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action').length),0);
+ await page.getByRole('button',{name:'Send',exact:true}).click();
+ await expect(page.locator('.ebay-message-row.is-outbound')).toContainText(text);
+ const writes=await page.evaluate(()=>fixtureWrites.filter(w=>w.name==='photo-reply-action'));
+ assert.deepEqual(writes.map(w=>w.args.mode),['send']);
+ assert.equal(writes[0].args.draftText,text);assert.equal(writes[0].args.conversationId,'chat-0');
+ assert.equal(writes[0].args.targetMessageId,'message-chat-0');
+});
 for(const width of [390,1366])test(`eBay purchase context ${width}px shows the referenced watch and order, not the first history row`,async t=>{
  const page=await open(t,width,{watchContext:true});
  if(width<1021)await page.locator('.ebay-conversation-row').first().click();

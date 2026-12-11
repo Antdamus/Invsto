@@ -133,6 +133,9 @@
 .triage-workspace .ebay-reply-composer { padding:16px; margin-top:16px; border:1px solid #d9bd7d40; background:#161f19; border-radius:15px; }
 .triage-workspace .ebay-draft-field textarea { font-size:16px; min-height:115px; line-height:1.6; background:#0d140f; }
 .triage-reply-options { grid-column:1/-1; }
+.triage-reply-templates { grid-column:1/-1; display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+.triage-reply-templates > span,.triage-reply-templates > small { color:var(--triage-muted); font-size:12px; }
+.triage-reply-templates > .secondary-btn { min-height:44px; padding:8px 14px; font-size:13px; }
 .triage-reply-options > summary { font-size:12px; color:var(--triage-muted); cursor:pointer; padding:8px 0; }
 .triage-reply-options[open] { display:grid; gap:10px; }
 .triage-workspace .ebay-draft-actions { justify-content:flex-end; }

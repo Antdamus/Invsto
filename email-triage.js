@@ -5112,6 +5112,46 @@
     return `${String(conversationId || "")}:${String(mode || "normal")}`;
   }
 
+  const EBAY_FINAL_SALE_REPLY = [
+    "Hello,",
+    "Thank you for reaching out and for choosing OG Jewelers. All sales are final, so we do not accept returns or exchanges due to a change of mind.",
+    "If there is a delivery issue, or your item arrived damaged, is faulty, or differs from the listing description, please share the details so we can assist you in accordance with eBay's Money Back Guarantee.",
+    "Thank you for your understanding. We appreciate your business.",
+    "Warm regards,\nOG Jewelers",
+  ].join("\n\n");
+
+  function renderEbayReplyTemplates(disabled = false) {
+    return `
+      <div class="triage-reply-templates" aria-label="Reply templates">
+        <span>Quick reply</span>
+        <button type="button" class="secondary-btn" data-ebay-reply-template="all-sales-final" ${disabled ? "disabled" : ""}>All sales are final</button>
+        <small role="status" data-ebay-template-status>Creates an editable draft</small>
+      </div>
+    `;
+  }
+
+  function applyEbayReplyTemplate(button) {
+    const form = button.closest("[data-ebay-draft-form]");
+    const textarea = form?.querySelector('textarea[name="draftText"]');
+    const conversationId = form?.getAttribute("data-ebay-conversation-id");
+    if (button.disabled || !textarea || textarea.disabled || !conversationId ||
+        button.getAttribute("data-ebay-reply-template") !== "all-sales-final" ||
+        adminClassificationState.ebayConversationDraftActionLoadingId === conversationId ||
+        ebayReplyPhotoStates.get(conversationId)?.uploading) return;
+    if (textarea.value.trim() && textarea.value !== EBAY_FINAL_SALE_REPLY &&
+        !window.confirm('Replace your current message draft with the "All sales are final" template?')) {
+      textarea.focus();
+      return;
+    }
+    textarea.value = EBAY_FINAL_SALE_REPLY;
+    rememberEbayComposerDraft(form);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    const status = form.querySelector("[data-ebay-template-status]");
+    if (status) status.textContent = "Draft added. Review before sending.";
+    textarea.focus();
+    textarea.setSelectionRange(0, 0);
+  }
+
   function ebayComposerFormValues(form) {
     const formData = form ? new FormData(form) : null;
     return {
@@ -8735,6 +8775,7 @@
         ${error ? `<div class="classification-notice is-error">Draft action failed: ${escapeHtml(error)}</div>` : ""}
         ${message ? `<div class="classification-notice is-success">${escapeHtml(message)}</div>` : ""}
         <form class="ebay-draft-form" data-ebay-draft-form data-ebay-composer-mode="normal" data-ebay-conversation-id="${escapeHtml(conversation.id)}" data-draft-id="${escapeHtml(draft?.id || "")}" data-ebay-target-message-id="${escapeHtml(targetId)}">
+          ${renderEbayReplyTemplates(isActionLoading)}
           <label class="ebay-draft-field">
             <span>Message</span>
             <textarea name="draftText" rows="4" placeholder="Type a message to the buyer..." ${isActionLoading ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
@@ -8846,6 +8887,7 @@
         ${message ? `<div class="classification-notice is-success">${escapeHtml(message)}</div>` : ""}
         ${renderEbayDraftTargetSummary(draft, messages)}
         <form class="ebay-draft-form" data-ebay-draft-form data-ebay-composer-mode="ai_reply" data-ebay-conversation-id="${escapeHtml(conversation.id)}" data-draft-id="${escapeHtml(draft.id)}" data-ebay-target-message-id="${escapeHtml(draft.target_message_id || "")}">
+          ${renderEbayReplyTemplates(isActionLoading)}
           <label class="ebay-draft-field">
             <span>Message</span>
             <textarea name="draftText" rows="6" placeholder="Type a reply to the buyer..." ${isActionLoading ? "disabled" : ""}>${escapeHtml(draftText)}</textarea>
@@ -11564,6 +11606,11 @@
         return;
       }
 
+      const replyTemplate = event.target.closest("[data-ebay-reply-template]");
+      if (replyTemplate) {
+        applyEbayReplyTemplate(replyTemplate);
+        return;
+      }
       const removePhoto = event.target.closest("[data-ebay-reply-photo-remove]");
       if (removePhoto) {
         const form = removePhoto.closest("[data-ebay-draft-form]");
