@@ -8,7 +8,7 @@ const root=new URL('../',import.meta.url);
 const orders=['a','b','c','d','e','f'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
 const packages=orders.map((o,i)=>({id:'package-'+i,orders:['ebay:'+o.order_id],state:i===2?'stopped':[1,3,5].includes(i)?'delivered':'moving',accepted_at:i===4?null:'2026-12-01',marketplace_delivered:[1,3,5].includes(i),delivered_at:[1,3,5].includes(i)?'2026-11-20T15:00Z':null,stopped_at:i===2?'2026-12-03':null}));
 const financials=orders.map((o,i)=>({key:'ebay:'+o.order_id,...o,currency:'USD',net_sales:[100,50,0,200,300,65][i],sales_complete:true,payment:i===4?{}:{fund:'held',credit:[90,40,0,170,270,60][i],held:i===3?null:[90,40,0,170,270,60][i],checked:'2026-12-03T23:00:00Z',source:'Finances API'}}));
-const followup=orders.map(o=>({key:'ebay:'+o.order_id,buyer:'buyer-'+o.order_id,issues_checked_at:'2026-12-04T01:00Z',exclusions:o.order_id==='f'?['Open return']:[],hold_memos:['Estimated release on Dec 4']}));
+const followup=orders.map(o=>({key:'ebay:'+o.order_id,buyer:'buyer-'+o.order_id,ebay_shipping:{status:o.order_id==='b'?'label_created':'no_tracking',checked:'2026-12-04T00:00:00Z'},issues_checked_at:'2026-12-04T01:00Z',exclusions:o.order_id==='f'?['Open return']:[],hold_memos:['Estimated release on Dec 4']}));
 before(async()=>{
  server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
@@ -69,7 +69,20 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr')).toHaveCount(1);
  await expect(page.locator('#report-followup-notes')).toContainText('1 delivered orders with returns');
  const callDownload=page.waitForEvent('download');await page.locator('#report-call-export').click();const callCsv=await readFile(await(await callDownload).path(),'utf8');
+ assert.match(callCsv,/eBay shipping status/);assert.match(callCsv,/Label created/);
+ await expect(page.locator('#report-held-rows .ebay-label_created')).toContainText('Label created');
+ await expect(page.locator('#report-held-rows .ebay-label_created')).toHaveAttribute('href','https://www.ebay.com/mesh/ord/details?orderid=order-b');
+ await page.locator('#report-ebay-status').selectOption('no_tracking');
+ await expect(page.locator('#report-held-count')).toContainText('0 unique orders');
+ await expect(page.locator('#report-call-export')).toBeDisabled();
+ await page.locator('#report-ebay-status').selectOption('all');
+ await expect(page.locator('#report-call-export')).toBeEnabled();
  assert.match(callCsv,/order-b/);assert.doesNotMatch(callCsv,/order-f/);assert.equal(callCsv.split('\r\n').length,2);
+ await page.locator('#report-missing-tracking').click();
+ await expect(page.locator('#report-held-view')).toHaveValue('all');
+ await expect(page.locator('#report-ebay-status')).toHaveValue('no_tracking');
+ await expect(page.locator('#report-held-rows')).toContainText('order-d');
+ await page.locator('#report-ebay-status').selectOption('all');
  await page.locator('#report-held-view').selectOption('all');
  await expect(page.locator('#report-held-rows tr')).toHaveCount(2);await expect(page.locator('#report-held-rows')).toContainText('Needs verification');
  await expect(page.locator('#report-held-rows')).not.toContainText('order-f');

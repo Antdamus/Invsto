@@ -3,3 +3,13 @@
 
 .report-summary article:last-child{border:2px solid #245641;background:#eef6ef}.workspace{min-width:0}.workspace>p{line-height:1.6}.workspace td{overflow-wrap:anywhere}.workspace .filters{margin:20px 0}#report-followup-notes{color:#526158}
 .report-account{border:2px solid #245641;background:#f8fbf5}.account-amount{display:block;font-size:38px;letter-spacing:-1px;color:#173d32}.account-reconciliation{margin-top:24px;border-top:1px solid #d8ddd5;padding-top:12px}.report-scope{line-height:1.6;color:#526158}.report-account td{overflow-wrap:anywhere}
+.ebay-status{display:inline-block;font-weight:650;line-height:1.35;color:#205943;text-underline-offset:3px}
+.ebay-label_created,.ebay-authenticator{color:#805405}
+.ebay-no_tracking{color:#932e1d}
+.ebay-unknown,.ebay-no_delivery{color:#505a58}
+.workspace .filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap}
+.workspace .filters label{flex:1 1 190px;min-width:0}
+.workspace .filters button{max-width:100%}
+#report-held-rows td:nth-child(4){min-width:125px}
+#report-held-count{font-weight:700;color:#173d32}
+@media(max-width:600px){.workspace .filters label,.workspace .filters button{flex-basis:100%;width:100%}}

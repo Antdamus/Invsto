@@ -1,3 +1,4 @@
+import { ebayShipping, ebayOrderLink } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
 import { deliveryBusinessWindow, newYorkDay } from './shipment-business-days.mjs?v=20261204-followup';
 
@@ -26,6 +27,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const checked = Date.parse(payment.checked);
     const stale = !Number.isFinite(checked) || checked > now || now - checked > 86400000;
     const followup = record?.followup;
+    const ebay = identities.get(key)?.platform === 'ebay' ? ebayShipping(followup, now) : null;
     const issueCheck = Date.parse(followup?.issues_checked_at);
     const issuesFresh = Number.isFinite(issueCheck) && issueCheck <= now && now - issueCheck <= 86400000;
     const exclusions = [...(followup?.exclusions || [])];
@@ -38,9 +40,9 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       ? new Date(Math.max(...dates.map(Date.parse), ...(fallbackDate ? [Date.parse(fallbackDate)] : []))).toISOString() : null;
     const window = deliveredAt ? deliveryBusinessWindow(deliveredAt, now) : null;
     const deliveredHold = !open.length && held && heldCents !== 0;
-    const routineHold = deliveredHold && !exclusions.length && issuesFresh;
+    const routineHold = deliveredHold && !exclusions.length && issuesFresh && !ebay?.authentication;
     const followupStatus = !deliveredHold ? 'not_applicable' : exclusions.length ? 'excluded_issue'
-      : !issuesFresh ? 'verify_issues' : !window ? 'verify_delivery' : heldCents === null ? 'verify_amount'
+      : !issuesFresh ? 'verify_issues' : ebay?.authentication ? 'authentication' : !window ? 'verify_delivery' : heldCents === null ? 'verify_amount'
       : window.overdue && (stale || !payment.checked || newYorkDay(payment.checked) <= window.dueDay) ? 'verify_payment'
       : window.overdue ? 'overdue' : 'waiting';
     const stage = !open.length ? 'delivered' : open.some(p => packageStage(p) === 'accepted') ? 'accepted'
@@ -58,7 +60,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       held, fundStatus: status,
       heldCents, buyer:followup?.buyer || '', deliveredAt,
       deliveryDay:window?.deliveryDay || '', followupDueDay:window?.dueDay || '', businessDays:window?.completed ?? null,
-      routineHold, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
+      ebay, routineHold, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
       holdMemo:(followup?.hold_memos || []).join('; '),
       checked: payment.checked || '', source: payment.source || 'Unconfirmed',
       stale,
@@ -94,6 +96,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     undelivered: group(undelivered, live.filter(p => !delivered(p)).length),
     deliveredHeld: group(deliveredHeld, live.filter(p => delivered(p) && p.orders?.some(key => heldKeys.has(key))).length),
     overdueHeld: selectedGroup(rows.filter(r => r.followupStatus === 'overdue')),
+    authenticationHeld: selectedGroup(rows.filter(r => r.followupStatus === 'authentication')),
     excludedHeld: selectedGroup(rows.filter(r => r.followupStatus === 'excluded_issue')),
     unverifiedIssues: selectedGroup(rows.filter(r => r.followupStatus === 'verify_issues')),
     followupNeedsVerification: selectedGroup(rows.filter(r => r.followupStatus.startsWith('verify_'))),
@@ -111,7 +114,7 @@ export function reportCsv(rows) {
     return '"' + text.replaceAll('"', '""') + '"';
   };
   return [
-    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Completed business days after delivery', 'Two business days end New York', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'Order link'],
-    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.businessDays, r.followupDueDay, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.platform === 'ebay' ? 'https://www.ebay.com/mesh/ord/details?orderid='+encodeURIComponent(r.order_number) : '']),
+    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Completed business days after delivery', 'Two business days end New York', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link'],
+    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.businessDays, r.followupDueDay, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '']),
   ].map(row => row.map(cell).join(',')).join('\r\n');
 }

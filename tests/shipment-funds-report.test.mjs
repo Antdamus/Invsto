@@ -103,3 +103,36 @@ test('mixed package evidence keeps unique-order values additive across the categ
   assert.equal(r.breakdown.reduce((n,g)=>n+g.itemValue,0),300);
   assert.equal(r.breakdown.reduce((n,g)=>n+g.packages,0),3);
 });
+
+test('one carrier delivery preserves separate eBay states and separates authentication from the call list', () => {
+  const checked='2026-12-03T23:01:00Z';
+  const byId = {
+    a:{status:'label_created',checked,tracking:'123456789012'},
+    b:{status:'no_tracking',checked},
+    c:{status:'authenticator',checked},
+    d:{status:'label_created',checked},
+    e:{browser_checked:checked}, f:{}, g:{status:'no_tracking',checked:'2027-01-01T00:00:00Z'},
+    h:{status:'delivered',checked}
+  };
+  const orders=Object.keys(byId).map(id=>({order_id:id,order_number:id,platform:'ebay'}));
+  const records=new Map(orders.map(({order_id:id})=>{
+    const row=rec(25,20);
+    row.followup.ebay_shipping=byId[id];
+    if(id==='d')row.followup.delivery={description:'Delivered on Dec 3',checked:'2026-12-04T00:30:00Z'};
+    if(id==='h')row.followup.hold_memos=['Funds available within 24 hours of order authentication'];
+    return ['ebay:'+id,row];
+  }));
+  const report=buildShipmentFundsReport([pkg('a',[...records.keys()],{delivered_at:'2026-11-25T12:00:00Z'})],orders,records,now);
+  assert.deepEqual(report.rows.map(r=>r.ebay.status),['label_created','no_tracking','authenticator','delivered','no_delivery','unknown','unknown','delivered']);
+  assert.equal(report.overdueHeld.orders,6);
+  assert.equal(report.overdueHeld.heldAmount,120);
+  assert.equal(report.authenticationHeld.orders,2);
+  assert.equal(report.allDelivered.orders,8);
+  assert.equal(report.allDelivered.packages,1);
+  const csv=reportCsv(report.rows);
+  assert.match(csv,/eBay shipping status/);
+  assert.match(csv,/Label created/);
+  assert.match(csv,/No tracking added/);
+  assert.match(csv,/Delivered/);
+  assert.match(csv,/123456789012/);
+});

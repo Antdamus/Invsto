@@ -1,5 +1,7 @@
+import { ebayShipping } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 export const accountGroupLabels = {
  delivered:'Delivered · awaiting release',
+ authentication:'Awaiting eBay authentication',
  accepted:'Carrier accepted · delivery pending',
  awaiting:'Awaiting first carrier scan',
  unknown:'Tracking status unconfirmed',
@@ -30,7 +32,8 @@ export function buildAccountFunds(account, shipmentRows, followups, now=Date.now
    :conflict?'Newer payment evidence reports release':'';
   const bucket=entry.kind!=='sale'?'reserve':exclusions.length?'excluded':reason?'unverified':'routine';
   const pendingStage=entry.order_status==='pending'?(entry.label_status==='label_uploaded'||entry.saved_tracking?'pending_label':'pending_no_label'):'outside';
-  return {...entry,bucket,reason,stage:shipment?.stage||pendingStage,tracking:shipment?.tracking||entry.saved_tracking||'',buyer:followup?.buyer||'',holdMemo:(followup?.hold_memos||[]).join('; ')};
+  const ebay=shipment?.ebay || ebayShipping(followup,now);
+  return {...entry,ebay,bucket,reason,stage:ebay.authentication?'authentication':shipment?.stage||pendingStage,tracking:shipment?.tracking||entry.saved_tracking||'',buyer:followup?.buyer||'',holdMemo:(followup?.hold_memos||[]).join('; ')};
  });
  const group=items=>({count:items.length,cents:items.reduce((n,r)=>n+r.cents,0)});
  const routine=rows.filter(r=>r.bucket==='routine');
