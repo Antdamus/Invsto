@@ -38,6 +38,7 @@ async function open(t, width = 390, {ready = true} = {}) {
   t.after(() => assert.deepEqual(errors, []));
   await page.goto(`${origin}/dashboard.html`);
   await page.addScriptTag({url: `${origin}/task-workflow.js`});
+  await page.addScriptTag({url: `${origin}/ebay-dashboard-cases.js`});
   await page.addScriptTag({url: `${origin}/weekly-marketplace-sales.js`});
   await page.addScriptTag({url: `${origin}/dashboard.js`});
   await page.evaluate(() => {
@@ -91,6 +92,19 @@ async function open(t, width = 390, {ready = true} = {}) {
   await page.evaluate(() => OGRoleNavigation.render('admin'));
   return page;
 }
+
+test('Operations follows eBay closures and shows escalations separately',async t=>{
+  const page=await open(t,1000,{ready:false});
+  await page.evaluate(()=>{
+    fixtures.ebay_issue_sync_lanes=['payment_dispute','return','case','inquiry'].map(lane=>({lane,last_success_at:new Date().toISOString()}));
+    fixtures.ebay_return_cases=['CLOSED','CS_CLOSED','CLOSED_ESCALATED','ITEM_SHIPPED','OPEN'].map((ebay_status,i)=>({
+      id:'x'+i,source_lane:i===4?'payment_dispute':'return',status:i===4?'closed':'open',ebay_status
+    }));
+    return initializeDashboard();
+  });
+  await expect(page.locator('#returns-summary')).toHaveText('2 open cases');
+  await expect(page.locator('#returns-detail')).toHaveText('1 payment dispute · 1 return · 0 other · 1 escalated separately');
+});
 
 test('weekly sales on a phone refreshes late adjustments and displays proceeds separately',async t=>{
  const page=await open(t,390);

@@ -224,9 +224,19 @@ async function loadDashboardTrays() {
   dashText("trays-detail", mismatches ? `${dashWords(trays.length - mismatches, "other tray")} out or in transfer` : "No weight flags to review");
 }
 async function loadDashboardReturns() {
-  const {count} = await dashboardQuery(supabase.from("ebay_return_cases").select("id", {count: "exact", head: true}).not("status", "in", "(closed,cancelled)"));
-  if (count == null) throw new Error("Return count unavailable");
-  dashText("returns-summary", count ? `${dashWords(count, "open case")}` : "No open cases");
+  dashText("returns-detail", "Checking eBay case status…");
+  try {
+    const {active, escalated, fresh} = await window.EbayDashboardCases.load(supabase);
+    const disputes = active.filter(c => c.source_lane === "payment_dispute").length;
+    const returns = active.filter(c => c.source_lane === "return").length;
+    dashText("returns-summary", fresh ? dashWords(active.length, "open case") : "Case check overdue");
+    dashText("returns-detail", (fresh ? "" : "Last saved · ") +
+      [dashWords(disputes, "payment dispute"), dashWords(returns, "return"),
+       (active.length - disputes - returns) + " other", escalated.length + " escalated separately"].join(" · "));
+  } catch (error) {
+    dashText("returns-detail", "Open Returns & requests to check eBay.");
+    throw error;
+  }
 }
 
 function clearDashboardCounts(kind) {

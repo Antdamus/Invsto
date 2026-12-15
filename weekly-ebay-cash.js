@@ -132,7 +132,7 @@
     body.innerHTML='<p>Orders purchased in '+name+' and cash transferred in '+name+' follow different dates.</p><div class="wc-cards">'+
       card('Net item sales',money(sales.net),'Merchandise kept after reversals, before fees.')+
       card('Original credits released',money(sales.released),'For these purchases. Includes buyer shipping and sale fees, before later debits.')+
-      card('Original credits on hold',money(sales.held),'For orders classified on hold. Mixed orders appear under other funds statuses.')+
+      card('Held credits for '+name+' purchases',money(sales.held),'Based on order payment records. See account-wide funds on hold below for the verified balance across all months, including separate holds.')+
       card('Sent to your bank',bank==null?'No verified total':money(bank),Array.isArray(batches)&&batches.length?batches.length+' recorded transfers by payout date, from the whole account.':'No successful transfers recorded for this period.')+'</div>'+
       (window.WeeklyEbayClaims?.render(data)||'')+
       '<p class="wc-explain">'+split+' eBay pays from the shared seller balance, which can include earlier sales. Refunds, expenses and financing repayments also affect how much reaches the bank.</p>'+

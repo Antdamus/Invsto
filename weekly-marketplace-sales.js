@@ -185,11 +185,16 @@
    $('ws-refresh').disabled=true;$('ws-results').setAttribute('aria-busy','true');
    $('ws-status').textContent='Checking marketplace records…';earningsStatus();
    try{
-    const {data,error}=await reportRequest(client.rpc('get_weekly_sales_for_market',{_month:month.value+'-01',_market:market.value}),controller);if(error||!data)throw error||Error();
+    const cases=market.value==='ebay'||market.value==='all'
+     ?window.EbayDashboardCases?.load(client).catch(()=>null):null;
+    const [{data,error},caseIndex]=await Promise.all([
+     reportRequest(client.rpc('get_weekly_sales_for_market',{_month:month.value+'-01',_market:market.value}),controller),cases
+    ]);
+    if(error||!data)throw error||Error();
     if(seq!==version||!panel.open)return;
     const expanded=new Set(Array.from($('ws-results').querySelectorAll('.ws-pay-group[open]'),d=>d.dataset.payKey));
     $('ws-results').innerHTML=render(data,market.value);
-    itemLedger(data);lastReport={key:market.value+'/'+month.value,at:data.as_of};sourceTimes(data);
+    itemLedger({...data,caseIndex});lastReport={key:market.value+'/'+month.value,at:data.as_of};sourceTimes(data);
     for(const group of $('ws-results').querySelectorAll('.ws-pay-group'))group.open=expanded.has(group.dataset.payKey);
     $('ws-status').textContent=(marketNames[market.value]||'All marketplaces')+' · Checked '+etStamp(data.as_of)+' · Refreshes every minute while open.';
     checkActions();
@@ -204,7 +209,9 @@
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(panel.open)load({reusePending:true});else checkActions();}});
   setInterval(()=>{if(!document.hidden){if(panel.open)load({reusePending:true});else checkActions();}},60000);
   checkActions();
-  if(location.hash==='#weekly-sales-report'){panel.open=true;panel.scrollIntoView({block:'start'});}
+  if(location.hash==='#weekly-sales-report'||location.hash==='#ws-ebay-holds'||params.has('holds')){
+   panel.open=true;panel.scrollIntoView({block:'start'});
+  }
  }
  window.WeeklyMarketplaceSales={init};
 })();
