@@ -96,8 +96,12 @@
  const records=n=>n+(n===1?' entry':' entries');
  function accountEntry(raw,snap,idx){
   const base={...raw,holdInfo:holdInfo(raw,snap.verified_at)};
+  if(raw.release_observed&&base.holdInfo){
+   base.holdInfo.releaseObserved=true;base.holdInfo.financeChecked=raw.finance_checked;
+  }
   if(!cases)return base;
   const r=cases.classify(base,idx,snap.verified_at);
+  if(!raw.hold_detail&&raw.kind==='sale'&&issueKeys.includes(r.bucket))r.warning='';
   // Keep the original eBay memo as evidence. Do not let an older estimate
   // put an order with a new return back into delivery or release filters.
   if(r.holdInfo&&r.kind==='sale'&&r.issues.length&&issueKeys.includes(r.bucket)){
@@ -130,7 +134,7 @@
   if(!cases||!has){box.replaceChildren();return;}
   const expanded=box.querySelector('details')?.open;
   const issues=entries.filter(r=>inGroup(r,'issues'));
-  const differing=issues.filter(r=>r.warning);
+  const differing=issues.filter(r=>r.warning&&!el.wh.basic);
   const info=idx?.fresh?'Case checks through '+stamp(idx.checked)+'.':
    'Case checks are incomplete or overdue. Unverified sale credits are listed under Needs review.';
   const cards=Object.entries(buckets).map(([key,label])=>{
@@ -151,6 +155,7 @@
   });
   box.innerHTML='<h4>Funds on hold by issue</h4><p class="wh-case-time '+(idx?.fresh?'':'wh-attention')+'">'+h(info)+'</p>'+
    '<div class="wh-why wh-breakdown">'+cards+'</div>'+
+   (el.wh.basic?'<p>Showing the verified hold list and linked cases. Item details and payment descriptions load separately with weekly sales.</p>':'')+
    '<button type="button" class="wh-issue-total" data-wh-bucket="issues">Linked to a return, payment dispute or case · '+records(issues.length)+' · <b>'+usd(sum(issues))+'</b> ↗</button>'+
    '<p>Each hold counts once. A linked case can affect release even if eBay still shows a delivery estimate.</p>'+
    (differing.length?'<p class="wh-attention">Different or missing payment descriptions on '+records(differing.length)+' linked to cases · '+usd(sum(differing))+'.</p>':'')+
@@ -214,8 +219,9 @@
     if(!b.matches('.wh-prev,.wh-next'))el.querySelector('.wh-browser').scrollIntoView({block:'start'});
    };el.onchange=e=>{if(e.target.matches('.wh-credit-month')){el.wh.creditMonth=e.target.value;el.wh.creditPage=0;creditSummary(el);return;}if(e.target.matches('.ws-controls select')){el.wh.page=0;el.wh.creditFilter=null;if(e.target.matches('.wh-month'))el.querySelector('.wh-week').value='';if(e.target.matches('.wh-reason'))el.querySelector('.wh-date').value='all';browse(el);}};el.oninput=e=>{if(e.target.matches('.wh-find')){el.wh.page=0;browse(el);}};
   }
-  el.hidden=false;Object.assign(el.wh,{entries,client,load,verified:Array.isArray(snap.entries)?snap.verified_at:null,reviews:data.ebay_hold_work,reminders:data.ebay_hold_reminders});
-  creditSummary(el);
+  el.hidden=false;Object.assign(el.wh,{entries,client,load,basic:!!data.basic,verified:Array.isArray(snap.entries)?snap.verified_at:null,reviews:data.ebay_hold_work,reminders:data.ebay_hold_reminders});
+  if(data.basic)el.querySelector('.wh-credit-summary').hidden=true;
+  else creditSummary(el);
   const has=!!snap.verified_at&&Array.isArray(snap.entries),apiNew=snap.api_at&&(!has||Date.parse(snap.api_at)>Date.parse(snap.verified_at)),control=apiNew?snap.api_cents:snap.ledger_cents;
   const gap=has&&control!=null?control-snap.ledger_cents:null,stale=has&&Date.now()-Date.parse(snap.verified_at)>6*3600000;
   const headline=has?snap.ledger_cents:control;

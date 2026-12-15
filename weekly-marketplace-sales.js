@@ -140,10 +140,35 @@
   let seq=0,manualMonth=Boolean(requested&&/^\d{4}-(0[1-9]|1[0-2])$/.test(requested)&&requested>='2000-01'&&requested<=month.max);
   month.value=manualMonth?requested:month.max;
   const connect=$('ws-ebay-connect'),earnStatus=$('ws-ebay-status');
-  const itemLedger=(data)=>{
+  const holdHost=$('ws-ebay-holds');
+  // Read the verified ledger independently. The full report adds item and payment details.
+  let detailedVersion=0;
+  async function loadAccount(version,cases){
+   if(!window.WeeklyEbayHolds||!holdHost)return;
+   try{
+    const [result,caseIndex]=await Promise.all([reportRequest(client.rpc('shipment_funds_account'),new AbortController()),cases]);
+    const snap=result.data;
+    if(result.error||!snap?.verified_at||seq!==version||!panel.open||detailedVersion===version)return;
+    const last=holdHost.wh;
+    if(last?.verified&&Date.parse(last.verified)>Date.parse(snap.verified_at))return;
+    const same=last?.verified===snap.verified_at&&!last?.basic;
+    if(same&&Array.isArray(snap.entries)){
+     const details=new Map(last.entries.map(r=>[r.kind+':'+r.ref,r]));
+     snap.entries=snap.entries.map(r=>{
+      const prior=details.get(r.kind+':'+r.ref);
+      return {...r,item_context:prior?.item_context,hold_detail:prior?.hold_detail};
+     });
+    }
+    window.WeeklyEbayHolds.update(holdHost,{month:month.value,caseIndex,ebay_account_holds:snap,basic:!same,
+     ebay_hold_work:same?last.reviews:null,ebay_hold_reminders:same?last.reminders:null},client,load);
+   }catch{
+    if(version===seq&&!holdHost.wh) $('ws-status').textContent='Awaiting hold details from weekly sales…';
+   }
+  }
+  const itemLedger=(data,preserveHolds=false)=>{
     window.WeeklyEbayItems?.update($('ws-ebay-items'),data,client,load);
     window.WeeklyEbayCash?.update($('ws-ebay-cash'),data,client,load);
-    window.WeeklyEbayHolds?.update($('ws-ebay-holds'),data,client,load);
+    if(!preserveHolds)window.WeeklyEbayHolds?.update(holdHost,data,client,load);
   };
   async function earningsStatus(){
    connect.hidden=earnStatus.hidden=market.value!=='ebay'||!client.functions;if(connect.hidden)return;
@@ -187,6 +212,7 @@
    try{
     const cases=market.value==='ebay'||market.value==='all'
      ?window.EbayDashboardCases?.load(client).catch(()=>null):null;
+    if(cases)loadAccount(version,cases);
     const [{data,error},caseIndex]=await Promise.all([
      reportRequest(client.rpc('get_weekly_sales_for_market',{_month:month.value+'-01',_market:market.value}),controller),cases
     ]);
@@ -194,13 +220,17 @@
     if(seq!==version||!panel.open)return;
     const expanded=new Set(Array.from($('ws-results').querySelectorAll('.ws-pay-group[open]'),d=>d.dataset.payKey));
     $('ws-results').innerHTML=render(data,market.value);
-    itemLedger({...data,caseIndex});lastReport={key:market.value+'/'+month.value,at:data.as_of};sourceTimes(data);
+    const detailed=data.ebay_account_holds;
+    const preserve=holdHost?.wh?.verified&&(!detailed?.verified_at||Date.parse(holdHost.wh.verified)>Date.parse(detailed.verified_at));
+    itemLedger({...data,caseIndex},preserve);
+    if(detailed?.verified_at&&!preserve)detailedVersion=version;
+    lastReport={key:market.value+'/'+month.value,at:data.as_of};sourceTimes(data);
     for(const group of $('ws-results').querySelectorAll('.ws-pay-group'))group.open=expanded.has(group.dataset.payKey);
     $('ws-status').textContent=(marketNames[market.value]||'All marketplaces')+' · Checked '+etStamp(data.as_of)+' · Refreshes every minute while open.';
     checkActions();
    }catch{if(seq===version){const keep=lastReport?.key===market.value+'/'+month.value&&$('ws-results').childElementCount>0;
-    if(!keep){$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);}
-    $('ws-status').textContent=keep?'Refresh delayed. Showing the last report from '+etStamp(lastReport.at)+'. Select Refresh sales to retry.':'The sales report could not finish loading. Select Refresh sales to retry; inventory and buyer reports are still available.';}}
+    if(!keep){$('ws-results').replaceChildren();itemLedger(null,true);sourceTimes(null);}
+    $('ws-status').textContent=keep?'Refresh delayed. Showing the last report from '+etStamp(lastReport.at)+'. Select Refresh sales to retry.':('The sales report could not finish loading. Select Refresh sales to retry.'+(holdHost?.wh?.verified?' Account-wide holds are shown separately below.':''));}}
    finally{if(seq===version){requestController=null;$('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');}}
   }
   panel.addEventListener('toggle',()=>{if(panel.open)load();else{seq++;requestController?.abort();requestController=null;$('ws-refresh').disabled=false;$('ws-results').setAttribute('aria-busy','false');}});month.onchange=()=>{manualMonth=true;$('ws-results').replaceChildren();itemLedger(null);sourceTimes(null);load();};

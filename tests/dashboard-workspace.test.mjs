@@ -194,6 +194,30 @@ test('returning to the dashboard reuses its active sales request instead of rest
  assert.equal(await page.evaluate(()=>weeklyRequests.length),2);
 });
 
+test('verified holds remain available when the first sales calculation stalls',async t=>{
+ const page=await open(t,1366);await weeklyRequestFixture(page);
+ await page.addScriptTag({url:origin+'/ebay-hold-details.js'});
+ await page.addScriptTag({url:origin+'/weekly-ebay-holds.js'});
+ await page.clock.install();
+ await page.evaluate(()=>{
+  weeklyMode='pending';
+  fixtures.ebay_issue_sync_lanes=['payment_dispute','return','case','inquiry'].map(lane=>({lane,last_success_at:new Date().toISOString()}));
+  fixtures.ebay_return_cases=[{id:'a',order_number:'order1',source_lane:'return',ebay_status:'ITEM_SHIPPED'}];
+  const rpc=supabase.rpc;
+  supabase.rpc=(n,args)=>n==='shipment_funds_account'?Promise.resolve({data:{
+    verified_at:new Date().toISOString(),ledger_cents:4321,entries:[{oid:'order1',ref:'order1',kind:'sale',cents:4321}]
+  }}):rpc(n,args);
+ });
+ await page.locator('#weekly-sales-report>summary').click();
+ const balance=page.locator('[data-wh-bucket=return]');
+ await expect(balance).toContainText('$43.21');
+ await page.clock.fastForward(30001);
+ await expect(page.locator('#ws-status')).toContainText('Account-wide holds are shown separately');
+ await expect(balance).toContainText('$43.21');
+ await page.locator('#ws-market').selectOption('tiktok');
+ await expect(page.locator('#ws-ebay-holds')).toBeHidden();
+});
+
 test('first-load timeout is actionable and a changed marketplace cancels stale sales responses',async t=>{
  const page=await open(t,1366);await weeklyRequestFixture(page);await page.clock.install();
  await page.evaluate(()=>{weeklyMode='pending';});await page.locator('#weekly-sales-report>summary').click();
