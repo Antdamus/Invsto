@@ -35,12 +35,17 @@ function requestHolds() {
       const data = event.data;
       if (event.origin !== location.origin || event.source !== helper ||
           data?.channel !== 'invstoShipmentHolds' || data.id !== id) return;
+      if (data.progress) {
+        holdMessage(data.progress);
+        $('report-status').textContent = data.progress;
+        return;
+      }
       if (data.error) return finish(data.error);
       if (!Number.isFinite(Date.parse(data.at))) return finish('Seller Hub did not confirm a check time.');
       finish(null, Date.parse(data.at));
     }
     const closed = setInterval(() => { if (helper.closed) finish('The eBay check tab closed early. Try again.'); }, 1000);
-    const timeout = setTimeout(() => finish('Seller Hub timed out. Check your eBay sign-in and retry.'), 460000);
+    const timeout = setTimeout(() => finish('Seller Hub timed out. Check your eBay sign-in and retry.'), 580000);
     cancelCheck = () => finish('Check canceled.');
     window.addEventListener('message', receive);
   });
@@ -132,6 +137,7 @@ async function refresh(checkHolds = false) {
     let receipt;
     if (checkHolds) {
       button.setAttribute('aria-busy','true');
+      $('report-status').textContent = 'Checking eBay holds in Seller Hub…';
       holdMessage('Checking eBay holds in Seller Hub… Keep the check tab open.');
       receipt = await requestHolds();
       if (run !== generation) return;

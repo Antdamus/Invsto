@@ -74,6 +74,10 @@ test('live holds use only the signed-in holds reader, keep the prior list on fai
     if(e.data?.channel!=='invstoReportRequest')return;
     opener.jobs.push(e.data.type);
     if(opener.mode==='wait')return;
+    if(opener.mode==='release'&&opener.jobs.length===5){
+     window.postMessage({channel:'invstoReportResult',id:e.data.id,reply:{ok:false,message:'Seller Hub changed during the check. Refresh again.'}},location.origin);
+     return;
+    }
     const keep=opener.mode==='keep'||opener.mode==='missing';
     const packet={at:'2026-12-04T01:5'+opener.jobs.length+':00Z',count:keep?1:0,total:keep?4000:0,rows:keep?[sale]:[]};
     window.postMessage({channel:'invstoReportResult',id:e.data.id,reply:{ok:true,packet}},location.origin);
@@ -91,7 +95,9 @@ test('live holds use only the signed-in holds reader, keep the prior list on fai
  await page.evaluate(()=>window.open=window.originalOpen);
  for(const mode of ['reject','stale','missing','keep','release']){
   await page.evaluate(mode=>{window.mode=mode;window.failFollowup=mode==='missing';},mode);
-  await button.click();await expect(button).toBeEnabled();
+  await button.click();
+  if(mode==='release')await expect(feedback).toContainText('Rechecking the complete list');
+  await expect(button).toBeEnabled({timeout:10000});
   if(mode==='release')break;
   await expect(feedback).toContainText({keep:'Overdue total unchanged',missing:'order checks were incomplete',stale:'verify a newer',reject:'did not reconcile'}[mode]);
   await expect(amount).toHaveText('$40.00');
@@ -102,12 +108,13 @@ test('live holds use only the signed-in holds reader, keep the prior list on fai
  await expect(page.locator('#report-held-count')).toContainText('0 unique orders');
  await expect(page.locator('#report-call-export')).toBeDisabled();
  await expect(page.locator('#report-account .account-amount')).toHaveText('$0.00');
- assert.deepEqual(await page.evaluate(()=>jobs),Array(5).fill('OG_READ_ACCOUNT_HOLDS'));
+ assert.deepEqual(await page.evaluate(()=>jobs),Array(6).fill('OG_READ_ACCOUNT_HOLDS'));
  assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='shipment_watch_index').length),1);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.evaluate(()=>window.mode='wait');
  const pending=page.waitForEvent('popup');await button.click();const helper=await pending;
  await expect(button).toBeDisabled();
+ await expect(page.locator('#report-status')).toHaveText('Checking eBay holds in Seller Hub…');
  await page.evaluate(()=>window.signOut());await expect(card).toHaveCount(0);
  await expect.poll(()=>helper.isClosed()).toBe(true);
  assert.deepEqual(errors,[]);

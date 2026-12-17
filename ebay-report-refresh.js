@@ -32,14 +32,23 @@
     });
    }
  }
- async function verifyHolds(db){
+ async function verifyHolds(db,onRetry){
   markReaderCheck(false);
   const started=Date.now();
   let packet;
-  try{packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;}
-  catch(e){
-   if(Date.now()-started>100000||!/Waiting for (the )?Seller Hub|Seller Hub changed during the check|Could not read the Seller Hub On hold list/i.test(e.message))throw e;
-   packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;
+  for(let attempt=1;;attempt++){
+   try{packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;break;}
+   catch(e){
+    // A release can shift every following page. Start again from page one, never merge passes.
+    const changing=/Seller Hub changed during the check/i.test(e.message);
+    const limit=changing&&onRetry?4:2;
+    if(attempt>=limit||Date.now()-started>(limit===4?200000:100000)||
+       (!changing&&!/Waiting for (the )?Seller Hub|Could not read the Seller Hub On hold list/i.test(e.message)))throw e;
+    if(onRetry){
+     onRetry(changing?'The hold balance changed. Rechecking the complete list…':'Waiting for Seller Hub. Trying again…');
+     await new Promise(resolve=>setTimeout(resolve,4000));
+    }
+   }
   }
   const saved=await db.rpc('refresh_ebay_hold_ledger',{_at:packet.at,_total:packet.total,_count:packet.count,_rows:packet.rows});
   if(saved.error)throw Error('Held list did not reconcile. Please try again.');
@@ -61,7 +70,10 @@
    if(!db||!(await db.auth.getSession()).data?.session)throw Error('Sign in to Invsto in Edge and try again.');
    await waitForReader('invstoReportWorker');
    if(!document.documentElement.dataset.invstoReportWorker)throw Error('Use Edge with OG eBay Order Link enabled and sign in to Seller Hub.');
-   const packet=await verifyHolds(db);
+   const packet=await verifyHolds(db,message=>{
+    status.textContent=message+' Keep this tab open.';
+    if(!report.closed)report.postMessage({...result,progress:message},location.origin);
+   });
    result.at=packet.at;
    status.textContent='Verified. Returning to the report…';
   }catch(e){status.textContent=result.error=e.message||'Could not check Seller Hub.';}
