@@ -22,15 +22,54 @@
  function markReaderCheck(verified){
   try{localStorage.setItem(readerCheckKey,JSON.stringify({verified,at:Date.now()}));}catch{}
  }
- async function updatePerformance(db,started,manual=false){
+ async function waitForReader(flag){
    // Edge can inject its document-idle bridge just after the window load event.
-   if(document.documentElement&&!document.documentElement.dataset.invstoPerformanceWorker){
+   if(document.documentElement&&!document.documentElement.dataset[flag]){
     await new Promise(resolve=>{
      const finish=()=>{observer.disconnect();clearTimeout(timer);resolve();};
-     const observer=new MutationObserver(()=>{if(document.documentElement.dataset.invstoPerformanceWorker)finish();});
-     const timer=setTimeout(finish,3500);observer.observe(document.documentElement,{attributes:true,attributeFilter:['data-invsto-performance-worker']});
+     const observer=new MutationObserver(()=>{if(document.documentElement.dataset[flag])finish();});
+     const timer=setTimeout(finish,3500);observer.observe(document.documentElement,{attributes:true,attributeFilter:['data-invsto-performance-worker','data-invsto-report-worker']});
     });
    }
+ }
+ async function verifyHolds(db){
+  markReaderCheck(false);
+  const started=Date.now();
+  let packet;
+  try{packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;}
+  catch(e){
+   if(Date.now()-started>100000||!/Waiting for (the )?Seller Hub|Seller Hub changed during the check|Could not read the Seller Hub On hold list/i.test(e.message))throw e;
+   packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;
+  }
+  const saved=await db.rpc('refresh_ebay_hold_ledger',{_at:packet.at,_total:packet.total,_count:packet.count,_rows:packet.rows});
+  if(saved.error)throw Error('Held list did not reconcile. Please try again.');
+  markReaderCheck(true);
+  return packet;
+ }
+ async function checkHoldsOnly(id){
+  const status=document.querySelector('#status');
+  document.querySelector('h1').textContent='Checking eBay holds';
+  const report=window.opener;
+  if(!report||report.closed||!id){status.textContent='Start the check from the shipment and funds report.';return;}
+  try{
+   if(report.location.origin!==location.origin||!report.location.pathname.endsWith('/shipment-funds-report.html'))return;
+  }catch{return;}
+  status.textContent='Keep this tab open while we check every page in Seller Hub. It will close automatically when the check finishes.';
+  const result={channel:'invstoShipmentHolds',id};
+  try{
+   const db=window.supabaseClient;
+   if(!db||!(await db.auth.getSession()).data?.session)throw Error('Sign in to Invsto in Edge and try again.');
+   await waitForReader('invstoReportWorker');
+   if(!document.documentElement.dataset.invstoReportWorker)throw Error('Use Edge with OG eBay Order Link enabled and sign in to Seller Hub.');
+   const packet=await verifyHolds(db);
+   result.at=packet.at;
+   status.textContent='Verified. Returning to the report…';
+  }catch(e){status.textContent=result.error=e.message||'Could not check Seller Hub.';}
+  // Only send a receipt. The report must read the saved ledger with its own permissions.
+  if(!report.closed)report.postMessage(result,location.origin);
+ }
+ async function updatePerformance(db,started,manual=false){
+   await waitForReader('invstoPerformanceWorker');
    if(document.documentElement?.dataset?.invstoPerformanceWorker&&Date.now()-started<5*60000){
     let completed=0,failures=0,consecutiveFailures=0;
     // Keep catching up during this run. Two independent pages at a time keep
@@ -65,6 +104,8 @@
  }
  async function run(){
   if(!new URL(location.href).searchParams.has('job')||window.top!==window)return;
+  const params=new URL(location.href).searchParams;
+  if(params.has('holds'))return checkHoldsOnly(params.get('holds'));
   const started=Date.now();
   const manual=new URL(location.href).searchParams.get('performance')==='manual';
   let pause=false,performanceCheck;
@@ -76,15 +117,7 @@
    const job=await db.rpc('claim_ebay_browser_reports');if(job.error){pause=true;return;}if(!job.data)return;
    const work=job.data,notes=[];let observations=[],statementNote=null;
    if(work.ledger||firstReaderCheckDue()){
-    markReaderCheck(false);
-    try{const started=Date.now();let packet;
-     try{packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;}
-     catch(e){if(Date.now()-started>100000||!/Waiting for (the )?Seller Hub|Seller Hub changed during the check|Could not read the Seller Hub On hold list/i.test(e.message))throw e;
-      packet=(await request('OG_READ_ACCOUNT_HOLDS',{},330000)).packet;}
-     const p=packet;
-     const saved=await db.rpc('refresh_ebay_hold_ledger',{_at:p.at,_total:p.total,_count:p.count,_rows:p.rows});
-     if(saved.error)throw Error('Held list did not reconcile.');
-     markReaderCheck(true);
+    try{const p=await verifyHolds(db);
      notes.push(p.count+(p.count===1?' hold entry verified.':' hold entries verified.'));
     }catch(e){notes.push(e.message);}
    }

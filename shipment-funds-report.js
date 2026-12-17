@@ -2,11 +2,55 @@ import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { buildShipmentFundsReport, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261214-ebay-status';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261214-ebay-status';
-import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261214-ebay-status';
+import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261216-holds';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => value ? new Date(value).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'}) : 'Not verified';
 let db, report, heldRows = [], page = 0, generation = 0, busy = false, timer;
+const holdControls = $('hold-controls');
+let cancelCheck, baseline, verifiedAt;
+function holdMessage(text, warning = false) {
+  $('holds-feedback').classList.toggle('report-warning', warning);
+  $('holds-feedback').textContent = text;
+}
+function requestHolds() {
+  // Open synchronously on the click. The installed bridge only accepts a top-level helper.
+  const id = crypto.randomUUID();
+  const url = new URL('ebay-report-refresh.html', location.href);
+  url.searchParams.set('job', Date.now());
+  url.searchParams.set('holds', id);
+  const helper = window.open(url.href, '_blank');
+  if (!helper) throw Error('Allow pop-ups for Invsto in Edge and try again.');
+  return new Promise((resolve, reject) => {
+    function finish(error, at) {
+      clearInterval(closed);
+      clearTimeout(timeout);
+      window.removeEventListener('message', receive);
+      cancelCheck = null;
+      if (!helper.closed) helper.close();
+      if (error) reject(Error(error));
+      else resolve(at);
+    }
+    function receive(event) {
+      const data = event.data;
+      if (event.origin !== location.origin || event.source !== helper ||
+          data?.channel !== 'invstoShipmentHolds' || data.id !== id) return;
+      if (data.error) return finish(data.error);
+      if (!Number.isFinite(Date.parse(data.at))) return finish('Seller Hub did not confirm a check time.');
+      finish(null, Date.parse(data.at));
+    }
+    const closed = setInterval(() => { if (helper.closed) finish('The eBay check tab closed early. Try again.'); }, 1000);
+    const timeout = setTimeout(() => finish('Seller Hub timed out. Check your eBay sign-in and retry.'), 460000);
+    cancelCheck = () => finish('Check canceled.');
+    window.addEventListener('message', receive);
+  });
+}
+function overdueChange(before, after) {
+  const cents = Math.round(after.heldAmount * 100) - Math.round(before.heldAmount * 100);
+  const count = after.orders - before.orders;
+  const amount = cents ? `Overdue holds ${cents < 0 ? 'down' : 'up'} ${money(Math.abs(cents) / 100)}` : 'Overdue total unchanged';
+  return count ? `${amount} · ${Math.abs(count)} ${count < 0 ? 'fewer' : 'more'} ${Math.abs(count) === 1 ? 'order' : 'orders'}` : amount;
+}
 const followupLabels = {authentication:'Awaiting authentication',overdue:'Ready for eBay follow-up',waiting:'Within two business days',verify_issues:'Refresh issue checks',verify_delivery:'Verify delivery date',verify_amount:'Verify held amount',verify_payment:'Refresh payment evidence'};
 async function rpc(name, args) { const { data, error } = await db.rpc(name, args); if (error) throw Error(error.message); return data; }
 function renderTable() {
@@ -25,30 +69,36 @@ function renderTable() {
 function render(result, failed) {
   const cards = [['Carrier accepted · delivery pending', result.inTransit, false], ['Delivery not confirmed · total', result.undelivered, false], ['Delivered · routine held funds', result.deliveredHeld, true], ['Over 2 business days · still held', result.overdueHeld, true]];
   $('report-summary').innerHTML = cards.map(([title, g, hold]) => `<article><h2>${title}</h2><strong>${g.orders.toLocaleString()} orders</strong><small>${g.packages.toLocaleString()} tracked packages</small><strong class="amount">${money(hold ? g.heldAmount : g.itemValue)}${(hold ? g.heldAmountKnown < g.heldOrders : g.itemValueKnown < g.orders) ? ' · partial' : ''}</strong><small>${hold ? 'Confirmed held dollars' : 'Net item value'} · ${hold ? g.heldAmountKnown : g.itemValueKnown} of ${g.orders} amounts verified</small>${hold ? `<small>${g.staleHeld} held orders have payment evidence older than 24 hours or missing</small>` : `<small>${g.heldOrders} orders have held funds · ${g.unknownFunds} payment statuses unconfirmed</small>`}</article>`).join('');
+  const card = $('report-summary').lastElementChild;
+  card.id = 'overdue-holds';
+  card.append(holdControls);
+  holdControls.hidden = $('report-account').hidden;
+  $('holds-checked').textContent = verifiedAt ? `Seller Hub checked ${date(verifiedAt)} ET` : 'No verified Seller Hub list available';
   const checks = result.rows.map(r => Date.parse(r.checked)).filter(Number.isFinite);
   const gap = result.acceptanceUnconfirmed;
   $('report-breakdown').innerHTML = `<h2>Why the shipment totals differ</h2><p><strong>${gap.orders} orders · ${money(gap.itemValue)}${gap.itemValueKnown < gap.orders ? ' verified so far' : ''}</strong> have no confirmed carrier acceptance in the saved evidence. ${gap.itemValueKnown} of ${gap.orders} item values verified. Missing tracking does not prove a package was never shipped or delivered.</p><div class="report-table-wrap"><table><thead><tr><th>Saved shipment evidence</th><th>Orders</th><th>Packages</th><th>Net item value</th></tr></thead><tbody>${result.breakdown.map(g => `<tr><td>${escape(g.label)}</td><td>${g.orders}</td><td>${g.packages}</td><td>${money(g.itemValue)}${g.itemValueKnown < g.orders ? ' · partial' : ''}</td></tr>`).join('')}<tr class="report-total"><td>Delivery not confirmed · total</td><td>${result.undelivered.orders}</td><td>${result.undelivered.packages}</td><td>${money(result.undelivered.itemValue)}${result.undelivered.itemValueKnown < result.undelivered.orders ? ' · partial' : ''}</td></tr></tbody></table></div><p>Awaiting first scan means the latest usable carrier response is pre-transit. Unconfirmed status means tracking is missing, unavailable, outdated, or requires review.</p>${result.carrierBreakdown.length ? `<p><strong>Orders without confirmed acceptance, by carrier:</strong> ${result.carrierBreakdown.map(g => `${escape(g.carrier.toUpperCase())}: ${g.orders} orders, ${money(g.itemValue)}${g.itemValueKnown < g.orders ? ' verified so far' : ''}`).join(' · ')}.</p>` : ''}<details><summary>Review the ${gap.orders} orders without confirmed acceptance</summary><div class="report-table-wrap"><table><thead><tr><th>Order</th><th>Shipment evidence</th><th>Carrier / tracking</th><th>Net item value</th><th>Last tracking check</th></tr></thead><tbody>${result.rows.filter(r => r.delivery === 'not_confirmed' && !r.inTransit).sort((a,b) => (b.sales ?? -1) - (a.sales ?? -1)).map(r => `<tr><td><a href="shipment-watch.html?shipment=${encodeURIComponent(r.packageIds[0] || r.order_number)}" target="_blank" rel="noopener">${escape(r.order_number)}</a><small>${escape(r.platform)}</small></td><td>${escape(shipmentLabels[r.stage])}</td><td>${escape(r.carriers.toUpperCase())}<small>${escape(r.tracking || 'Needs verification')}</small></td><td>${r.sales === null ? 'Needs verification' : money(r.sales/100)}</td><td>${escape(date(r.trackingChecked))}</td></tr>`).join('')}</tbody></table></div></details>`;
-  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} active tracked packages. ${result.stoppedPackages} stopped packages excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>Carrier accepted means at least one package awaiting delivery has an acceptance scan, including stalled or exception shipments. This is a subset of delivery not confirmed, which also includes missing or unavailable tracking. Orders are counted once: carrier accepted first, then unconfirmed status, then awaiting first scan. Packages are grouped by their own evidence.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Refresh reloads saved evidence; it does not itself contact every carrier.</p><p>Saved payment checks: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders have all tracked packages delivered; ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
+  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} active tracked packages. ${result.stoppedPackages} stopped packages excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>Carrier accepted means at least one package awaiting delivery has an acceptance scan, including stalled or exception shipments. This is a subset of delivery not confirmed, which also includes missing or unavailable tracking. Orders are counted once: carrier accepted first, then unconfirmed status, then awaiting first scan. Packages are grouped by their own evidence.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders have all tracked packages delivered; ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
   $('report-followup-notes').textContent = `${result.excludedHeld.orders} delivered orders with returns, disputes, claims, cancellations or refunds are excluded from payment follow-up totals. ${result.authenticationHeld.orders} awaiting authentication are shown separately. ${result.unverifiedIssues.orders} held orders are also withheld because issue checks are missing or older than 24 hours. ${result.followupNeedsVerification.orders} held orders need date, amount, payment or issue verification before they can enter the call list.`;
   const needsTracking = result.rows.filter(r => r.routineHold && r.ebay?.status === 'no_tracking');
   $('report-missing-tracking').hidden = !needsTracking.length;
   $('report-missing-tracking').textContent = needsTracking.length === 1 ? 'See 1 delivered order without eBay tracking' : 'See ' + needsTracking.length + ' delivered orders without eBay tracking';
   page = 0; renderTable();
 }
-async function refresh() {
-  if (busy) return;
-  busy = true; const run = ++generation;
+function clearReport() {
+  $('report-summary').after(holdControls);
+  holdControls.hidden = true;
+  $('holds-checked').textContent = '';
+  baseline = null;
+  verifiedAt = null;
+  holdMessage('');
   report = null; heldRows = []; $('report-summary').replaceChildren(); $('report-breakdown').replaceChildren(); $('report-coverage').replaceChildren(); $('report-held-rows').replaceChildren(); $('report-followup-notes').textContent='';$('report-missing-tracking').hidden=true;$('report-missing-tracking').textContent=''; $('report-call-export').disabled=true;
   $('report-account').replaceChildren();
-  $('report-export').disabled = true; $('report-refresh').disabled = true;
-  $('report-platform').disabled = true; $('report-held-count').textContent = ''; $('report-page').textContent = '';
+  $('report-export').disabled = true;
+  $('report-held-count').textContent = ''; $('report-page').textContent = '';
   $('report-prev').hidden = true; $('report-next').hidden = true;
   $('report-status').textContent = 'Loading all tracked shipments…';
-  try {
-    const market = $('report-platform').value;
-    $('report-account').hidden=!['ebay','all'].includes(market);
-    let account=null,accountError='';
-    if(!$('report-account').hidden){try{account=await rpc('shipment_funds_account');}catch{accountError='Account-wide funds could not be loaded. The shipment totals below do not represent the whole eBay balance.';}}
+}
+async function loadShipmentData(market, run) {
     const index = await rpc('shipment_watch_index', {_filter:'all',_search:'',_platform:market});
     if (run !== generation) return;
     if (!index.settings?.can_finance) throw Error('Sign in with an active administrator account to view financial reports.');
@@ -66,7 +116,48 @@ async function refresh() {
         if (run === generation) $('report-status').textContent = `Checking financial evidence: ${done} of ${orders.length} orders…`;
       }
     }));
-    records=reconcileShipmentPayments(records,account);
+    return {packages, orders, records, failed};
+}
+async function refresh(checkHolds = false) {
+  if (busy) return;
+  busy = true;
+  const run = ++generation;
+  const market = $('report-platform').value;
+  const oldTotal = report?.overdueHeld;
+  const button = $('refresh-holds');
+  button.disabled = $('report-refresh').disabled = $('report-platform').disabled = true;
+  if (!checkHolds) clearReport();
+  $('report-account').hidden = !['ebay','all'].includes(market);
+  try {
+    let receipt;
+    if (checkHolds) {
+      button.setAttribute('aria-busy','true');
+      holdMessage('Checking eBay holds in Seller Hub… Keep the check tab open.');
+      receipt = await requestHolds();
+      if (run !== generation) return;
+      holdMessage('Verifying the new amounts and updating the order list…');
+    }
+    let account = null, accountError = '';
+    if (!$('report-account').hidden) {
+      try { account = await rpc('shipment_funds_account'); }
+      catch { accountError = 'Account-wide funds could not be loaded. The shipment totals below do not represent the whole eBay balance.'; }
+    }
+    if (run !== generation) return;
+    if (checkHolds) {
+      const at = Date.parse(account?.verified_at);
+      if (!buildAccountFunds(account, [], new Map()).available || !(at >= receipt) ||
+          at > Date.now() || Date.now() - at > 15 * 60000 || (verifiedAt && at <= Date.parse(verifiedAt))) {
+        throw Error('Could not verify a newer eBay hold list. Try again.');
+      }
+    }
+    // Reuse the original shipment/payment records, never a previously reconciled list.
+    const source = baseline || await loadShipmentData(market, run);
+    if (run !== generation) return;
+    const {packages, orders, failed} = source;
+    const records = reconcileShipmentPayments(source.records, account);
+    const heldSales = new Set(account?.entries?.filter(r => r.kind === 'sale').map(r => r.oid));
+    const incomplete = failed || orders.some(o => o.platform === 'ebay' && heldSales.has(o.order_number) && !records.has('ebay:' + o.order_id));
+    if (checkHolds && incomplete) throw Error('Payment records are incomplete. Reload the saved report and retry.');
     const initial = buildShipmentFundsReport(packages, orders, records);
     const candidates = [...new Map([
       ...initial.rows.filter(r => r.delivery === 'delivered' && r.held && r.heldCents !== 0),
@@ -80,17 +171,41 @@ async function refresh() {
       try {
         for(const evidence of await rpc('shipment_funds_followup',{_orders:batch.map(({platform,order_id})=>({platform,order_id}))}) || []) {
           followups.set(evidence.key,evidence);
-          const record=records.get(evidence.key);if(record)record.followup=evidence;
+          const record=records.get(evidence.key);if(record)records.set(evidence.key,{...record,followup:evidence});
         }
       } catch {followupFailed+=batch.length;}
     }
     if (run !== generation) return;
-    report = buildShipmentFundsReport(packages, orders, records);
-    if(!$('report-account').hidden)renderAccountFunds($('report-account'),buildAccountFunds(account,report.rows,followups),accountError);
+    if (checkHolds && (followupFailed || candidates.some(r => r.platform === 'ebay' && !followups.has('ebay:' + r.order_id)))) {
+      throw Error('The order checks were incomplete. Try again.');
+    }
+    const next = buildShipmentFundsReport(packages, orders, records);
+    const funds = buildAccountFunds(account, next.rows, followups);
+    if (!$('report-account').hidden) renderAccountFunds($('report-account'), funds, accountError);
+    verifiedAt = funds.verifiedAt;
+    baseline = incomplete ? null : source;
+    report = next;
     render(report, failed); $('report-export').disabled = false;
     $('report-status').textContent = failed || followupFailed || accountError ? 'Report ready with unverified amounts or follow-up evidence. See coverage below.' : 'Report ready. Based on the latest saved evidence.';
-  } catch (error) { if (run === generation) $('report-status').textContent = error.message; }
-  finally { if (run === generation) { busy = false; $('report-refresh').disabled = false; $('report-platform').disabled = false; } }
+    if (checkHolds) {
+      holdMessage(overdueChange(oldTotal, report.overdueHeld));
+      $('report-status').textContent = 'eBay holds refreshed. Delivery dates use saved tracking.';
+      button.scrollIntoView({block:'nearest'});
+    } else if (location.hash === '#overdue-holds' && !oldTotal) {
+      $('overdue-holds').scrollIntoView({block:'center'});
+    }
+  } catch (error) {
+    if (run !== generation) return;
+    const message = checkHolds ? `${error.message} Showing the previous figures.` : error.message;
+    if (checkHolds) holdMessage(message, true);
+    $('report-status').textContent = message;
+  } finally {
+    if (run === generation) {
+      busy = false;
+      button.removeAttribute('aria-busy');
+      button.disabled = $('report-refresh').disabled = $('report-platform').disabled = false;
+    }
+  }
 }
 async function start() {
   db = window.supabaseClient;
@@ -98,6 +213,7 @@ async function start() {
   if (!session) { $('report-status').innerHTML = 'Please <a href="index.html">sign in</a> to view the report.'; return; }
   $('report-controls').addEventListener('submit', event => {event.preventDefault();refresh();});
   $('report-platform').addEventListener('change',()=>refresh());
+  $('refresh-holds').addEventListener('click',()=>refresh(true));
   $('report-prev').addEventListener('click', () => {page--;renderTable();});
   $('report-next').addEventListener('click', () => {page++;renderTable();});
   $('report-missing-tracking').addEventListener('click',()=>{
@@ -111,8 +227,17 @@ async function start() {
     if (!report) return;
     downloadRows(report.rows,'shipment-funds-report');
   });
-  db.auth.onAuthStateChange(event => {if(event === 'SIGNED_OUT'){generation++;clearInterval(timer);report=null;heldRows=[];$('report-account').replaceChildren();$('report-account').hidden=true;$('report-summary').replaceChildren();$('report-breakdown').replaceChildren();$('report-coverage').replaceChildren();$('report-held-rows').replaceChildren();$('report-followup-notes').textContent='';$('report-missing-tracking').hidden=true;$('report-missing-tracking').textContent='';$('report-export').disabled=true;$('report-call-export').disabled=true;$('report-status').textContent='Signed out. Sign in to continue.';}});
-  await refresh(); timer = setInterval(() => {if (!document.hidden) refresh();}, 900000);
+  db.auth.onAuthStateChange(event => {
+    if (event !== 'SIGNED_OUT') return;
+    generation++;
+    clearInterval(timer);
+    cancelCheck?.();
+    clearReport();
+    $('report-account').hidden = true;
+    $('report-status').textContent = 'Signed out. Sign in to continue.';
+  });
+  timer = setInterval(() => {if (!document.hidden) refresh();}, 900000);
+  await refresh();
 }
 function downloadRows(rows,name) {
   if(!report)return;

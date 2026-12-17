@@ -13,3 +13,15 @@
 #report-held-rows td:nth-child(4){min-width:125px}
 #report-held-count{font-weight:700;color:#173d32}
 @media(max-width:600px){.workspace .filters label,.workspace .filters button{flex-basis:100%;width:100%}}
+#overdue-holds{scroll-margin-top:20px}
+#hold-controls{margin-top:18px;padding-top:16px;border-top:1px solid #c5d9cd}
+#refresh-holds{display:inline-flex;align-items:center;justify-content:center;gap:9px;background:#20513e;border-color:#20513e}
+#refresh-holds:hover:not(:disabled){background:#133c2d}
+#holds-checked{margin-top:10px}
+#holds-feedback{font-weight:650;color:#20513e}
+#holds-feedback.report-warning{color:#923516}
+#holds-feedback:empty{display:none}
+@media(max-width:520px){#refresh-holds{width:100%}}
+@media(prefers-reduced-motion:no-preference){#refresh-holds[aria-busy=true] svg{animation:hold-check 1.2s linear infinite}}
+@keyframes hold-check{to{transform:rotate(360deg)}}
+@media print{#refresh-holds,#holds-feedback{display:none}}
