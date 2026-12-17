@@ -3,6 +3,34 @@ import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
 import { deliveryBusinessWindow, newYorkDay } from './shipment-business-days.mjs?v=20261204-followup';
 
 const cents = value => Math.round(Number(value) * 100);
+const trackingOrder = new Intl.Collator('en', {numeric:true});
+const byTracking = (a,b) => trackingOrder.compare(a,b) || a.localeCompare(b);
+const byAmount = (a,b) => (b.heldCents ?? -1) - (a.heldCents ?? -1)
+  || String(a.order_number).localeCompare(String(b.order_number));
+
+// Work on the full filtered list before pagination. A split order has one
+// order-level credit, so keep its tracking numbers together and count it once.
+export function heldOrderGroups(rows, sort = 'largest') {
+  if (sort === 'amount') return [{rows:[...rows].sort(byAmount)}];
+  const groups = new Map();
+  for (const row of rows) {
+    const tracking = row.tracking || '';
+    if (!groups.has(tracking)) groups.set(tracking,{tracking,rows:[],cents:0,unknown:0});
+    const group = groups.get(tracking);
+    group.rows.push(row);
+    if (row.heldCents == null) group.unknown++;
+    else group.cents += row.heldCents;
+  }
+  for (const group of groups.values()) group.rows.sort(byAmount);
+  return [...groups.values()].sort((a,b) => {
+    if (!a.tracking || !b.tracking) return Number(!a.tracking) - Number(!b.tracking);
+    if (sort === 'largest') {
+      const difference = (b.rows[0].heldCents ?? -1) - (a.rows[0].heldCents ?? -1);
+      if (difference) return difference;
+    }
+    return byTracking(a.tracking,b.tracking);
+  });
+}
 export const shipmentLabels = {
   accepted: 'Carrier accepted · delivery pending',
   awaiting: 'Awaiting first carrier scan',
@@ -51,7 +79,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       key, ...identities.get(key), packages: linked.length,
       delivery: open.length ? 'not_confirmed' : 'delivered', stage,
       carriers: [...new Set((open.length ? open : linked).map(p => p.carrier || 'unconfirmed'))].sort().join(' / '),
-      tracking: [...new Set(linked.map(p => p.tracking_number).filter(Boolean))].join(' / '),
+      tracking: [...new Set(linked.map(p => String(p.tracking_number ?? '').trim().toUpperCase()).filter(Boolean))].sort(byTracking).join(' / '),
       packageIds: open.map(p => p.id),
       trackingChecked: open.map(p => p.last_checked_at).filter(Boolean).sort()[0] || '',
       inTransit: open.some(p => Boolean(p.accepted_at)),

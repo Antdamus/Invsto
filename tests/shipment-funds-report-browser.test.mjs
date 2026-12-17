@@ -133,7 +133,8 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-breakdown')).toContainText('Missing tracking does not prove');
  await expect(cards.nth(2)).toContainText('$40.00 · partial');await expect(cards.nth(2)).toContainText('1 of 2 amounts verified');
  await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
- await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr')).toHaveCount(1);
+ await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(1);
+ await expect(page.locator('#report-held-rows .tracking-group')).toContainText('No tracking number');
  await expect(page.locator('#report-followup-notes')).toContainText('1 delivered orders with returns');
  const callDownload=page.waitForEvent('download');await page.locator('#report-call-export').click();const callCsv=await readFile(await(await callDownload).path(),'utf8');
  assert.match(callCsv,/eBay shipping status/);assert.match(callCsv,/Label created/);
@@ -151,7 +152,8 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-held-rows')).toContainText('order-d');
  await page.locator('#report-ebay-status').selectOption('all');
  await page.locator('#report-held-view').selectOption('all');
- await expect(page.locator('#report-held-rows tr')).toHaveCount(2);await expect(page.locator('#report-held-rows')).toContainText('Needs verification');
+ await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(2);await expect(page.locator('#report-held-rows')).toContainText('Needs verification');
+ await expect(page.locator('#report-held-rows .tracking-group')).toContainText('$40.00 verified · partial');
  await expect(page.locator('#report-held-rows')).not.toContainText('order-f');
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth);assert.equal(overflow,false);
  await mkdir(new URL('../outputs/shipment-funds-report/',import.meta.url),{recursive:true});
@@ -163,4 +165,59 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(cards.nth(2)).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
  await page.evaluate(()=>window.failFinance=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
  await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 5 orders');assert.deepEqual(errors,[]);
+});
+test('held orders sort before pagination and the complete CSV follows the selected sort',async t=>{
+ const context=await browser.newContext({viewport:{width:1366,height:900}});t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage();
+ await page.clock.install({time:new Date('2026-12-04T02:00Z')});
+ await page.addInitScript(()=>{
+  const rows=Array.from({length:53},(_,i)=>({platform:'ebay',order_id:String(i),order_number:'sale-'+i,key:'ebay:'+i}));
+  const packs=['FDX10','FDX2'].map((tracking_number,i)=>({id:'pack'+i,tracking_number,carrier:'FedEx',state:'delivered',
+    delivered_at:'2026-11-20T15:00Z',orders:rows.filter((_,j)=>i===0?j>=51:j<51).map(r=>r.key)}));
+  window.holdTestRpc=async(name,args)=>{
+    if(name==='shipment_funds_account')return {data:null};
+    if(name==='shipment_watch_index')return {data:{packages:packs,orders:rows,settings:{can_finance:true}}};
+    const selected=args._orders.map(o=>rows[Number(o.order_id)]);
+    if(name==='shipment_watch_financials')return {data:selected.map(o=>({...o,currency:'USD',payment:{
+      fund:'held',credit:1+Number(o.order_id),held:1+Number(o.order_id),checked:'2026-12-04T01:00Z'}}))};
+    if(name==='shipment_funds_followup')return {data:selected.map(o=>({key:o.key,issues_checked_at:'2026-12-04T01:00Z',
+      ebay_shipping:{status:o.order_id==='52'?'no_tracking':'label_created',checked:'2026-12-04T00:00:00Z'}}))};
+    throw Error(name);
+  };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+  body:'window.supabaseClient={rpc:window.holdTestRpc,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:()=>{}}};'}));
+ await page.goto(origin+'/shipment-funds-report.html');
+ const sort=page.locator('#report-held-sort'),headers=page.locator('.tracking-group'),amounts=page.locator('#report-held-rows td:nth-child(2)');
+ await expect(sort).toHaveValue('largest');
+ await expect(page.locator('#report-held-count')).toHaveText('53 unique orders · $1,431.00');
+ await expect(headers.first()).toContainText('Tracking FDX10');
+ await expect(amounts.first()).toHaveText('$53.00');await expect(amounts.nth(1)).toHaveText('$52.00');
+ await expect(headers.last()).toContainText('Tracking FDX2');
+ await expect(amounts.nth(2)).toHaveText('$51.00');
+ const firstDownload=page.waitForEvent('download');await page.locator('#report-call-export').click();
+ const firstCSV=await readFile(await(await firstDownload).path(),'utf8');
+ assert.deepEqual(firstCSV.split('\r\n').slice(1,4).map(line=>line.split(',')[1]),['"sale-52"','"sale-51"','"sale-50"']);
+ await sort.selectOption('tracking');
+ await expect(headers).toHaveCount(1);await expect(headers).toContainText('Tracking FDX2');
+ await expect(headers).toContainText('$1,326.00 held');await expect(headers).toContainText('Highest hold $51.00');
+ await expect(amounts.first()).toHaveText('$51.00');await expect(amounts.last()).toHaveText('$2.00');
+ await page.locator('#report-next').click();
+ await expect(headers.first()).toContainText('FDX2 · continued');
+ await expect(headers.last()).toContainText('FDX10');
+ await expect(amounts).toHaveText(['$1.00','$53.00','$52.00']);
+ const dl=page.waitForEvent('download');await page.locator('#report-call-export').click();
+ const csv=await readFile(await(await dl).path(),'utf8');
+ const exported=csv.split('\r\n').slice(1).map(line=>line.split(',')[1]);
+ assert.deepEqual(exported,[...Array.from({length:51},(_,i)=>'"sale-'+(50-i)+'"'),'"sale-52"','"sale-51"']);
+ await sort.selectOption('largest');
+ await expect(page.locator('#report-page')).toHaveText('1–50 of 53');
+ await expect(headers.first()).toContainText('FDX10');await expect(amounts.first()).toHaveText('$53.00');
+ await page.locator('#report-ebay-status').selectOption('label_created');
+ await expect(headers.first()).toContainText('1 order');await expect(amounts.first()).toHaveText('$52.00');
+ await sort.selectOption('amount');await expect(headers).toHaveCount(0);
+ await expect(amounts.first()).toHaveText('$52.00');
+ await page.locator('#report-refresh').click();await expect(amounts.first()).toHaveText('$52.00');
+ await expect(sort).toHaveValue('amount');
 });

@@ -1,12 +1,12 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261214-ebay-status';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261216-tracking';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261214-ebay-status';
 import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261216-holds';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => value ? new Date(value).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'}) : 'Not verified';
-let db, report, heldRows = [], page = 0, generation = 0, busy = false, timer;
+let db, report, page = 0, generation = 0, busy = false, timer;
 const holdControls = $('hold-controls');
 let cancelCheck, baseline, verifiedAt;
 function holdMessage(text, warning = false) {
@@ -58,16 +58,40 @@ function overdueChange(before, after) {
 }
 const followupLabels = {authentication:'Awaiting authentication',overdue:'Ready for eBay follow-up',waiting:'Within two business days',verify_issues:'Refresh issue checks',verify_delivery:'Verify delivery date',verify_amount:'Verify held amount',verify_payment:'Refresh payment evidence'};
 async function rpc(name, args) { const { data, error } = await db.rpc(name, args); if (error) throw Error(error.message); return data; }
+function filteredHolds(view) {
+  const shipping = $('report-ebay-status').value;
+  return (report?.rows || []).filter(r =>
+    (view === 'all' ? r.routineHold : r.followupStatus === view) &&
+    (shipping === 'all' || (r.ebay?.status || 'unknown') === shipping));
+}
+function trackingHeader(group, continued) {
+  const count = group.rows.length;
+  const label = group.tracking ? 'Tracking ' + escape(group.tracking) : 'No tracking number';
+  const subtotal = count === group.unknown ? 'Amount unverified'
+    : money(group.cents / 100) + (group.unknown ? ' verified · partial' : ' held');
+  const highest = count > 1 && group.rows[0].heldCents != null ? `<strong>Highest hold ${money(group.rows[0].heldCents / 100)}</strong>` : '';
+  return `<tr class="tracking-group"><th colspan="7"><div><b>${label}${continued ? ' · continued' : ''}</b>${highest}<span>${count} ${count === 1 ? 'order' : 'orders'} · ${subtotal}</span></div></th></tr>`;
+}
 function renderTable() {
-  const view = $('report-held-view').value, shipping = $('report-ebay-status').value;
-  const base = (report?.rows || []).filter(r => view === 'all' ? r.routineHold : r.followupStatus === view);
-  heldRows = base.filter(r => shipping === 'all' || (r.ebay?.status || 'unknown') === shipping)
-    .sort((a,b) => (b.heldCents ?? -1) - (a.heldCents ?? -1) || String(a.order_number).localeCompare(String(b.order_number)));
+  const view = $('report-held-view').value, sort = $('report-held-sort').value;
+  const groups = heldOrderGroups(filteredHolds(view), sort);
+  const grouped = sort !== 'amount';
+  $('report-sort-note').textContent = {
+    tracking:'Grouped by tracking number, highest held amount first within each group.',
+    largest:'Tracking numbers are ranked by their largest individual hold. Orders under each number run from highest to lowest.',
+    amount:'All orders ranked by held amount, highest first.'
+  }[sort];
+  // Repeat the group heading on the next page, but never count it as an order.
+  const heldRows = groups.flatMap(group => group.rows.map((row, index) => ({row, group, index})));
   const shown = heldRows.slice(page * 50, page * 50 + 50);
-  $('report-held-rows').innerHTML = shown.map(r => `<tr><td>${r.platform === 'ebay' ? `<a href="https://www.ebay.com/mesh/ord/details?orderid=${encodeURIComponent(r.order_number)}" target="_blank" rel="noopener">${escape(r.order_number)}</a>` : escape(r.order_number)}<small>${escape(r.buyer || r.platform)}</small></td><td>${r.heldCents === null ? 'Needs verification' : money(r.heldCents / 100)}</td><td>${escape(date(r.deliveredAt))}<small>${r.businessDays === null ? 'Date needs verification' : `${r.businessDays} complete business days`}</small></td><td>${ebayCell(r.ebay,r.order_number,escape,date)}</td><td>${escape(followupLabels[r.followupStatus])}<small>${r.followupDueDay ? `Two business days end ${escape(r.followupDueDay)} ET` : ''}</small></td><td>${escape(r.holdMemo || 'No release explanation saved')}<small>${escape(r.carriers.toUpperCase())} · ${escape(r.tracking)}</small></td><td>${escape(date(r.checked))}<small>${escape(r.source)}${r.stale ? ' · older than 24h or missing' : ''}</small></td></tr>`).join('') || '<tr><td colspan="7" class="report-empty">No orders qualify for this payment follow-up view.</td></tr>';
-  $('report-held-count').textContent = `${heldRows.length} unique orders · ${money(heldRows.reduce((s,r)=>s+(r.heldCents ?? 0),0)/100)}${heldRows.some(r=>r.heldCents===null)?' · partial':''}`;
+  $('report-held-rows').innerHTML = shown.map(({row:r, group, index}, position) => {
+    const header = grouped && (!index || !position) ? trackingHeader(group, index > 0) : '';
+    const highest = grouped && index === 0 && r.heldCents !== null;
+    return `${header}<tr><td>${r.platform === 'ebay' ? `<a href="https://www.ebay.com/mesh/ord/details?orderid=${encodeURIComponent(r.order_number)}" target="_blank" rel="noopener">${escape(r.order_number)}</a>` : escape(r.order_number)}<small>${escape(r.buyer || r.platform)}</small></td><td${highest ? ' class="group-high"' : ''}>${r.heldCents === null ? 'Needs verification' : money(r.heldCents / 100)}</td><td>${escape(date(r.deliveredAt))}<small>${r.businessDays === null ? 'Date needs verification' : `${r.businessDays} complete business days`}</small></td><td>${ebayCell(r.ebay,r.order_number,escape,date)}</td><td>${escape(followupLabels[r.followupStatus])}<small>${r.followupDueDay ? `Two business days end ${escape(r.followupDueDay)} ET` : ''}</small></td><td>${escape(r.holdMemo || 'No release explanation saved')}<small>${escape(r.carriers.toUpperCase())} · ${escape(r.tracking)}</small></td><td>${escape(date(r.checked))}<small>${escape(r.source)}${r.stale ? ' · older than 24h or missing' : ''}</small></td></tr>`;
+  }).join('') || '<tr><td colspan="7" class="report-empty">No orders qualify for this payment follow-up view.</td></tr>';
+  $('report-held-count').textContent = `${heldRows.length} unique orders · ${money(heldRows.reduce((s,{row})=>s+(row.heldCents ?? 0),0)/100)}${heldRows.some(({row})=>row.heldCents===null)?' · partial':''}`;
   $('report-page').textContent = heldRows.length ? `${page * 50 + 1}–${Math.min(page * 50 + 50, heldRows.length)} of ${heldRows.length}` : '';
-  $('report-call-export').disabled = !report?.rows.some(r=>r.followupStatus==='overdue' && (shipping==='all'||r.ebay?.status===shipping));
+  $('report-call-export').disabled = !filteredHolds('overdue').length;
   $('report-prev').hidden = page === 0;
   $('report-next').hidden = (page + 1) * 50 >= heldRows.length;
 }
@@ -96,7 +120,7 @@ function clearReport() {
   baseline = null;
   verifiedAt = null;
   holdMessage('');
-  report = null; heldRows = []; $('report-summary').replaceChildren(); $('report-breakdown').replaceChildren(); $('report-coverage').replaceChildren(); $('report-held-rows').replaceChildren(); $('report-followup-notes').textContent='';$('report-missing-tracking').hidden=true;$('report-missing-tracking').textContent=''; $('report-call-export').disabled=true;
+  report = null; $('report-summary').replaceChildren(); $('report-breakdown').replaceChildren(); $('report-coverage').replaceChildren(); $('report-held-rows').replaceChildren(); $('report-followup-notes').textContent='';$('report-missing-tracking').hidden=true;$('report-missing-tracking').textContent=''; $('report-call-export').disabled=true;
   $('report-account').replaceChildren();
   $('report-export').disabled = true;
   $('report-held-count').textContent = ''; $('report-page').textContent = '';
@@ -197,6 +221,8 @@ async function refresh(checkHolds = false) {
       holdMessage(overdueChange(oldTotal, report.overdueHeld));
       $('report-status').textContent = 'eBay holds refreshed. Delivery dates use saved tracking.';
       button.scrollIntoView({block:'nearest'});
+    } else if (location.hash === '#held-orders' && !oldTotal) {
+      $('held-orders').scrollIntoView({block:'start'});
     } else if (location.hash === '#overdue-holds' && !oldTotal) {
       $('overdue-holds').scrollIntoView({block:'center'});
     }
@@ -228,7 +254,11 @@ async function start() {
   });
   $('report-ebay-status').addEventListener('change',()=>{page=0;renderTable();});
   $('report-held-view').addEventListener('change',()=>{page=0;renderTable();});
-  $('report-call-export').addEventListener('click',()=>downloadRows(report?.rows.filter(r=>r.followupStatus==='overdue' && ($('report-ebay-status').value==='all'||r.ebay?.status===$('report-ebay-status').value)) || [],'ebay-payment-call-list'));
+  $('report-held-sort').addEventListener('change',()=>{page=0;renderTable();});
+  $('report-call-export').addEventListener('click',()=>{
+    const groups = heldOrderGroups(filteredHolds('overdue'), $('report-held-sort').value);
+    downloadRows(groups.flatMap(group=>group.rows), 'ebay-payment-call-list');
+  });
   $('report-export').addEventListener('click', () => {
     if (!report) return;
     downloadRows(report.rows,'shipment-funds-report');

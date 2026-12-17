@@ -12,6 +12,15 @@
 .workspace .filters button{max-width:100%}
 #report-held-rows td:nth-child(4){min-width:125px}
 #report-held-count{font-weight:700;color:#173d32}
+#held-orders{scroll-margin-top:18px}
+.workspace .filters .held-sort{flex-basis:278px}
+#report-sort-note{font-size:14px;color:#446055;margin:-4px 0 12px}
+.tracking-group th{background:#edf5ee;color:#214f3d;padding:0;border-top:1px solid #cadbce;border-bottom:1px solid #cadbce;letter-spacing:normal;text-transform:none}
+.tracking-group div{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 18px;padding:12px;font-size:14px;font-variant-numeric:tabular-nums}
+.tracking-group b{font-size:15px;overflow-wrap:anywhere}
+.tracking-group span{font-weight:500;color:#41634f}
+#report-held-rows .group-high{color:#164936;font-weight:750;font-variant-numeric:tabular-nums}
+@media(max-width:760px){.tracking-group div{position:sticky;left:0;width:min(88vw,560px);gap:4px 12px}.tracking-group b{width:100%}}
 @media(max-width:600px){.workspace .filters label,.workspace .filters button{flex-basis:100%;width:100%}}
 #overdue-holds{scroll-margin-top:20px}
 #hold-controls{margin-top:18px;padding-top:16px;border-top:1px solid #c5d9cd}

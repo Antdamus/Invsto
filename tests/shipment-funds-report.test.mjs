@@ -1,9 +1,37 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildShipmentFundsReport, reportCsv } from '../shipment-funds-report.mjs';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from '../shipment-funds-report.mjs';
 const now = Date.parse('2026-12-04T02:00:00Z');
 const rec = (sales, held, extra = {}) => ({currency:'USD',net_sales:sales,sales_complete:true,payment:{fund:'held',held,credit:held,checked:'2026-12-04T01:00:00Z',source:'Finances API'},followup:{issues_checked_at:'2026-12-04T01:00:00Z',exclusions:[],hold_memos:[]},...extra});
 const pkg = (id, orders, extra = {}) => ({id,orders,state:'moving',accepted_at:'2026-12-01T12:00:00Z',...extra});
+test('tracking sort keeps numeric IDs intact, sorts by descending cents, and keeps unverified amounts last',()=>{
+  const rows = [
+    ['T10',500,'d'],['T2',null,'e'],['T2',200,'b'],['T2',200,'a'],['T10',50,'c'],
+    ['',700,'x'],['001234567890123456789',120,'n'],['T2',170,'f']
+  ].map(([tracking,heldCents,order_number])=>({tracking,heldCents,order_number}));
+  const groups=heldOrderGroups(rows,'tracking');
+  assert.deepEqual(groups.map(g=>g.tracking),['001234567890123456789','T2','T10','']);
+  assert.deepEqual(groups[1].rows.map(r=>r.order_number),['a','b','f','e']);
+  assert.equal(groups[1].unknown,1);assert.equal(groups[1].cents,570);
+  assert.deepEqual(heldOrderGroups(rows,'largest').map(g=>g.tracking),['T10','T2','001234567890123456789','']);
+  assert.deepEqual(heldOrderGroups(rows,'amount')[0].rows.map(r=>r.heldCents),[700,500,200,200,170,120,50,null]);
+  assert.equal(rows[0].order_number,'d');
+});
+test('default ranks tracking numbers by their largest hold, never the sum, and keeps the smaller holds together',()=>{
+  const rows = [['T1',700],['T2',100],['T1',800],['T2',900],['T3',750]]
+    .map(([tracking,amount])=>({tracking,heldCents:amount*100}));
+  const groups=heldOrderGroups(rows);
+  assert.deepEqual(groups.map(g=>g.tracking),['T2','T1','T3']);
+  assert.deepEqual(groups.flatMap(g=>g.rows.map(r=>r.heldCents/100)),[900,100,800,700,750]);
+});
+test('a split order belongs to one set of tracking numbers and contributes only once',()=>{
+  const packs=[pkg('a',['one','two'],{tracking_number:' T10 ',marketplace_delivered:true}),
+    pkg('b',['one','two'],{tracking_number:'T2',marketplace_delivered:true})];
+  const report=buildShipmentFundsReport(packs,[],new Map([['one',rec(10,8)],['two',rec(20,16)]]),now);
+  const groups=heldOrderGroups(report.rows);
+  assert.equal(groups.length,1);assert.equal(groups[0].tracking,'T2 / T10');
+  assert.equal(groups[0].cents,2400);assert.equal(groups[0].rows.length,2);
+});
 test('in-transit counts include stalls and exceptions, but exclude unscanned, delivered and stopped packages', () => {
   const packages = [pkg('a',['a']),pkg('b',['b'],{state:'stalled'}),pkg('c',['c'],{state:'exception'}),pkg('d',['d'],{accepted_at:null}),pkg('e',['e'],{marketplace_delivered:true}),pkg('f',['f'],{stopped_at:'2026-12-03'})];
   const r = buildShipmentFundsReport(packages, [], new Map(['a','b','c','d','e','f'].map(key => [key,rec(100,95)])), now);
