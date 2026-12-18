@@ -1,7 +1,7 @@
 import { ebayShipping } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 export const accountGroupLabels = {
- waiting:'Delivered · within 2 business days',
- overdue:'Delivered · 2 business days elapsed',
+ waiting:'Delivered · under 2 days',
+ overdue:'2 days after delivery · still on hold',
  verification:'Delivered · needs verification',
  authentication:'Awaiting eBay authentication',
  accepted:'Carrier accepted · delivery pending',

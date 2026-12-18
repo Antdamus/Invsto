@@ -1,8 +1,8 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261218-hold-windows';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261218-48h';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
-import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261218-hold-windows';
-import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261218-hold-windows';
+import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261218-48h';
+import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261218-48h';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = value => value ? new Date(value).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'}) : 'Not verified';
@@ -56,7 +56,7 @@ function overdueChange(before, after) {
   const amount = cents ? `Overdue holds ${cents < 0 ? 'down' : 'up'} ${money(Math.abs(cents) / 100)}` : 'Overdue total unchanged';
   return count ? `${amount} · ${Math.abs(count)} ${count < 0 ? 'fewer' : 'more'} ${Math.abs(count) === 1 ? 'order' : 'orders'}` : amount;
 }
-const followupLabels = {authentication:'Awaiting authentication',overdue:'Ready for eBay follow-up',waiting:'Within two business days',verify_issues:'Refresh issue checks',verify_delivery:'Verify delivery date',verify_amount:'Verify held amount',verify_payment:'Refresh payment evidence'};
+const followupLabels = {authentication:'Awaiting authentication',overdue:'Ready for eBay follow-up',waiting:'Under 2 days since delivery',verify_issues:'Refresh issue checks',verify_delivery:'Verify delivery date',verify_amount:'Verify held amount',verify_payment:'Refresh payment evidence'};
 async function rpc(name, args) { const { data, error } = await db.rpc(name, args); if (error) throw Error(error.message); return data; }
 function filteredHolds(view) {
   const shipping = $('report-ebay-status').value;
@@ -97,7 +97,7 @@ function renderTable() {
   $('report-held-rows').innerHTML = shown.map(({row:r, group, index}, position) => {
     const header = grouped && (!index || !position) ? trackingHeader(group, index > 0) : '';
     const highest = grouped && index === 0 && r.heldCents !== null;
-    return `${header}<tr><td>${r.platform === 'ebay' ? `<a href="https://www.ebay.com/mesh/ord/details?orderid=${encodeURIComponent(r.order_number)}" target="_blank" rel="noopener">${escape(r.order_number)}</a>` : escape(r.order_number)}<small>${escape(r.buyer || r.platform)}</small></td><td${highest ? ' class="group-high"' : ''}>${r.heldCents === null ? 'Needs verification' : money(r.heldCents / 100)}</td><td>${escape(date(r.deliveredAt))}<small>${r.businessDays === null ? 'Date needs verification' : `${r.businessDays} complete business days`}</small></td><td>${ebayCell(r.ebay,r.order_number,escape,date)}</td><td>${escape(followupLabels[r.followupStatus])}<small>${r.followupDueDay ? `Two business days end ${escape(r.followupDueDay)} ET` : ''}</small></td><td>${escape(r.holdMemo || 'No release explanation saved')}<small>${escape(r.carriers.toUpperCase())} · ${escape(r.tracking)}</small></td><td>${escape(date(r.checked))}<small>${escape(r.source)}${r.stale ? ' · older than 24h or missing' : ''}</small></td></tr>`;
+    return `${header}<tr><td>${r.platform === 'ebay' ? `<a href="https://www.ebay.com/mesh/ord/details?orderid=${encodeURIComponent(r.order_number)}" target="_blank" rel="noopener">${escape(r.order_number)}</a>` : escape(r.order_number)}<small>${escape(r.buyer || r.platform)}</small></td><td${highest ? ' class="group-high"' : ''}>${r.heldCents === null ? 'Needs verification' : money(r.heldCents / 100)}</td><td>${escape(date(r.deliveredAt))}<small>${r.elapsedHours === null ? 'Time needs verification' : `${r.elapsedHours} hours since delivery`}</small></td><td>${ebayCell(r.ebay,r.order_number,escape,date)}</td><td>${escape(followupLabels[r.followupStatus])}<small>${r.followupDueAt ? `48 hours · ${escape(date(r.followupDueAt))} ET` : ''}</small></td><td>${escape(r.holdMemo || 'No release explanation saved')}<small>${escape(r.carriers.toUpperCase())} · ${escape(r.tracking)}</small></td><td>${escape(date(r.checked))}<small>${escape(r.source)}${r.stale ? ' · older than 24h or missing' : ''}</small></td></tr>`;
   }).join('') || '<tr><td colspan="7" class="report-empty">No orders qualify for this payment follow-up view.</td></tr>';
   const amounts = heldRows.map(({row}) => row.heldCents).filter(Number.isSafeInteger);
   const subtotal = heldRows.length && !amounts.length ? 'Amount unverified'

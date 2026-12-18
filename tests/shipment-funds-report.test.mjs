@@ -64,7 +64,7 @@ test('active issues are excluded from held totals and call lists; missing issue 
  assert.equal(r.excludedHeld.orders,2);assert.equal(r.unverifiedIssues.orders,2);
 });
 
-test('call list waits for all packages, two full business days and a fresh hold check after that window',()=>{
+test('call list waits for all packages, 48 hours and a fresh hold check after that window',()=>{
  const records=new Map(['old','recent','split','missingDate','stale','preWindow','unknownAmount','zero'].map(k=>[k,rec(100,90)]));
  records.get('stale').payment.checked='2026-12-01T12:00Z';
  records.get('preWindow').payment.checked='2026-12-03T20:00Z';
@@ -73,7 +73,7 @@ test('call list waits for all packages, two full business days and a fresh hold 
  for(const record of records.values()) {record.followup.issues_checked_at='2026-12-04T14:00Z';}
  const packages=[pkg('old',['old','stale','unknownAmount','zero'],{delivered_at:'2026-11-27T15:00Z'}),
   pkg('recent',['recent','split'],{delivered_at:'2026-12-03T15:00Z'}),pkg('split-old',['split'],{delivered_at:'2026-11-20T15:00Z'}),
-  pkg('no-date',['missingDate'],{marketplace_delivered:true}),pkg('pre-window',['preWindow'],{delivered_at:'2026-12-01T15:00Z'})];
+  pkg('no-date',['missingDate'],{marketplace_delivered:true}),pkg('pre-window',['preWindow'],{delivered_at:'2026-12-01T21:00Z'})];
  records.get('old').payment.checked='2026-12-04T14:00Z';
  const r=buildShipmentFundsReport(packages,[],records,testNow),find=k=>r.rows.find(r=>r.key===k);
  assert.equal(r.overdueHeld.orders,1);assert.equal(r.overdueHeld.heldAmount,90);
@@ -94,7 +94,8 @@ test('verified marketplace time can fill missing delivery dates; descriptions an
  ]);
  const r=buildShipmentFundsReport([pkg('p',[...records.keys()],{marketplace_delivered:true})],[],records,now);
  assert.equal(r.overdueHeld.orders,1);assert.equal(r.followupNeedsVerification.orders,2);
- assert.match(reportCsv(r.rows),/Two business days end New York/);
+ assert.match(reportCsv(r.rows),/48 hours after delivery UTC/);
+ assert.match(reportCsv(r.rows),/2026-11-25T15:00:00.000Z/);
 });
 test('paid-out sale credits override stale hold labels, and partial holds use the actual held amount', () => {
   const r=buildShipmentFundsReport([pkg('p',['a','b'],{marketplace_delivered:true})],[],new Map([
@@ -167,16 +168,16 @@ test('one carrier delivery preserves separate eBay states and separates authenti
   assert.match(csv,/123456789012/);
 });
 
-test('a shared delivery moves from waiting to verification to the call list once, at New York midnight',()=>{
+test('a shared delivery moves from waiting to verification to the call list once, exactly 48 hours after delivery',()=>{
  const records=new Map([['a',rec(100,30)],['b',rec(100,45)]]);
- const packages=[pkg('one',['a','b','a'],{delivered_at:'2026-12-01T15:00Z'})];
+ const packages=[pkg('one',['a','b','a'],{delivered_at:'2026-12-02T05:00Z'})];
  const snapshot=at=>{
   const r=buildShipmentFundsReport(packages,[],records,Date.parse(at));
   return [r.waitingHeld.heldAmount,r.overdueHeld.heldAmount,r.followupNeedsVerification.orders];
  };
  assert.deepEqual(snapshot('2026-12-04T04:59:59Z'),[75,0,0]);
  assert.deepEqual(snapshot('2026-12-04T05:00:00Z'),[0,0,2]);
- records.get('a').payment.checked='2026-12-04T05:01Z';
+ records.get('a').payment.checked='2026-12-04T05:00Z';
  assert.deepEqual(snapshot('2026-12-04T05:02Z'),[0,30,1]);
  records.get('b').payment.checked='2026-12-04T05:03Z';
  assert.deepEqual(snapshot('2026-12-04T05:04Z'),[0,75,0]);

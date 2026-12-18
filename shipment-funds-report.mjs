@@ -1,6 +1,6 @@
 import { ebayShipping, ebayOrderLink } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
-import { deliveryBusinessWindow, newYorkDay } from './shipment-business-days.mjs?v=20261204-followup';
+import { deliveryWindow, verifiedTime } from './shipment-delivery-window.mjs?v=20261218-48h';
 
 const cents = value => Math.round(Number(value) * 100);
 const trackingOrder = new Intl.Collator('en', {numeric:true});
@@ -61,16 +61,16 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const exclusions = [...(followup?.exclusions || [])];
     if (Number(record?.refunded) > 0 || Number(record?.cancelled) > 0) exclusions.push('Refund or cancellation recorded');
     const heldCents = held && known(payment.held) && Number(payment.held) >= 0 && record?.currency === 'USD' ? cents(payment.held) : null;
-    const dates = linked.map(p => p.delivered_at).filter(value => value && Number.isFinite(Date.parse(value)) && Date.parse(value) <= now);
+    const dates = linked.map(p => p.delivered_at).filter(value => verifiedTime(value, now));
     const marketplaceDate = followup?.delivery?.at;
-    const fallbackDate = marketplaceDate && Number.isFinite(Date.parse(marketplaceDate)) && Date.parse(marketplaceDate) <= now ? marketplaceDate : null;
+    const fallbackDate = verifiedTime(marketplaceDate, now) ? marketplaceDate : null;
     const deliveredAt = !open.length && (dates.length === linked.length || fallbackDate)
       ? new Date(Math.max(...dates.map(Date.parse), ...(fallbackDate ? [Date.parse(fallbackDate)] : []))).toISOString() : null;
-    const window = deliveredAt ? deliveryBusinessWindow(deliveredAt, now) : null;
+    const window = deliveryWindow(deliveredAt, now);
     const deliveredHold = !open.length && held && heldCents !== 0;
     const followupStatus = !deliveredHold ? 'not_applicable' : exclusions.length ? 'excluded_issue'
       : !issuesFresh ? 'verify_issues' : ebay?.authentication ? 'authentication' : !window ? 'verify_delivery' : heldCents === null ? 'verify_amount'
-      : stale || (window.overdue && newYorkDay(payment.checked) <= window.dueDay) ? 'verify_payment'
+      : stale || !verifiedTime(payment.checked, now) || (window.overdue && checked < Date.parse(window.dueAt)) ? 'verify_payment'
       : window.overdue ? 'overdue' : 'waiting';
     const followupGroup = followupStatus.startsWith('verify_') ? 'verification' : followupStatus;
     const stage = !open.length ? 'delivered' : open.some(p => packageStage(p) === 'accepted') ? 'accepted'
@@ -87,7 +87,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       sales: record?.sales_complete && known(record.net_sales) && record.currency === 'USD' ? cents(record.net_sales) : null,
       held, fundStatus: status,
       heldCents, buyer:followup?.buyer || '', deliveredAt,
-      deliveryDay:window?.deliveryDay || '', followupDueDay:window?.dueDay || '', businessDays:window?.completed ?? null,
+      deliveryDay:window?.deliveryDay || '', followupDueAt:window?.dueAt || '', elapsedHours:window?.elapsedHours ?? null,
       ebay, followupGroup, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
       holdMemo:(followup?.hold_memos || []).join('; '),
       checked: payment.checked || '', source: payment.source || 'Unconfirmed',
@@ -140,7 +140,7 @@ export function reportCsv(rows) {
     return '"' + text.replaceAll('"', '""') + '"';
   };
   return [
-    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Completed business days after delivery', 'Two business days end New York', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link'],
-    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.businessDays, r.followupDueDay, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '']),
+    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Hours since delivery', '48 hours after delivery UTC', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link'],
+    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.elapsedHours, r.followupDueAt, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '']),
   ].map(row => row.map(cell).join(',')).join('\r\n');
 }

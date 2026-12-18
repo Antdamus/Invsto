@@ -131,6 +131,8 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-breakdown')).toContainText('1 orders · $300.00');
  await expect(page.locator('#report-breakdown')).toContainText('Tracking status unconfirmed');
  await expect(page.locator('#report-breakdown')).toContainText('Missing tracking does not prove');
+ await expect(cards.nth(2)).toContainText('Delivered · under 2 days');
+ await expect(cards.nth(3)).toContainText('2 days after delivery · still on hold');
  await expect(cards.nth(2)).toContainText('$20.00');await expect(cards.nth(2)).toContainText('1 of 1 amounts verified');
  await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
  await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(1);
@@ -154,6 +156,9 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-held-rows')).not.toContainText('order-b');
  const waitingDownload=page.waitForEvent('download');await page.getByRole('button',{name:'Download waiting orders'}).click();
  const waitingCsv=await readFile(await(await waitingDownload).path(),'utf8');
+ assert.match(waitingCsv,/48 hours after delivery UTC/);
+ assert.match(waitingCsv,/2026-12-05T13:00:00.000Z/);
+ await expect(page.locator('#report-held-rows')).toContainText('48 hours · Dec 5, 2026, 8:00 AM ET');
  assert.match(waitingCsv,/order-g/);assert.doesNotMatch(waitingCsv,/order-[bdf]/);
  await page.locator('#report-missing-tracking').click();
  await expect(page.locator('#report-held-view')).toHaveValue('waiting');
