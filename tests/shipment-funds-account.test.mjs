@@ -47,3 +47,12 @@ test('seller funds preserve available, processing and held balances and reject i
  assert.equal(sellerFundsSummary({fundsOnHold:amount('1.00')}).api_processing_cents,null);
  assert.throws(()=>sellerFundsSummary({...payload,availableFunds:{currency:'EUR',value:'0.07'}}));
 });
+
+test('the ledger splits delivered credits using the same exclusive groups as the report',()=>{
+ const entries=[sale('recent',9000),sale('elapsed',5000),sale('undated',4000)];
+ const shipments=entries.map(({oid},i)=>({platform:'ebay',order_number:oid,stage:'delivered',followupGroup:['waiting','overdue','verification'][i]}));
+ const model=buildAccountFunds(snapshot(entries),shipments,clear(entries.map(r=>r.oid)),now);
+ const groups=model.groups.filter(g=>g.count).map(g=>[g.stage,g.count,g.cents]);
+ assert.deepEqual(groups,[['waiting',1,9000],['overdue',1,5000],['verification',1,4000]]);
+ assert.equal(model.routine.cents,18000);
+});

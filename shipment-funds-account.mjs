@@ -1,6 +1,8 @@
 import { ebayShipping } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 export const accountGroupLabels = {
- delivered:'Delivered · awaiting release',
+ waiting:'Delivered · within 2 business days',
+ overdue:'Delivered · 2 business days elapsed',
+ verification:'Delivered · needs verification',
  authentication:'Awaiting eBay authentication',
  accepted:'Carrier accepted · delivery pending',
  awaiting:'Awaiting first carrier scan',
@@ -33,7 +35,9 @@ export function buildAccountFunds(account, shipmentRows, followups, now=Date.now
   const bucket=entry.kind!=='sale'?'reserve':exclusions.length?'excluded':reason?'unverified':'routine';
   const pendingStage=entry.order_status==='pending'?(entry.label_status==='label_uploaded'||entry.saved_tracking?'pending_label':'pending_no_label'):'outside';
   const ebay=shipment?.ebay || ebayShipping(followup,now);
-  return {...entry,ebay,bucket,reason,stage:ebay.authentication?'authentication':shipment?.stage||pendingStage,tracking:shipment?.tracking||entry.saved_tracking||'',buyer:followup?.buyer||'',holdMemo:(followup?.hold_memos||[]).join('; ')};
+  const deliveredStage=['waiting','overdue'].includes(shipment?.followupGroup)?shipment.followupGroup:'verification';
+  const stage=ebay.authentication?'authentication':shipment?.stage==='delivered'?deliveredStage:shipment?.stage||pendingStage;
+  return {...entry,ebay,bucket,reason,stage,tracking:shipment?.tracking||entry.saved_tracking||'',buyer:followup?.buyer||'',holdMemo:(followup?.hold_memos||[]).join('; ')};
  });
  const group=items=>({count:items.length,cents:items.reduce((n,r)=>n+r.cents,0)});
  const routine=rows.filter(r=>r.bucket==='routine');

@@ -68,11 +68,11 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       ? new Date(Math.max(...dates.map(Date.parse), ...(fallbackDate ? [Date.parse(fallbackDate)] : []))).toISOString() : null;
     const window = deliveredAt ? deliveryBusinessWindow(deliveredAt, now) : null;
     const deliveredHold = !open.length && held && heldCents !== 0;
-    const routineHold = deliveredHold && !exclusions.length && issuesFresh && !ebay?.authentication;
     const followupStatus = !deliveredHold ? 'not_applicable' : exclusions.length ? 'excluded_issue'
       : !issuesFresh ? 'verify_issues' : ebay?.authentication ? 'authentication' : !window ? 'verify_delivery' : heldCents === null ? 'verify_amount'
-      : window.overdue && (stale || !payment.checked || newYorkDay(payment.checked) <= window.dueDay) ? 'verify_payment'
+      : stale || (window.overdue && newYorkDay(payment.checked) <= window.dueDay) ? 'verify_payment'
       : window.overdue ? 'overdue' : 'waiting';
+    const followupGroup = followupStatus.startsWith('verify_') ? 'verification' : followupStatus;
     const stage = !open.length ? 'delivered' : open.some(p => packageStage(p) === 'accepted') ? 'accepted'
       : open.some(p => packageStage(p) === 'unknown') ? 'unknown' : 'awaiting';
     return {
@@ -88,7 +88,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       held, fundStatus: status,
       heldCents, buyer:followup?.buyer || '', deliveredAt,
       deliveryDay:window?.deliveryDay || '', followupDueDay:window?.dueDay || '', businessDays:window?.completed ?? null,
-      ebay, routineHold, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
+      ebay, followupGroup, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
       holdMemo:(followup?.hold_memos || []).join('; '),
       checked: payment.checked || '', source: payment.source || 'Unconfirmed',
       stale,
@@ -109,8 +109,6 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
   }
   const undelivered = rows.filter(r => r.delivery === 'not_confirmed');
   const transit = rows.filter(r => r.inTransit);
-  const deliveredHeld = rows.filter(r => r.routineHold);
-  const heldKeys = new Set(deliveredHeld.map(r => r.key));
   const selectedGroup = selected => group(selected, new Set(selected.flatMap(r => byOrder.get(r.key).map(p => p.id))).size);
   const breakdown = ['accepted', 'awaiting', 'unknown'].map(stage => ({stage, label:shipmentLabels[stage],
     ...group(rows.filter(r => r.stage === stage), live.filter(p => !delivered(p) && packageStage(p) === stage).length)}));
@@ -122,12 +120,12 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     acceptanceUnconfirmed: group(pendingAcceptance, live.filter(p => !delivered(p) && !p.accepted_at).length),
     inTransit: group(transit, live.filter(p => !delivered(p) && p.accepted_at).length),
     undelivered: group(undelivered, live.filter(p => !delivered(p)).length),
-    deliveredHeld: group(deliveredHeld, live.filter(p => delivered(p) && p.orders?.some(key => heldKeys.has(key))).length),
-    overdueHeld: selectedGroup(rows.filter(r => r.followupStatus === 'overdue')),
+    waitingHeld: selectedGroup(rows.filter(r => r.followupGroup === 'waiting')),
+    overdueHeld: selectedGroup(rows.filter(r => r.followupGroup === 'overdue')),
     authenticationHeld: selectedGroup(rows.filter(r => r.followupStatus === 'authentication')),
     excludedHeld: selectedGroup(rows.filter(r => r.followupStatus === 'excluded_issue')),
     unverifiedIssues: selectedGroup(rows.filter(r => r.followupStatus === 'verify_issues')),
-    followupNeedsVerification: selectedGroup(rows.filter(r => r.followupStatus.startsWith('verify_'))),
+    followupNeedsVerification: selectedGroup(rows.filter(r => r.followupGroup === 'verification')),
     allDelivered: group(rows.filter(r => r.delivery === 'delivered'), live.filter(delivered).length),
     total: group(rows, live.length),
     stoppedPackages: packages.length - live.length,

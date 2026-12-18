@@ -37,18 +37,18 @@ test('in-transit counts include stalls and exceptions, but exclude unscanned, de
   const r = buildShipmentFundsReport(packages, [], new Map(['a','b','c','d','e','f'].map(key => [key,rec(100,95)])), now);
   assert.equal(r.inTransit.orders,3); assert.equal(r.inTransit.itemValue,300);
   assert.equal(r.undelivered.orders,4); assert.equal(r.undelivered.itemValue,400);
-  assert.equal(r.deliveredHeld.orders,1); assert.equal(r.deliveredHeld.heldAmount,95);
+  assert.equal(r.followupNeedsVerification.orders,1); assert.equal(r.followupNeedsVerification.heldAmount,95);
   assert.equal(r.stoppedPackages,1);
 });
 test('shared and split orders are counted once and partially delivered orders stay undelivered', () => {
   const r=buildShipmentFundsReport([pkg('one',['a','a']),pkg('two',['a'],{delivered_at:'2026-12-03'}),pkg('three',['b'],{delivered_at:'2026-12-03'}),pkg('four',['b'],{marketplace_delivered:true})],[],new Map([['a',rec(100,90)],['b',rec(50,40)]]),now);
   assert.equal(r.total.orders,2);assert.equal(r.undelivered.itemValue,100);assert.equal(r.splitDeliveryOrders,1);
-  assert.equal(r.deliveredHeld.orders,1);assert.equal(r.deliveredHeld.heldAmount,40);assert.equal(r.deliveredHeld.packages,2);
+  assert.equal(r.followupNeedsVerification.orders,1);assert.equal(r.followupNeedsVerification.heldAmount,40);assert.equal(r.followupNeedsVerification.packages,2);
 });
 test('missing and non-USD amounts stay unverified; zero refunded values remain verified', () => {
   const r=buildShipmentFundsReport([pkg('p',['a','b','c','d'],{marketplace_delivered:true})],[],new Map([['a',rec(0,0)],['b',rec(100,null)],['c',rec(80,70,{currency:'EUR'})]]),now);
   assert.equal(r.total.itemValueKnown,2);assert.equal(r.total.itemValue,100);
-  assert.equal(r.deliveredHeld.heldAmountKnown,0);assert.equal(r.deliveredHeld.heldAmount,0);
+  assert.equal(r.followupNeedsVerification.heldAmountKnown,0);assert.equal(r.followupNeedsVerification.heldAmount,0);
   assert.equal(r.allDelivered.unknownFunds,1);
 });
 
@@ -59,7 +59,7 @@ test('active issues are excluded from held totals and call lists; missing issue 
   ['staleIssue',rec(100,90,{followup:{issues_checked_at:'2026-11-30',exclusions:[]}})]
  ]);
  const r=buildShipmentFundsReport([pkg('p',[...records.keys()],{delivered_at:'2026-11-27T14:00Z'})],[],records,now);
- assert.equal(r.deliveredHeld.orders,1);assert.equal(r.deliveredHeld.heldAmount,90);
+ assert.equal(r.waitingHeld.orders,0);assert.equal(r.waitingHeld.heldAmount,0);
  assert.equal(r.overdueHeld.orders,1);assert.equal(r.overdueHeld.heldAmount,90);
  assert.equal(r.excludedHeld.orders,2);assert.equal(r.unverifiedIssues.orders,2);
 });
@@ -77,6 +77,8 @@ test('call list waits for all packages, two full business days and a fresh hold 
  records.get('old').payment.checked='2026-12-04T14:00Z';
  const r=buildShipmentFundsReport(packages,[],records,testNow),find=k=>r.rows.find(r=>r.key===k);
  assert.equal(r.overdueHeld.orders,1);assert.equal(r.overdueHeld.heldAmount,90);
+ assert.deepEqual([r.waitingHeld.orders,r.waitingHeld.packages,r.waitingHeld.heldAmount],[2,2,180]);
+ assert.equal(r.followupNeedsVerification.orders,4);
  assert.equal(find('recent').followupStatus,'waiting');assert.equal(find('split').deliveryDay,'2026-12-03');
  assert.equal(find('missingDate').followupStatus,'verify_delivery');assert.equal(find('stale').followupStatus,'verify_payment');
  assert.equal(find('preWindow').followupStatus,'verify_payment');assert.equal(find('unknownAmount').followupStatus,'verify_amount');
@@ -99,7 +101,7 @@ test('paid-out sale credits override stale hold labels, and partial holds use th
     ['a',rec(100,90,{payment:{fund:'held',credit:90,held:90,payouts:[{status:'SUCCEEDED',sale:90}]}})],
     ['b',rec(100,30,{payment:{fund:'held',credit:90,held:30}})],
   ]),now);
-  assert.equal(r.deliveredHeld.orders,1);assert.equal(r.deliveredHeld.heldAmount,30);assert.equal(r.rows.find(r=>r.key==='b').fundStatus,'mixed');
+  assert.equal(r.followupNeedsVerification.orders,1);assert.equal(r.followupNeedsVerification.heldAmount,30);assert.equal(r.rows.find(r=>r.key==='b').fundStatus,'mixed');
 });
 test('old, missing and future payment timestamps are flagged separately from reported amounts', () => {
   const r=buildShipmentFundsReport([pkg('p',['a','b','c','d'])],[],new Map([
@@ -163,4 +165,19 @@ test('one carrier delivery preserves separate eBay states and separates authenti
   assert.match(csv,/No tracking added/);
   assert.match(csv,/Delivered/);
   assert.match(csv,/123456789012/);
+});
+
+test('a shared delivery moves from waiting to verification to the call list once, at New York midnight',()=>{
+ const records=new Map([['a',rec(100,30)],['b',rec(100,45)]]);
+ const packages=[pkg('one',['a','b','a'],{delivered_at:'2026-12-01T15:00Z'})];
+ const snapshot=at=>{
+  const r=buildShipmentFundsReport(packages,[],records,Date.parse(at));
+  return [r.waitingHeld.heldAmount,r.overdueHeld.heldAmount,r.followupNeedsVerification.orders];
+ };
+ assert.deepEqual(snapshot('2026-12-04T04:59:59Z'),[75,0,0]);
+ assert.deepEqual(snapshot('2026-12-04T05:00:00Z'),[0,0,2]);
+ records.get('a').payment.checked='2026-12-04T05:01Z';
+ assert.deepEqual(snapshot('2026-12-04T05:02Z'),[0,30,1]);
+ records.get('b').payment.checked='2026-12-04T05:03Z';
+ assert.deepEqual(snapshot('2026-12-04T05:04Z'),[0,75,0]);
 });
