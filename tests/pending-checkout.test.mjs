@@ -88,6 +88,97 @@ async function scan(p,value='OG%,001'){
   await p.locator('#item-scan').fill(value);await p.locator('#item-scan').press('Enter');
 }
 
+for(const width of [320,390,1366]) test(`multi-item keyword search, photo verification and repeat scans at ${width}px`,async t=>{
+  const p=await open(t,{width});
+  p.setDefaultTimeout(6500);
+  await p.addScriptTag({url:origin+'/barcode-scanner.js'});
+  await p.evaluate(()=>{
+    item.title='14K yellow gold rope chain';
+    item.description='Lobster clasp, 22 inches';
+    item.photos=['missing','chain'];
+    matches=[item,{...item,id:'item-b',title:'14K gold bracelet',photos:[],barcode:'OG0002'}];
+    exact=false;
+    resolvePhotoUrl=async path=>path==='chain'?'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><rect width="90" height="90" fill="#fff"/><ellipse cx="45" cy="45" rx="25" ry="36" stroke="#bc9236" stroke-width="4" fill="none"/></svg>'):'';
+  });
+  await p.locator('#multi-item-mode').click();
+  const input=p.locator('#item-scan');
+  const panel=p.locator('#checkout-item-scan');
+  assert.equal(await panel.locator('[data-scan-target="item-scan"]').getAttribute('data-scan-action'),'find-item');
+  await input.fill('gold');
+  await panel.locator('.piece-match img').waitFor();
+  assert.equal(await input.inputValue(),'gold');
+  assert.equal(await p.locator('.piece-match').count(),2);
+  assert.match(await p.locator('.piece-match').last().innerText(),/No photo/);
+  await p.evaluate(()=>matches=[item]);
+  await input.fill('clasp gold');
+  await p.locator('#find-item').click();
+  await panel.locator('.piece-match img').waitFor();
+  assert.equal(await p.locator('.piece-row').count(),0);
+  assert.equal(await input.inputValue(),'clasp gold');
+  assert.equal(await p.locator('#item-confirm-modal').isVisible(),false);
+  await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
+  await panel.screenshot({path:`test-results/pieces-search-${width}.png`});
+  await panel.locator('.piece-add').click();
+  await p.locator('.piece-row img').waitFor();
+  assert.equal(await input.inputValue(),'');
+  await p.locator('.piece-row .piece-enlarge').click();
+  await p.locator('#no-inventory-photo-viewer-modal').waitFor();
+  assert.equal(await p.locator('#no-inventory-photo-viewer-image').getAttribute('alt'),'14K yellow gold rope chain');
+  await p.locator('#dismiss-no-inventory-photo-viewer').click();
+  await p.evaluate(()=>{exact=true;lookupDelay=400;});
+  await scan(p);await scan(p);
+  await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='3 pieces');
+  await input.fill('OG%,001'); // Scanner without an Enter suffix.
+  await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='4 pieces');
+  await p.locator('.piece-row img').waitFor();
+  assert.equal(await p.locator('.piece-row').count(),1);
+  assert.equal(await p.locator('.piece-row b').textContent(),'4');
+  assert.deepEqual(await p.evaluate(()=>[state.stagedFulfillments.get('line-a').qty,stockQuantity]),[1,5]);
+  await panel.screenshot({path:`test-results/pieces-added-${width}.png`});
+  const overflow=await panel.evaluate(el=>[el,...el.querySelectorAll('.piece-row,.piece-actions,.piece-match,.scan-row,#piece-list,#piece-panel')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.className||e.id));
+  assert.deepEqual(overflow,[]);
+});
+
+test('repeat scans reuse a chosen source on this line and stay within available stock',async t=>{
+ const p=await open(t);
+ p.setDefaultTimeout(6000);
+ await p.locator('#multi-item-mode').click();
+ await p.evaluate(()=>rows.push({...rows[0],id:'second',quantity:3,location:{...rows[0].location,location_name:'Second tray'}}));
+ await scan(p);
+ await p.locator('#piece-source-slot #location-results button').last().click();
+ await scan(p);
+ await p.waitForFunction(()=>document.querySelector('.piece-row b')?.textContent==='2');
+ assert.deepEqual(await p.evaluate(()=>state.stagedFulfillments.get('line-a').pieces.map(x=>x.row.id)),['second']);
+ await p.evaluate(()=>rows=rows.slice(1));
+ await scan(p);await scan(p);
+ await p.waitForFunction(()=>document.querySelector('#piece-status').textContent.includes('No available stock'));
+ assert.equal(await p.locator('.piece-row b').textContent(),'3');
+ await p.locator('#piece-clear-scan').click();
+ await p.locator('#piece-done').click();
+ assert.equal(await p.locator('#piece-source-slot #checkout-source').count(),0);
+});
+
+test('typing past a slow keyword search and clearing a failed lookup never stages an item',async t=>{
+ const p=await open(t);
+ p.setDefaultTimeout(6000);
+ await p.locator('#multi-item-mode').click();
+ await p.evaluate(()=>{exact=false;lookupDelay=1200;});
+ const input=p.locator('#item-scan');
+ await input.fill('vintage');
+ await p.waitForFunction(()=>calls.some(c=>c.args?._term==='vintage'));
+ await p.evaluate(()=>matches=[]);
+ await input.fill('vintage ring');
+ await p.waitForFunction(()=>document.querySelector('#piece-status').textContent.includes('No match'));
+ await p.waitForTimeout(850);
+ assert.equal(await p.locator('.piece-match').count(),0);
+ await p.evaluate(()=>matches=[item]);
+ await input.fill('watch');
+ await p.locator('.piece-add').waitFor();
+ await p.locator('#piece-clear-scan').click();
+ assert.equal(await input.inputValue(),'');
+ assert.deepEqual(await p.evaluate(()=>[state.stagedFulfillments.size,state.pieceScans.length]),[0,0]);
+});
+
 async function prepareNoInventoryReview(p) {
   await p.evaluate(() => {
     hydrateNoInventoryVideoReceiptEvidenceThumbnails = async () => {};

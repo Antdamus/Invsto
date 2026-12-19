@@ -61,6 +61,7 @@ before(async()=>{
  await db.exec(reserve.slice(reserve.indexOf('create or replace function public.reserve_ebay_order_line_stock_from_line()')));
  const core=await migration('20260515090000_ebay_pending_orders_worker_checkout.sql');await db.exec(core.slice(core.indexOf('create or replace function public.fulfill_ebay_order_line(')));
  const checkout=await migration('20260930160000_pending_inventory_checkout.sql');await db.exec(checkout.slice(checkout.indexOf('create function public.lookup_pending_checkout_items')));
+ await db.exec(await migration('20261219011000_pending_checkout_keyword_search.sql'));
  const evidence=await migration('20260517134000_no_inventory_order_evidence_repository.sql');await db.exec(evidence.slice(evidence.indexOf('create or replace function public.complete_ebay_order_lines_without_inventory_evidence(')));
 
  await db.exec(await migration('20261008180000_pending_inventory_attachments.sql'));
@@ -93,6 +94,28 @@ beforeEach(async()=>{
  insert into ebay_order_lines(id,order_id,item_title) values('${id(11)}','${id(2)}','Order item'),('${id(12)}','${id(2)}','Another line');`);
 });
 after(async()=>db?.close());
+
+test('checkout keyword matching uses every word, returns photos and keeps barcode priority',async()=>{
+ const lookup=term=>scalar('select lookup_pending_checkout_items($1) v',[term]);
+ await db.exec(`update item_types set description='18K vintage clasp',categories=array['Jewelry'],photos=array['photos/chain.jpg'] where id='${id(21)}';
+   insert into bulk_batches values ('${id(71)}','${id(21)}','BAG77');
+   insert into item_types(id,title,barcode) values ('${id(23)}','Gold chain 18k','OTHER-23');
+   update item_types set deleted_at=now() where id='${id(23)}';`);
+ const match=await lookup('  18k  CHAIN   gold ');
+ assert.equal(match.exact,false);
+ assert.deepEqual(match.items.map(i=>[i.id,i.photos[0]]),[[id(21),'photos/chain.jpg']]);
+ assert.equal((await lookup('jewelry clasp')).items.length,1);
+ for(const term of ['silver chain','gold %','_'])assert.deepEqual((await lookup(term)).items,[]);
+ const bag=await lookup('bag77');
+ assert.equal(bag.exact,true);
+ assert.deepEqual(bag.items[0].checkout_batch_ids,[id(71)]);
+ await db.exec(`update item_types set barcode='gold chain' where id='${id(22)}'`);
+ const barcode=await lookup('Gold Chain');
+ assert.equal(barcode.exact,true);
+ assert.deepEqual(barcode.items.map(i=>i.id),[id(22)]);
+ await db.exec("set test.allowed='no'");
+ await assert.rejects(lookup('18k gold'),{code:'42501'});
+});
 
 
 

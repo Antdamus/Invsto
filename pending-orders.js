@@ -7796,10 +7796,77 @@ function renderSelectionSummary() {
   `;
 }
 
+// Reuse signed URLs while the list repaints after each scan. Never replace a
+// thumbnail in a different row when a previous image finishes loading late.
+const checkoutPhotos = new Map();
+async function showCheckoutPhoto(holder, item) {
+  const paths = new Set([firstItemPhoto(item), item?.photo_url, ...(Array.isArray(item?.photos) ? item.photos : [])].filter(Boolean));
+  if (!holder || !paths.size) return;
+  holder.textContent = "Loading…";
+  for (const path of paths) {
+    try {
+      if (!checkoutPhotos.has(path) || checkoutPhotos.get(path).expires < Date.now()) {
+        if (checkoutPhotos.size >= 100) checkoutPhotos.delete(checkoutPhotos.keys().next().value);
+        checkoutPhotos.set(path, {url: resolvePhotoUrl(path), expires: Date.now() + 50 * 60000});
+      }
+      const url = await checkoutPhotos.get(path).url;
+      if (!holder.isConnected) return;
+      if (!url) { checkoutPhotos.delete(path); continue; }
+      const image = new Image();
+      image.alt = item.title || "Inventory item";
+      image.src = url;
+      await image.decode();
+      if (!holder.isConnected) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "piece-enlarge";
+      button.setAttribute("aria-label", `Enlarge photo of ${image.alt}`);
+      button.append(image);
+      button.addEventListener("click", () => openEvidencePhotoObjectViewer({
+        previewUrl: url, label: image.alt, auditText: item.barcode, inventory: true,
+      }, "item-scan"));
+      holder.replaceChildren(button);
+      return;
+    } catch {
+      checkoutPhotos.delete(path);
+    }
+  }
+  holder.textContent = "No photo";
+}
+
+function renderPieceMatch(item, container) {
+  const card = document.createElement("div");
+  card.className = "piece-match";
+  card.innerHTML = `
+    <div class="piece-photo">No photo</div>
+    <div class="piece-info">
+      <strong>${escapeHtml(item.title || "Inventory item")}</strong>
+      <small>${escapeHtml(item.barcode || "No barcode")}${item.weight ? ` · ${Number(item.weight).toFixed(2)} g` : ""}</small>
+      ${item.description ? `<small class="piece-description">${escapeHtml(item.description)}</small>` : ""}
+    </div>
+    ${state.selectedItem ? "" : `<button type="button" class="secondary-btn piece-add" aria-label="Add ${escapeHtml(item.title || "inventory item")}">+ Add</button>`}`;
+  card.querySelector(".piece-add")?.addEventListener("click", () => {
+    if (state.busy || !inPieceMode()) return;
+    // Reserve the current scan slot while the operator chooses a source.
+    if (!state.pieceScans.length) {
+      state.pieceScans.push($("item-scan").value.trim() || item.id);
+      $("item-scan").value = "";
+    }
+    void selectInventoryItem(item);
+  });
+  container.append(card);
+  void showCheckoutPhoto(card.querySelector(".piece-photo"), item);
+}
+
 function renderItemResults(items, message = "No matching inventory items.") {
   const container = $("item-results");
   if (!container) return;
   container.replaceChildren();
+  if (inPieceMode()) {
+    items.forEach(item => renderPieceMatch(item, container));
+    container.scrollTop = 0;
+    return;
+  }
 
   if (!items.length) {
     if (message) container.innerHTML = `<div class="empty-state">${escapeHtml(message)}</div>`;
@@ -7823,6 +7890,7 @@ function renderLocationResults(rows, message = "No source locations loaded yet."
   const container = $("location-results");
   if (!container) return;
   container.replaceChildren();
+  $("checkout-source")?.classList.toggle("has-choices", state.stockRows.length > 1);
 
   if (!rows.length) {
     if (message) container.innerHTML = `<div class="empty-state">${escapeHtml(message)}</div>`;
@@ -7882,11 +7950,11 @@ function sanitizeSearchTerm(term) {
   return String(term || "").trim().replace(/[%,]/g, " ");
 }
 
-async function searchInventoryItems(queuedTerm = "") {
+async function searchInventoryItems(queuedTerm = "", { preview = false } = {}) {
   if (!requireCheckoutStore() || !state.selectedLine || state.busy) return;
   const term = queuedTerm || String($("item-scan")?.value || "").trim();
   if (inPieceMode() && !term && state.pieceScans.length) return;
-  if (inPieceMode() && !queuedTerm && term) {
+  if (inPieceMode() && !preview && !queuedTerm && term) {
     $("item-scan").value = "";
     state.pieceScans.push(term);
     if (state.pieceScans.length > 1) {
@@ -7916,28 +7984,49 @@ async function searchInventoryItems(queuedTerm = "") {
     ({ data, error } = await supabase.rpc("lookup_pending_checkout_items", { _term: term }));
   } catch (failure) { error = failure; }
   if (!current()) return;
+  if (inPieceMode()) {
+    const items = data?.items || [];
+    if (!error && data?.exact && items.length === 1) {
+      // Some scanners type the code without a trailing Enter. Count that scan
+      // once, with the same queue and availability checks as an explicit scan.
+      if (preview) {
+        state.pieceScans.push(term);
+        $("item-scan").value = "";
+      }
+      return selectInventoryItem(items[0], { barcode: true });
+    }
+    // A keyword lookup is editable, even after Find or Enter. Keep a submitted
+    // scan in front only if more scans arrived while we waited for its result.
+    if (!preview && state.pieceScans.length === 1 && !$("item-scan").value) {
+      state.pieceScans.shift();
+      $("item-scan").value = term;
+      if (document.activeElement === $("item-scan")) $("item-scan").select();
+    }
+    if (error) return setStatus(error.message || "Could not search inventory. Try again.", "error");
+    renderItemResults(items);
+    if (!items.length) return setStatus(`No match for “${term}”. Try fewer words or check the barcode.`, "error");
+    const label = items.length === 25 ? "First 25 matches" : `${items.length} match${items.length === 1 ? "" : "es"}`;
+    setStatus(`${label} for “${term}”. ${items.length === 25 ? "Type more words to narrow the list." : "Choose an item to add."}`);
+    return;
+  }
   if (error) return setStatus(error.message || "Could not search inventory.", "error");
   const items = data?.items || [];
   if (items.length === 1 && data.exact) await selectInventoryItem(items[0]);
   else if (items.length === 1) await openItemConfirmModal(items[0]);
   else {
-    if (inPieceMode() && !items.length) {
-      renderItemResults([], "");
-      return setStatus(`No match for ${term}. Clear this scan and check the barcode.`, "error");
-    }
     renderItemResults(items, "No item found. Check the barcode or stage this line without inventory.");
     setStatus(items.length ? `${items.length} matches. Choose the exact item being shipped.` : "No item found. You can stage this line without inventory if the physical item is present.", items.length ? "info" : "error");
   }
 }
 
-async function selectInventoryItem(item) {
+async function selectInventoryItem(item, { barcode = false } = {}) {
   if (!requireCheckoutStore() || !state.selectedLine || state.busy) return;
   invalidateInventoryLookup({ keepScans: true });
   state.selectedItem = item;
   state.selectedStockRow = null;
   renderItemResults([item]);
   renderSelectionSummary();
-  await loadStockRowsForItem(item.id);
+  await loadStockRowsForItem(item.id, { barcode });
 }
 
 function normalizeStockRow(row) {
@@ -7960,7 +8049,7 @@ function normalizeStockRow(row) {
   };
 }
 
-async function loadStockRowsForItem(itemId) {
+async function loadStockRowsForItem(itemId, { barcode = false } = {}) {
   if (!requireCheckoutStore() || !state.selectedLine) return;
   const generation = state.inventoryLookupGeneration;
   const lineId = state.selectedLine.id;
@@ -7993,6 +8082,11 @@ async function loadStockRowsForItem(itemId) {
   renderLocationResults(state.stockRows, noStock);
   if (!state.stockRows.length) return setStatus(noStock, "error");
   if (state.stockRows.length === 1) return selectStockRow(state.stockRows[0], { automatic: true });
+  if (inPieceMode() && barcode) {
+    const packed = (state.stagedFulfillments.get(lineId)?.pieces || []).filter(piece => piece.item.id === itemId);
+    const repeat = packed.length === 1 && state.stockRows.find(row => row.id === packed[0].row.id);
+    if (repeat) return addScannedPiece(repeat);
+  }
   setStatus(`${state.stockRows.length} sources in ${storeName}. Scan the location or bag label, or choose one.`, "info");
   setTimeout(() => { if (generation === state.inventoryLookupGeneration) $("location-scan")?.focus(); }, 80);
 }
@@ -8046,7 +8140,7 @@ function startPieceCheckout(id) {
   renderBuyerBundlePanel();
   renderPiecePanel();
   focusItemCheckout({ focusInput: true });
-  setStatus("Scan one piece at a time. Each repeat adds one.");
+  setStatus("Search by keywords or scan a barcode. Scan again to add one more.");
   if (source && state.selectedItem && !entry) addScannedPiece(source);
   else if (entry && source) clearPieceScan();
   else if (!state.selectedItem && !$("item-scan").value) {
@@ -8088,6 +8182,11 @@ function renderPiecePanel() {
   if (!$("piece-panel")) return;
   const active = inPieceMode();
   $("piece-panel").hidden = !active;
+  $("checkout-item-scan").classList.toggle("is-multiple", active);
+  // Keep the real source picker and its scanner next to the pending match.
+  const source = $("checkout-source");
+  if (active && source.parentElement !== $("piece-source-slot")) $("piece-source-slot").append(source);
+  if (!active && source.parentElement === $("piece-source-slot")) $("optional-live-bag").after(source);
   $("multi-item-mode").setAttribute("aria-pressed", String(active));
   $("single-item-mode").setAttribute("aria-pressed", String(!active));
   $("fulfill-quantity").readOnly = active;
@@ -8104,20 +8203,25 @@ function renderPiecePanel() {
   $("fulfill-quantity").value = String(units);
   $("piece-line").textContent = [line.order?.order_number, line.item_title].filter(Boolean).join(" · ");
   $("piece-count").textContent = `${count} piece${count === 1 ? "" : "s"}`;
-  $("piece-guide").textContent = `One receipt · ${units} eBay unit${units === 1 ? "" : "s"}. Each scan adds a piece. Stock changes only after confirmation.`
+  $("piece-guide").textContent = `${units} eBay unit${units === 1 ? "" : "s"}. Stock changes only after confirmation.`
     + (saved ? ` Include the reserved item from ${saved.location?.location_name || "the saved source"} (${saved.item?.barcode || saved.item?.title || "see attachment"}).` : "");
   $("piece-done").disabled = !count || state.busy || !!getLineFulfillmentBlock(line);
   $("piece-list").innerHTML = (entry?.pieces || []).map(({item, row, qty}, index) => `
     <div class="piece-row">
-      <div><strong>${escapeHtml(item.title || "Inventory item")}</strong>
-        <small>${escapeHtml(item.barcode || "No barcode")} · ${escapeHtml(row.locationLabel)}</small></div>
+      <div class="piece-photo">No photo</div>
+      <div class="piece-info"><strong>${escapeHtml(item.title || "Inventory item")}</strong>
+        <small>${escapeHtml(item.barcode || "No barcode")}</small>
+        <small>${escapeHtml(row.locationLabel)}</small></div>
       <div class="piece-actions" role="group" aria-label="${escapeHtml(item.title || "Item")} quantity">
         <button type="button" data-index="${index}" data-piece-change="-1" aria-label="Decrease quantity" ${qty === 1 ? "disabled" : ""}>−</button>
-        <b>${qty}</b>
+        <b aria-live="polite">${qty}</b>
         <button type="button" data-index="${index}" data-piece-change="1" aria-label="Increase quantity">+</button>
         <button type="button" data-index="${index}" data-piece-change="0">Remove</button>
       </div>
     </div>`).join("");
+  $("piece-list").querySelectorAll(".piece-photo").forEach((holder, index) => {
+    void showCheckoutPhoto(holder, entry.pieces[index].item);
+  });
 }
 
 function savePieces(pieces) {
@@ -8145,9 +8249,12 @@ function addScannedPiece(row) {
   if (qty > available) return setStatus(`Only ${available} available at that source. Clear this scan or choose another source.`, "error");
   const next = {item, row, qty};
   savePieces(previous ? pieces.map(p => p === previous ? next : p) : [...pieces, next]);
-  setStatus(`Added ${item.title} · Qty ${qty}. Ready for the next scan.`);
+  setStatus(`${item.title} · Qty ${qty} at ${row.location_name || row.location_code || "selected source"}.`);
   clearPieceScan({ added: true });
-  $("piece-list").scrollTop = $("piece-list").scrollHeight;
+  const list = $("piece-list");
+  const changed = list.children[previous ? pieces.indexOf(previous) : pieces.length];
+  changed?.classList.add("is-updated");
+  if (changed) list.scrollTop = changed.offsetTop;
 }
 
 function changePieceQuantity(index, delta) {
@@ -8160,6 +8267,7 @@ function changePieceQuantity(index, delta) {
   if (delta > 0 && qty > available) return setStatus(`Only ${available} available at that source.`, "error");
   savePieces(qty ? pieces.map(p => p === piece ? {...p, qty} : p) : pieces.filter(p => p !== piece));
   setStatus(qty ? `${piece.item.title} · Qty ${qty}` : `Removed ${piece.item.title} from this line.`);
+  if (!isMobilePendingOrderLayout() && !state.pieceScans.length) $("item-scan").focus({preventScroll:true});
 }
 
 function checkPieces() {
@@ -8267,10 +8375,7 @@ function clearLiveLotSearchTimer() {
 
 function scheduleItemSearch() {
   clearItemSearchTimer();
-  if (inPieceMode() && state.pieceScans.length) {
-    if ($("item-scan").value.trim()) state.itemSearchTimer = setTimeout(() => searchInventoryItems(), 1500);
-    return;
-  }
+  if (inPieceMode() && state.pieceScans.length) return;
   invalidateInventoryLookup();
   state.selectedItem = null;
   state.selectedStockRow = null;
@@ -8278,6 +8383,12 @@ function scheduleItemSearch() {
   renderItemResults([]);
   renderLocationResults([]);
   renderSelectionSummary();
+  if (inPieceMode()) {
+    const value = $("item-scan").value.trim();
+    setStatus("");
+    if (value) state.itemSearchTimer = setTimeout(() => searchInventoryItems("", {preview:true}), 500);
+    return;
+  }
   const term = sanitizeSearchTerm($("item-scan")?.value || "");
   if (!term || !$("item-confirm-modal")?.classList.contains("hidden")) return;
 
@@ -9583,7 +9694,7 @@ function openEvidencePhotoObjectViewer(photo, returnFocusId = "request-no-invent
   const isVideo = isEvidenceVideo(photo);
   const quickUrl = photo.thumbnailUrl || photo.previewUrl;
   const fullUrl = photo.previewUrl;
-  if (eyebrow) eyebrow.textContent = isVideo ? "Evidence Video" : "Evidence Photo";
+  if (eyebrow) eyebrow.textContent = photo.inventory ? "Inventory photo" : isVideo ? "Evidence Video" : "Evidence Photo";
   if (title) title.textContent = isVideo ? "Verify video" : "Inspect photo";
   if (openLink) {
     openLink.href = fullUrl || "#";

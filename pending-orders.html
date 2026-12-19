@@ -660,8 +660,8 @@
               <div class="step-head">
                 <span>1</span>
                 <div>
-                  <h3>Scan Item Barcodes</h3>
-                  <p>No bag label required. For a video receipt with several pieces, choose Multiple items before scanning.</p>
+                  <h3>Find inventory</h3>
+                  <p>No bag label required. Choose Multiple items for several pieces on one receipt.</p>
                 </div>
               </div>
               <div class="piece-mode" role="group" aria-label="Inventory per order line">
@@ -669,20 +669,22 @@
                 <button id="multi-item-mode" type="button" aria-pressed="false">Multiple items</button>
               </div>
               <div class="scan-row">
-                <input id="item-scan" data-camera-scan type="search" placeholder="Scan barcode or search item name / description" autocomplete="off" />
+                <input id="item-scan" data-camera-scan data-camera-action="find-item" type="search" aria-label="Scan a barcode or search inventory by keywords" placeholder="Scan or search" enterkeyhint="search" autocomplete="off" spellcheck="false" />
                 <button id="find-item" type="button" class="secondary-btn">Find</button>
               </div>
-              <div id="piece-panel" hidden>
-                <div class="piece-heading"><strong id="piece-line"></strong><b id="piece-count" aria-live="polite"></b></div>
-                <p id="piece-guide"></p>
-                <div id="piece-list"></div>
-                <div class="piece-heading">
-                  <button id="piece-clear-scan" type="button" class="secondary-btn">Clear scan</button>
-                  <button id="piece-done" type="button" class="primary-btn">Done with line</button>
-                </div>
+              <div class="piece-feedback">
                 <div id="piece-status" role="status"></div>
+                <button id="piece-clear-scan" type="button" class="secondary-btn">Clear</button>
               </div>
-              <div id="item-results" class="result-list"></div>
+              <div id="item-results" class="result-list" aria-label="Inventory matches"></div>
+              <div id="piece-source-slot"></div>
+              <div id="piece-panel" hidden>
+                <div class="piece-heading"><strong>Added items</strong><b id="piece-count" aria-live="polite"></b></div>
+                <div id="piece-line"></div>
+                <div id="piece-list"></div>
+                <p id="piece-guide"></p>
+                <button id="piece-done" type="button" class="primary-btn">Done with line</button>
+              </div>
             </section>
 
             <details id="optional-live-bag" class="scan-card live-bag-card">
@@ -704,7 +706,7 @@
               <button id="use-item-checkout" type="button" class="secondary-btn">Continue with item barcodes</button>
             </details>
 
-            <section class="scan-card">
+            <section class="scan-card" id="checkout-source">
               <div class="step-head">
                 <span>2</span>
                 <div>
@@ -1416,7 +1418,7 @@
 <script src="shipping-label-reader.js?v=20261006-label-photos"></script>
 <script src="order-shipping-labels.js?v=20261010-shipping-picker"></script>
 <script src="receipt-preview-jobs.js?v=20261003-receipt-speed"></script>
-  <link rel="stylesheet" href="pending-inventory.css?v=20261218-pieces-1" />
+  <link rel="stylesheet" href="pending-inventory.css?v=20261219-keywords" />
   <div id="attach-inventory-modal" class="packing-modal hidden" role="dialog" aria-modal="true" aria-labelledby="attach-inventory-title">
     <div class="packing-modal-card attach-inventory-card">
       <button id="attach-inventory-close" type="button" class="modal-close-btn" aria-label="Close inventory attachment">×</button>
@@ -1460,7 +1462,7 @@
   <script src="pending-shipment-evidence.js?v=20261030-verified-completion"></script>
   <script src="ebay-hold-details.js?v=20261101u"></script>
   <script src="bulk-order-cancellation.js?v=20261203"></script>
-  <script src="pending-orders.js?v=20261218-pieces-1"></script>
+  <script src="pending-orders.js?v=20261219-keywords"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261008-shared-inventory"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>
