@@ -41,6 +41,18 @@
   return Promise.resolve({data:one?data[0]:data.slice(0,lim),error:null}).then(resolve);
  }};return q;}
  const db={storage:{from:()=>({download:async()=>({data:new Blob(['test evidence bytes'],{type:'image/png'})})})},auth:{getSession:async()=>({data:{session:{user:{id:'me'}}}})},from:query,functions:{invoke:async(name,args)=>{fixtureCalls.push({invoke:name,args});if(args?.body?.action==='dispute_evidence')return {data:{url:'https://antdamus.github.io/Invsto/StoreWebsite/OG_Logo.png',mime_type:'image/png',archived:true}};return {data:{message:'Refresh queued. You can keep working.'}};}},rpc:async(name,args={})=>{
+  if(name==='dispute_return_options')return {data:window.fixturePhysical||{returns:[],available:{'line-1':1}}};
+  if(name==='create_dispute_return'){
+   fixtureWrites.push({name,args});
+   if(window.fixturePhysicalFailure)return {error:{message:'Check the tracking number or leave it blank'}};
+   const source=rows.find(r=>r.id===args._case_id);
+   rows[0]={...rows[0],buyer_username:source.buyer_username,ebay_return_id:null,ebay_status:null,return_tracking_number:args._tracking,
+    raw_payload:{manualOrderMatch:{line_ids:args._line_ids},disputeOrigin:{case_id:source.id,reference:source.ebay_return_id}}};
+   window.fixturePhysical={returns:[{id:rows[0].id,status:'open',line_ids:args._line_ids}],available:{}};
+   window.fixtureItems=args._line_ids.map(order_line_id=>({id:'expected-'+order_line_id,return_case_id:rows[0].id,
+    order_line_id,item_title:line.item_title,expected_quantity:1,received_quantity:0,restocked_quantity:0,internal_item_id:null,disposition:'admin_review'}));
+   return {data:{id:rows[0].id,created:true}};
+  }
   if(name==='send_customer_issue_to_history'){
    if(args._accept_decision!==true)return {error:{message:'Review and accept the decision'}};
    fixtureWrites.push({name,args});for(const i of [0,2]){rows[i].status='closed';rows[i].open_tasks=0;}

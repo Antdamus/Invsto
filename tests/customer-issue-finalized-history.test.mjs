@@ -105,6 +105,9 @@ before(async()=>{
   await db.exec(definition.replace('FUNCTION public.'+original+'(','FUNCTION public.'+replacement+'('));
  }
  await db.exec(await sqlFile('20261127220000_customer_issue_reload_performance.sql'));
+ await db.exec(`alter table item_types add column barcode text,add column deleted_at timestamptz,add column deletion_status text default 'active';
+   update item_types set barcode='OGWATCH';`);
+ await db.exec(await sqlFile('20261219014500_dispute_physical_returns.sql'));
 
 
 });
@@ -128,6 +131,79 @@ test('eBay OTHER appeal placeholders do not turn an ordinary seller win into an 
 });
 const classify=(classification,version=null,caseId=id(100))=>scalar('select set_customer_dispute_classification($1,$2,$3) v',[caseId,classification,version]);
 const reviewQueue=(filter='unreviewed',view='attention',limit=30)=>scalar("select list_customer_issues($1,'all','',0,$2,'newest','all',null,'all','all',$3) v",[view,limit,filter]);
+const physicalOptions=()=>scalar('select dispute_return_options($1) v',[id(100)]);
+const startPhysical=(lines=[id(11)],order=id(10))=>scalar('select create_dispute_return($1,$2,$3,$4) v',[id(100),order,lines,'TRACK123']);
+async function shippedDispute(){
+ await db.exec(`update ebay_orders set order_number='01-12345-12345',buyer_username='buyer.one';
+ update ebay_order_lines set line_status='fulfilled',quantity=1,fulfilled_quantity=1,item_title='Watch',item_number='9999';
+ update ebay_return_cases set order_id='${id(10)}',order_number='01-12345-12345',buyer_username='buyer.one',ebay_status='OPEN',
+ raw_payload=raw_payload||'{"automaticOrderMatch":{"line_ids":["${id(11)}"]}}';`);
+}
+test('physical return from a classified dispute preserves the dispute, reuses the exact return and follows standard intake',async()=>{
+ await shippedDispute();await classify('fair');
+ const original=()=>scalar('select to_jsonb(c) v from ebay_return_cases c where id=$1',[id(100)]);
+ const before=await original();
+ assert.equal(before.ebay_status,'OPEN');assert.equal(before.status,'open');
+ await db.exec("select set_config('test.admin','no',false);set role authenticated");
+ assert.deepEqual((await physicalOptions()).available,{[id(11)]:1});
+ const r=await startPhysical();assert.equal(r.created,true);
+ assert.deepEqual(await startPhysical(),{id:r.id,created:false});
+ const opts=await physicalOptions();assert.deepEqual(opts.available,{});assert.equal(opts.returns[0].id,r.id);
+ const queue=await reviewQueue('unreviewed','return');assert.equal(queue.total,1);assert.equal(queue.rows[0].id,r.id);
+ assert.equal(queue.rows[0].ebay_return_id,null);assert.equal(queue.rows[0].status,'open');
+ assert.equal((await scalar("select lookup_customer_return_package('TRACK123') v")).matches[0].case_id,r.id);
+ await db.exec('reset role');assert.deepEqual(await original(),before);
+ assert.equal(await scalar('select count(*)::int v from ebay_return_tasks where return_case_id=$1 and task_type=$2',[r.id,'return_intake']),1);
+ const item=await scalar('select to_jsonb(i) v from ebay_return_items i where return_case_id=$1',[r.id]);
+ assert.equal(item.received_quantity,0);assert.equal(item.internal_item_id,null);
+ const match=(barcode='OGWATCH')=>scalar('select match_dispute_return_inventory($1,$2,$3) v',[item.id,id(20),barcode]);
+ const balance=()=>scalar('select coalesce(sum(quantity),0)::int v from item_stock_locations');
+ assert.equal(await balance(),0);await assert.rejects(match(),/Verify receipt/);
+ const receive=key=>scalar('select receive_customer_return($1,$2,$3,$4) v',[id(key),r.id,JSON.stringify([{order_line_id:id(11),received_quantity:1,condition_received:'unknown',disposition:'quarantine'}]),'[{"path":"watch.jpg"}]']);
+ assert.equal((await receive(890)).restocked_units,0);
+ await assert.rejects(receive(891),/more than was shipped/);
+ await assert.rejects(match('WRONG'),/unique active/);await match();await match();
+ assert.equal(await balance(),0);
+ assert.equal(await scalar('select internal_item_id v from ebay_order_lines where id=$1',[id(11)]),null);
+ const inspect=key=>scalar("select inspect_customer_return($1,$2,'restock',$3,'Checked the serial number') v",[id(key),item.id,id(30)]);
+ assert.equal((await inspect(892)).restocked_units,1);await inspect(892);await assert.rejects(inspect(893),/already restocked/);
+ assert.equal(await balance(),1);assert.deepEqual(await original(),before);
+ assert.deepEqual(await scalar('select array_agg(x) v from customer_issue_history_family($1) x',[r.id]),[r.id]);
+ await db.query("update ebay_return_cases set status='closed' where id=$1",[r.id]);
+ assert.deepEqual(await original(),before);
+ assert.equal((await disputeReview()).classification,'fair');
+});
+test('dispute returns reject unrelated or unshipped lines, respect prior receipts and leave unrelated active returns alone',async()=>{
+ await shippedDispute();
+ await db.exec(`insert into ebay_order_lines(id,order_id,line_status,quantity,fulfilled_quantity,item_title)
+ values('${id(12)}','${id(10)}','fulfilled',1,1,'Ring'),('${id(13)}','${id(10)}','pending',1,0,'Pendant');
+ insert into ebay_return_cases(id,order_id,order_number,source_lane,issue_kind,status,ebay_return_id)
+ values('${id(101)}','${id(10)}','01-12345-12345','return','return','open','R1');
+ update ebay_return_cases set source_lane='case',raw_payload='{"automaticOrderMatch":{"line_ids":["${id(11)}","${id(13)}"]}}' where id='${id(100)}';`);
+ assert.deepEqual((await physicalOptions()).available,{});await assert.rejects(startPhysical(),/already has a return/);
+ await db.exec(`insert into ebay_return_items(return_case_id,order_id,order_line_id,item_title) values('${id(101)}','${id(10)}','${id(12)}','Ring');`);
+ assert.deepEqual((await physicalOptions()).available,{[id(11)]:1});
+ for(const ids of [[],[id(12)],[id(13)],[id(11),id(11)],[id(11),id(12)]])await assert.rejects(startPhysical(ids),/shipped items/);
+ await assert.rejects(startPhysical([id(11)],id(99)),/correct order/);
+ const r=await startPhysical();assert.notEqual(r.id,id(101));
+ assert.deepEqual(await scalar('select customer_issue_order_line_ids($1) v',[r.id]),[id(11)]);
+ await db.query("update ebay_return_cases set status='closed' where id=$1",[r.id]);
+ await db.query("update ebay_return_items set received_quantity=1 where return_case_id=$1",[r.id]);
+ await assert.rejects(startPhysical(),/has been received/);
+ assert.equal(await scalar("select count(*)::int v from ebay_return_cases where source_lane='return'"),2);
+});
+test('dispute return permissions and existing eBay physical case are respected',async()=>{
+ await shippedDispute();
+ await db.exec(`update ebay_return_cases set source_lane='case',raw_payload=raw_payload||'{"ebayDetail":{"returnId":"R1"}}';
+ insert into ebay_return_cases(id,order_id,order_number,source_lane,issue_kind,status,ebay_return_id,raw_payload)
+ values('${id(101)}','${id(10)}','01-12345-12345','return','return','open','R1','{"manualOrderMatch":{"line_ids":["${id(11)}"]}}');`);
+ assert.deepEqual(await startPhysical(),{id:id(101),created:false});
+ await assert.rejects(scalar('select dispute_return_options($1) v',[id(101)]),/Choose a payment/);
+ assert.equal(await scalar("select bool_or(has_function_privilege('anon',oid,'execute')) v from pg_proc where proname in ('create_dispute_return','dispute_return_options','match_dispute_return_inventory')"),false);
+ await db.exec("select set_config('test.access','no',false);set role authenticated");
+ await assert.rejects(physicalOptions(),/access required/);await assert.rejects(startPhysical(),/access required/);
+ await assert.rejects(scalar("select match_dispute_return_inventory($1,$2,'OGWATCH') v",[id(11),id(20)]),/access required/);
+});
 
 test('fast reload preserves case rows, outcomes, counters, sorting, paging and History safeguards',async()=>{
  for(let n=200;n<236;n++)await db.query(`insert into ebay_return_cases(id,source_lane,issue_kind,ebay_return_id,status,ebay_status,synced_at,opened_at,raw_payload)

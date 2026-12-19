@@ -203,6 +203,28 @@ body[data-page="ebay-returns"] {font-family:system-ui,-apple-system,"Segoe UI",s
 .dispute-review-control strong { color:#e6eee7; }
 .dispute-review-control small { color:#bbc8bd; margin-top:5px; overflow-wrap:anywhere; }
 .dispute-review-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.issue-physical { margin:16px 0; padding:14px 16px; border:1px solid #638373; border-radius:14px; background:#1c3026; overflow-wrap:anywhere; }
+.issue-physical-row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; }
+.issue-physical-row + .issue-physical-row { margin-top:14px; padding-top:14px; border-top:1px solid #63837370; }
+.issue-physical-row > div { min-width:0; flex:1 1 220px; }
+.issue-physical-row > .issue-actions { justify-content:flex-end; margin:0; }
+.issue-physical-row p { margin:4px 0 0; color:#dce8df; font-size:14px; line-height:1.5; }
+.issue-physical-row small { display:block; color:var(--issue-gold); letter-spacing:.1em; font-weight:700; margin-bottom:4px; font-size:11px; }
+.issue-physical button { min-height:44px; white-space:normal; }
+.issue-physical:has(#issue-action-form) [data-create-return], .issue-physical:has(#issue-action-form) [data-return-match-item] { display:none; }
+.issue-physical .issue-form { grid-template-columns:minmax(0,1fr); margin-bottom:0; }
+.issue-physical .issue-form :is(h3,p) { margin:0; }
+.issue-physical .issue-form .issue-form-error:empty { display:none; }
+.issue-physical .issue-form input { box-sizing:border-box; min-width:0; }
+.issue-physical .issue-close-confirm { font-size:14px; color:#f1f4ea; }
+.issue-physical .issue-close-confirm small { display:block; margin-top:4px; color:var(--issue-muted); font-size:13px; }
+.issue-physical .issue-close-confirm .issue-unlinked { color:#f2d391; }
+@media(max-width:600px){
+  .issue-physical { padding:12px; }
+  .issue-physical button { width:100%; }
+  .issue-physical .issue-form { padding:12px; }
+  .issue-physical .issue-form .issue-actions { display:grid; grid-template-columns:minmax(0,1fr); }
+}
 .dispute-review-actions button { min-height:44px; padding:10px 18px; }
 .dispute-review-actions [data-classification="fair"] { border-color:#74b694; color:#c9f0d9; }
 .dispute-review-actions [data-classification="unfair"] { border-color:#d3a069; color:#ffe0b6; }

@@ -205,6 +205,87 @@ test('background case changes keep expanded details and never erase an unsaved r
 });
 
 
+for(const width of [390,1366])test(`dispute physical return at ${width}px uses the real receiving form, links both ways and never copies the dispute ID`,async t=>{
+ const page=await open(t,width,true);
+ await page.evaluate(()=>fixtureUpdateCase({raw_payload:{automaticOrderMatch:{line_ids:['line-1']}}},2));
+ await page.locator('[data-issue-view="dispute"]').click();
+ await page.locator('[data-case="case-2"]').first().click();
+ const button=label=>page.getByRole('button',{name:label,exact:true});
+ await button('Create return').click();
+ await expect(page.locator('#issue-physical-form')).toContainText('No inventory link');
+ await expect(page.locator('#issue-physical-form')).toContainText('Cartier');
+ assert.equal(await page.locator('#issues-detail').evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+ await page.locator('.issue-physical').screenshot({path:`test-results/customer-issues/dispute-return-${width}.png`});
+ await button('Cancel').click();
+ assert.equal((await page.evaluate(()=>fixtureWrites)).length,0);
+ await button('Create return').click();
+ await page.locator('#dispute-return-tracking').fill('TRACK123');
+ await page.locator('#dispute-return-tracking').press('Enter');
+ assert.equal((await page.evaluate(()=>fixtureWrites)).length,0);
+ await button(width<500?'Create & receive':'Create for later').click();
+ await expect(page.locator('[data-issue-view="return"]')).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('.issue-physical')).toContainText('From dispute 54001232');
+ await expect(page.locator('.issue-physical')).toContainText('Awaiting receipt · Tracking TRACK123');
+ await expect(page.locator('.issue-physical')).toContainText('leaves the dispute unchanged');
+ if(width>=500){
+  await expect(page.locator('#return-intake-modal')).toBeHidden();
+  await button('Receive returned items').click();
+ }
+ await expect(page.locator('#return-intake-modal')).toBeVisible();
+ await expect(page.locator('#return-ebay-id')).toHaveValue('');
+ await expect(page.locator('#return-tracking')).toHaveValue('TRACK123');
+ await expect(page.locator('#return-line-list')).toContainText('Match inventory');
+ await expect(page.locator('#return-line-list')).toContainText('Cartier');
+ assert.equal(await page.evaluate(()=>state.returnIntakeCaseId),'case-0');
+ await page.locator('#cancel-return-intake').click();
+ await button('Open dispute').click();
+ await expect(button('Open return')).toBeVisible();
+ await expect(button('Create return')).toHaveCount(0);
+ await button('Open return').click();
+ await expect(button('Receive returned items')).toBeVisible();
+ const writes=await page.evaluate(()=>fixtureWrites.filter(w=>/dispute|receive|return|refund/.test(w.name)));
+ assert.deepEqual(writes,[{name:'create_dispute_return',args:{_case_id:'case-2',_order_id:'order-1',_line_ids:['line-1'],_tracking:'TRACK123'}}]);
+});
+test('dispute physical return waits for a real match, keeps failed drafts and requires a deliberate selection',async t=>{
+ const page=await open(t,390);
+ await page.locator('[data-case="case-2"]').first().click();
+ await expect(page.locator('.issue-physical')).toContainText('Match the original order');
+ await expect(page.locator('[data-create-return]')).toHaveCount(0);
+ await page.locator('[data-close-case]').click();
+ await page.evaluate(()=>{fixtureUpdateCase({source_lane:'case',raw_payload:{manualOrderMatch:{line_ids:['line-1']}}},2);window.fixturePhysicalFailure=true;});
+ await page.locator('[data-case="case-2"]').first().click();
+ await page.locator('[data-create-return]').click();
+ await page.locator('#issue-physical-form input[type=checkbox]').uncheck();
+ await page.locator('[data-return-later]').click();
+ await expect(page.locator('.issue-form-error')).toContainText('Select at least one item');
+ assert.equal((await page.evaluate(()=>fixtureWrites)).length,0);
+ await page.locator('#issue-physical-form input[type=checkbox]').check();
+ await page.locator('#dispute-return-tracking').fill('bad');
+ await page.locator('[data-return-later]').click();
+ await expect(page.locator('.issue-form-error')).toContainText('Check the tracking number');
+ await expect(page.locator('#dispute-return-tracking')).toHaveValue('bad');
+ await expect(page.locator('#return-intake-modal')).toBeHidden();
+});
+test('dispute physical return without an inventory link requires a verified barcode after receipt',async t=>{
+ const page=await open(t,390);
+ await page.evaluate(()=>{
+  fixtureUpdateCase({ebay_return_id:null,raw_payload:{disputeOrigin:{case_id:'case-2',reference:'D2'}}});
+  fixtureItems=[{id:'watch',order_line_id:'line-1',item_title:'Watch',expected_quantity:1,received_quantity:1,restocked_quantity:0,disposition:'quarantine'}];
+  const orig=supabase.from;
+  supabase.from=t=>t!=='item_types'?orig(t):{select(){return this;},eq(){return this;},is(){return this;},limit(){return {data:[{barcode:'OGWATCH',id:'inventory-1',title:'Watch in stock'}]};}};
+ });
+ await page.locator('.issue-card').first().click();
+ await page.getByRole('button',{name:'Match inventory'}).click();
+ await page.locator('#dispute-inventory-barcode').fill('OGWATCH');
+ await page.getByRole('button',{name:'Find item',exact:true}).click();
+ await expect(page.locator('#dispute-inventory-result')).toContainText('Watch in stock');
+ await page.getByRole('button',{name:'Confirm match'}).click();
+ assert.equal((await page.evaluate(()=>fixtureWrites)).length,0);
+ await page.locator('#dispute-inventory-result input').check();
+ await page.getByRole('button',{name:'Confirm match'}).click();
+ await expect(page.locator('#issues-feedback')).toContainText('Inventory matched');
+ assert.deepEqual(await page.evaluate(()=>fixtureWrites),[{name:'match_dispute_return_inventory',args:{_item_id:'watch',_inventory_id:'inventory-1',_barcode:'OGWATCH'}}]);
+});
 test('real order-history integration boots the new workspace and opens its reusable intake',async t=>{
  const page=await open(t,390,true);await page.locator('.issue-card').first().click();
  await expect(page.locator('#issues-detail').getByRole('heading',{name:'alex.watches',exact:true})).toBeVisible();
