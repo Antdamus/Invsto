@@ -1,4 +1,40 @@
 /* eBay queue cards: buyer context, shipping/packing, then optional tools. */
+#packing-dispute-alert:empty { display:none; }
+.dispute-jump[hidden] { display:none; }
+.dispute-jump { min-height:44px; padding:8px 14px; margin-bottom:12px; color:#ffdcd8; background:#4b2023; border:1px solid #ed877e; border-radius:10px; font-weight:800; cursor:pointer; }
+.open-dispute:focus { outline:3px solid #ffcab9; outline-offset:3px; }
+.open-dispute {
+  grid-column:1/-1; display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px;
+  padding:14px 16px; min-width:0; border:1px solid #ec786d; border-left:6px solid #ff776a;
+  border-radius:12px; color:#fff1ee; background:#491f22; text-align:left; overflow-wrap:anywhere;
+}
+.open-dispute-copy { flex:1 1 300px; display:grid; min-width:0; gap:5px; font:600 .88rem/1.45 Manrope,system-ui,sans-serif; }
+.open-dispute-title { display:flex; gap:6px 9px; align-items:center; flex-wrap:wrap; }
+.open-dispute-title > span { flex:none; border-radius:50%; color:#441316; background:#ff9a8e; font:bold 18px/24px system-ui; width:24px; text-align:center; }
+.open-dispute-title strong { font-size:1.04rem; font-weight:900; color:#fff; }
+.open-dispute-title b, #orders-list .buyer-line-copy > .line-dispute-flag {
+  display:inline-flex; width:fit-content; border-radius:6px; padding:4px 8px; color:#42100d;
+  font:900 .74rem/1.35 Manrope,system-ui,sans-serif; background:#ffb4a9; text-transform:uppercase; letter-spacing:.04em;
+}
+.open-dispute-due { color:#ffcfad; font-weight:800; }
+.open-dispute a { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 14px;
+  border-radius:9px; border:1px solid #ffaca1; background:#672f32; color:white; font-size:.88rem; font-weight:800; text-decoration:none; }
+.open-dispute a:hover { background:#844047; }
+#orders-list .buyer-order-card:has(> .open-dispute), #payment-orders .payment-order:has(> .open-dispute) { border-color:#ec786d; }
+#orders-list .buyer-line-btn:has(.line-dispute-flag) { border-left:4px solid #ff776a; }
+#packing-dispute-alert .open-dispute { margin-bottom:10px; }
+@media(min-width:761px) and (max-width:1080px) {
+  #payment-orders .payment-order:has(.open-dispute) .payment-value { grid-area:auto; grid-column:2; grid-row:span 1; }
+  #payment-orders .payment-order:has(.open-dispute) .payment-buyer { grid-column:1; }
+  #payment-orders .payment-order:has(.open-dispute) ul { grid-column:1; order:1; }
+  #payment-orders .payment-order:has(.open-dispute) > a { order:2; }
+}
+@media(max-width:760px) {
+  .open-dispute { padding:12px; }
+  .open-dispute-title strong { flex:1; min-width:130px; font-size:.97rem; }
+  .open-dispute-copy { font-size:.83rem; }
+  .open-dispute a { width:100%; box-sizing:border-box; }
+}
 #orders-list .buyer-card-workflow {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

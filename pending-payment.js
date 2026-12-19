@@ -35,7 +35,11 @@ window.PendingPayments = (() => {
         ${controls(reviews.get(item.ref))}
       </div>
     </li>`).join("");
+    const disputes = renderOpenDisputes(order.items.map(item => ({
+      item_title:item.title,item_number:item.itemNumber,order:{order_number:order.number,raw_payload:reviews.get(item.ref)}
+    })));
     return `<article class="payment-order">
+      ${disputes}
       <div class="payment-buyer"><strong>${esc(order.buyer || "eBay buyer")}</strong>
         <time datetime="${esc(order.soldAt)}">Sold ${dateText(order.soldAt)}</time>
         <small>Order ${esc(order.number)}</small>
@@ -111,12 +115,14 @@ window.PendingPayments = (() => {
       if (!orders) {
         count.textContent = "";
         list.replaceChildren();
+        updateDisputeJump(el("payment-dispute-jump"),list);
         return;
       }
       const qty = matches.reduce((n, order) => order.items.reduce((sum, i) => sum + i.quantity, n), 0);
       count.textContent = `${matches.length} ${matches.length === 1 ? "order" : "orders"} · ${qty} ${qty === 1 ? "item" : "items"}`;
       list.innerHTML = matches.length ? matches.map(o => card(o,reviews)).join("") :
         `<p class="empty-state">${showTagged ? "No tagged items match these filters." : orders.length ? "No unpaid orders match these filters." : "No eBay orders are awaiting payment."}</p>`;
+      updateDisputeJump(el("payment-dispute-jump"),list);
     }
 
     async function readReviews(rows) {

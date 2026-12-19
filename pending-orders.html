@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="task-request.css?v=20261007-intent-2" />
   <link rel="stylesheet" href="order-certificates.css?v=20261011-work">
   <link rel="stylesheet" href="pending-order-chats.css?v=20261009">
-  <link rel="stylesheet" href="pending-order-cards.css?v=20261030-group-selection">
+  <link rel="stylesheet" href="pending-order-cards.css?v=20261219-disputes">
   <link rel="stylesheet" href="pending-buyer-refunds.css?v=20261029-timing">
   <link rel="stylesheet" href="ebay-hold-details.css?v=20261101s">
   <link rel="stylesheet" href="pending-queue-layout.css?v=20261219-prices" />
@@ -202,6 +202,7 @@
           </div>
           <div class="payment-summary" role="status"><strong id="payment-count"></strong><span id="payment-status"></span></div>
           <div id="payment-action-status" role="status"></div>
+          <button id="payment-dispute-jump" type="button" class="dispute-jump" hidden></button>
           <div id="payment-orders"></div>
           <dialog id="payment-editor" aria-labelledby="payment-editor-title">
             <div class="payment-heading"><h2 id="payment-editor-title">Notes &amp; receipts</h2><button type="button" class="secondary-btn" id="payment-close">Close</button></div>
@@ -687,6 +688,7 @@
             <strong id="sale-results-count"></strong>
             <button type="button" id="clear-sale-results" class="secondary-btn">Clear filter</button>
           </div>
+          <button id="order-dispute-jump" type="button" class="dispute-jump" hidden></button>
           <div id="orders-list" class="orders-list">
             <div class="empty-state">Loading pending orders...</div>
           </div>
@@ -702,6 +704,7 @@
           <div id="fulfillment-workflow" class="hidden">
             <button id="close-mobile-order-detail" type="button" class="secondary-btn mobile-detail-close">Back to Orders</button>
             <nav class="phone-packing-steps phone-only" aria-label="Packing steps"><button type="button" data-phone-packing-target="buyer-bundle-panel">1 · Items</button><button type="button" data-phone-packing-target="checkout-item-scan">2 · Scan</button><button type="button" data-phone-packing-target="checkout-review-section">3 · Review</button></nav>
+            <div id="packing-dispute-alert"></div>
             <section class="order-detail-card">
               <div class="detail-head">
                 <div>
@@ -1535,8 +1538,8 @@
   <script src="ebay-hold-details.js?v=20261101u"></script>
   <script src="bulk-order-cancellation.js?v=20261203"></script>
   <script src="pending-payment-report.js?v=20261219-review"></script>
-  <script src="pending-payment.js?v=20261219-prices"></script>
-  <script src="pending-orders.js?v=20261219-payment-times"></script>
+  <script src="pending-payment.js?v=20261219-disputes"></script>
+  <script src="pending-orders.js?v=20261219-disputes"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>

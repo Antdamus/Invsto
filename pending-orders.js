@@ -1074,6 +1074,8 @@ function getLinePostOrderIssue(line) {
   const issue = line?.post_order_issue || null;
   const count = Number(issue?.count || 0);
   if (!issue || count <= 0) return null;
+  if ([issue.status,issue.payload?.status,issue.payload?.returnStatus,issue.payload?.returnState].some(status =>
+    /(^|_)(closed|cancelled|canceled|resolved|seller_won|seller_lost|dispute_reversed)($|_)/i.test(String(status || "").trim()))) return null;
   return {
     count,
     type: normalizePostOrderIssueType(issue.type),
@@ -1100,18 +1102,84 @@ function buildPostOrderIssueTitle(issue, fallback = "Open this eBay request befo
   return parts.length ? parts.join(" | ") : fallback;
 }
 
+function openLineDisputes(line) {
+  if (!isOpenOrderLine(line)) return [];
+  const order = getOrderFromLine(line);
+  const records = order?.raw_payload?.open_disputes;
+  if (Array.isArray(records)) return records;
+  // Older queue responses can only identify a dispute linked to this line.
+  const issue = getLinePostOrderIssue(line);
+  if (issue?.type !== "dispute") return [];
+  return [{id:issue.payload.caseId || line.id,order:order.order_number,
+    items:issue.scope === "line" && line.item_number ? [line.item_number] : [],
+    action:issue.status === "ACTION_NEEDED", url:issue.url}];
+}
+
+function disputeScope(d, line) {
+  if (!d.order || d.order !== getOrderFromLine(line).order_number) return "buyer";
+  if (line.id && d.lines?.length) return d.lines.includes(line.id) ? "item" : "other-item";
+  if (!d.items?.length) return "order";
+  return d.items.includes(String(line.item_number)) ? "item" : "other-item";
+}
+
+function updateDisputeJump(button, list) {
+  if (!button || !list) return;
+  const alerts = [...list.querySelectorAll(".open-dispute")];
+  button.hidden = !alerts.length;
+  button.onclick = null;
+  if (!alerts.length) return;
+  const buyers = new Set(alerts.map(a => a.closest("[data-buyer-key]")?.dataset.buyerKey ||
+    a.closest(".payment-order")?.querySelector(".payment-buyer strong")?.textContent.trim().toLowerCase()));
+  let index = 0;
+  button.textContent = buyers.size === 1 ? "Open dispute · Jump to buyer ↓" : `${buyers.size} buyers with open disputes · Jump to first ↓`;
+  button.onclick = () => {
+    const target = alerts[index];
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:"center"});
+    index = (index+1) % alerts.length;
+    if (alerts.length > 1) button.textContent = `Jump to next alert (${index+1} of ${alerts.length}) ↓`;
+  };
+}
+
+function renderOpenDisputes(lines) {
+  const cases = new Map();
+  for (const line of lines) for (const d of openLineDisputes(line)) cases.set(d.id,d);
+  if (!cases.size) return "";
+  const warnings = [...cases.values()].sort((a,b) => Number(b.action) - Number(a.action));
+  return warnings.map(d => {
+    const affected = lines.filter(line => disputeScope(d,line) === "item");
+    const sameOrder = lines.some(line => disputeScope(d,line) !== "buyer");
+    const context = !d.order ? "This buyer has an open dispute"
+      : !sameOrder ? `Another order · ${d.order}`
+      : !affected.length && lines.some(line => disputeScope(d,line) === "other-item") ? `Another item on order ${d.order}`
+      : `Order ${d.order}`;
+    const items = affected.map(l => [l.item_title,l.item_number].filter(Boolean).join(" · ")).join(" / ");
+    const due = d.action && Number.isFinite(Date.parse(d.due))
+      ? new Date(d.due).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:"America/New_York",timeZoneName:"short"}) : "";
+    const link = d.canView && /^[a-f0-9-]{36}$/i.test(d.id) ? `ebay-returns.html?caseId=${encodeURIComponent(d.id)}`
+      : /^https:\/\/(?:[\w-]+\.)*ebay\.com\//i.test(d.url || "") ? d.url : "";
+    return `<aside class="open-dispute" tabindex="-1" aria-label="Open dispute">
+      <div class="open-dispute-copy">
+        <div class="open-dispute-title"><span aria-hidden="true">!</span>
+          <strong>${d.payment ? "Open payment dispute" : "Open eBay dispute"}</strong>
+          ${d.action ? `<b>Response needed</b>` : ""}</div>
+        <span>${escapeHtml(context)}${items ? ` · ${escapeHtml(items)}` : ""}</span>
+        ${due ? `<span class="open-dispute-due">Response due ${escapeHtml(due)}</span>` : ""}
+      </div>
+      ${link ? `<a href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">View dispute ↗</a>` : ""}
+    </aside>`;
+  }).join("");
+}
+
 function getPostOrderIssueBadge(line) {
   const issue = getLinePostOrderIssue(line);
-  if (!issue) return null;
-  const isDispute = issue.type === "dispute";
-  const label = issue.scope === "order"
-    ? (isDispute ? "Order dispute" : "Order request")
-    : (isDispute ? "Line dispute" : "Line request");
+  if (!issue || issue.type === "dispute") return null;
+  const label = issue.scope === "order" ? "Order request" : "Line request";
   return {
     label: issue.count > 1 ? `${label} x${issue.count}` : label,
-    tone: isDispute ? "is-dispute" : "is-request",
-    icon: isDispute ? "shield-alert" : "undo-2",
-    severity: isDispute ? 85 : 75,
+    tone: "is-request",
+    icon: "undo-2",
+    severity: 75,
     title: buildPostOrderIssueTitle(issue),
     url: issue.url,
     issue,
@@ -1146,14 +1214,11 @@ function getGroupPostOrderIssueStatus(lines = []) {
   const affectedLineCount = badges.length;
   const totalIssueCount = badges.reduce((sum, badge) => sum + Number(badge.issue?.count || 1), 0);
   const top = badges[0];
-  const hasDispute = badges.some((badge) => badge.issue?.type === "dispute");
-  const labelBase = hasDispute ? "Dispute/request" : "Requests";
+  const labelBase = "Requests";
   return {
     ...top,
     label: totalIssueCount > 1 ? `${labelBase} x${totalIssueCount}` : labelBase,
-    tone: hasDispute ? "is-dispute" : "is-request",
-    icon: hasDispute ? "shield-alert" : "undo-2",
-    severity: hasDispute ? 90 : 80,
+    severity: 80,
     title: `${affectedLineCount.toLocaleString()} affected line${affectedLineCount === 1 ? "" : "s"} in this buyer group. ${top.title}`,
   };
 }
@@ -3264,6 +3329,7 @@ async function loadOrders() {
   const status = $("order-status-filter")?.value || "pending";
   const list = $("orders-list");
   if (list) list.innerHTML = `<div class="empty-state">Loading pending orders...</div>`;
+  updateDisputeJump($("order-dispute-jump"),list);
   renderPendingOrderSummaryLoading();
   const admin = isAdminUser();
 
@@ -3289,6 +3355,10 @@ async function loadOrders() {
   const normalizeStartedAt = nowMs();
   // Never mix known unpaid imports into the packing queue, including All open.
   state.orders = data.map(normalizeLine).filter(line => !isUnpaidOrderLine(line));
+  if (state.selectedLine && $("packing-dispute-alert")) {
+    const selected = state.orders.find(l => l.id === state.selectedLine.id);
+    $("packing-dispute-alert").innerHTML = selected ? renderOpenDisputes([selected]) : "";
+  }
   await window.OGPartialRefunds?.load(state.orders);
   window.OGPendingWork?.reset();
   window.OGPendingBuyerRefunds?.queueChanged?.();
@@ -4965,6 +5035,7 @@ function renderOrders(options = {}) {
     : null;
   if (!groups.length) {
     list.innerHTML = `<div class="empty-state">${escapeHtml(window.OGPendingBuyerRefunds?.emptyMessage?.() || window.OGPendingWork?.emptyMessage() || "No orders match this view.")}</div>`;
+    updateDisputeJump($("order-dispute-jump"),list);
     logPendingOrderPerf("renderOrders empty", startedAt, { rows: state.filteredOrders.length });
     return;
   }
@@ -5038,6 +5109,7 @@ function renderOrders(options = {}) {
     card.dataset.buyerKey = group.key;
     card.dataset.buyerUsername = group.buyer;
     card.innerHTML = `
+      ${renderOpenDisputes(group.lines)}
       <div class="buyer-card-head">
         <div class="buyer-card-primary">
           <span class="buyer-kicker">eBay buyer</span>
@@ -5281,6 +5353,8 @@ function renderOrders(options = {}) {
       const receiptLink = getOrderVideoReceiptLink(line);
       const canActOnLine = isOpenOrderLine(line);
       const linePostOrderIssueStatus = getPostOrderIssueBadge(line);
+      const disputeScopes = openLineDisputes(line).map(d => disputeScope(d,line));
+      const disputeLabel = disputeScopes.includes("item") ? "Disputed item" : disputeScopes.includes("order") ? "Order under dispute" : "";
       const lineEbayApiStatus = getEbayApiStatusBadge(line);
       const lineFinanceStatus = getFinanceStatusBadge(line);
       const lineCancellationDetailsUrl = getEbayCancellationDetailsUrl(line);
@@ -5339,6 +5413,7 @@ function renderOrders(options = {}) {
       button.innerHTML = `
         <div class="buyer-line-main">
           <div class="buyer-line-copy">
+            ${disputeLabel ? `<span class="line-dispute-flag">${disputeLabel}</span>` : ""}
             <div class="buyer-line-heading">${adminSelect}${orderNumberMarkup}<span class="buyer-line-status">${escapeHtml(line.line_status || "pending")}</span></div>
             <strong>${escapeHtml(line.item_title || "Untitled eBay item")}</strong>
             <span class="buyer-line-order-details"><small class="buyer-line-item-meta">Item ${escapeHtml(line.item_number || "No item #")} · Qty ${Number(line.quantity || 1)}${showUnitPrice ? ` · ${formatMoney(itemPrice)} each` : ""}</small><small class="buyer-line-price">${linePriceLabel}</small></span>
@@ -5505,8 +5580,9 @@ function renderOrders(options = {}) {
 
   if (partial) {
     const index = groups.findIndex(group => group.key === options.buyerKey);
-    if (index < 0) { previousCard.remove(); return; }
+    if (index < 0) { previousCard.remove(); updateDisputeJump($("order-dispute-jump"),list); return; }
     appendGroup(groups[index], index);
+    updateDisputeJump($("order-dispute-jump"),list);
     void hydrateQueueVideoReceiptEvidenceThumbnails(groups[index].lines, {skipTaskLoad: true});
     if (window.lucide) window.lucide.createIcons();
     logPendingOrderPerf("renderOrders customer only", startedAt, {rows: groups[index].lines.length});
@@ -5541,6 +5617,7 @@ function renderOrders(options = {}) {
     }
 
     state.orderRenderFrame = 0;
+    updateDisputeJump($("order-dispute-jump"),list);
     if (scanAnchor && state.bagScanLineId === scanAnchor.id) {
       window.requestAnimationFrame(() => {
         if (renderRunId !== state.orderRenderRunId || state.bagScanLineId !== scanAnchor.id) return;
@@ -5774,6 +5851,7 @@ function renderSelectedOrder() {
     : `Buyer: ${order.buyer_username || "unknown"}`;
   $("selected-order-subtitle").textContent = `${line.item_title || "Untitled item"} - ${buyerClause} - ${orderTimeline(line)} - Remaining: ${getRemainingLineQuantity(line)} of ${Number(line.quantity || 0)} - Ship by ${formatOrderDate(order, "ship_by_date")}`;
   $("selected-order-status").textContent = line.line_status || "pending";
+  if ($("packing-dispute-alert")) $("packing-dispute-alert").innerHTML = renderOpenDisputes([line]);
   renderSelectedOrderTaskAssignment();
   $("cancel-pending-order")?.toggleAttribute("disabled", !isOpenOrderLine(line));
   $("complete-no-inventory")?.toggleAttribute("disabled", !isNoInventoryCompletionLine(line));

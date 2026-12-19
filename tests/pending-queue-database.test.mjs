@@ -188,3 +188,48 @@ test('delayed checkout keeps the original sale per item and the actual paid time
   await db.exec("set test.staff='no'");
   await assert.rejects(queue(['pending',false,1000,0]),/Not allowed/);
 });
+
+test('dispute warnings use the open eBay case, including a payment dispute with no return rows',async()=>{
+  await db.exec(`
+    reset role; set test.staff='yes';set test.admin='no';
+    alter table ebay_return_cases add column order_number text, add column buyer_username text,
+      add column issue_kind text,add column source_lane text,add column ebay_status text,add column ebay_due_at timestamptz,
+      add column closed_at timestamptz;
+    alter table ebay_return_items add column item_number text;
+    create function public.can_access_post_order_issues() returns boolean language sql as $$select public.is_admin()$$;
+    alter table ebay_payment_review_items add column buyer text,add column unpaid_order text;
+    insert into ebay_payment_review_items(buyer,unpaid_order) values('Buyer-1','other');
+    create function public.payment_reviews(_refs text[]) returns jsonb language sql as $$
+      select jsonb_build_object('event_id',(select min(a.event_id) from (values(1)) a(event_id))) from ebay_payment_review_items p
+    $$;
+    insert into ebay_return_cases(id,order_number,buyer_username,issue_kind,source_lane,status,ebay_status,ebay_return_id,raw_payload,ebay_due_at)
+      values(md5('current')::uuid,'16-12345-12345','BUYER-1','dispute','payment_dispute','open','ACTION_NEEDED','case-a',
+        '{"ebayDetail":{"paymentDisputeId":"case-a","orderId":"16-12345-12345","lineItems":[{"lineItemId":"txn-1"}]}}',now()+interval '24 hours'),
+      (md5('provider-closed')::uuid,'16-12345-12345','buyer-1','dispute','case','open','CS_CLOSED','case-b','{}',null),
+      (md5('manual-closed')::uuid,'16-12345-12345','buyer-1','dispute','case','closed','OPEN','case-c','{}',null),
+      (md5('return')::uuid,'16-12345-12345','buyer-1','return','return','open','OPEN','return-1','{}',null);
+    update ebay_return_cases set status='closed' where id in (md5('return-old')::uuid,md5('return-new')::uuid);
+    update ebay_return_cases set return_reason='Watch case' where ebay_return_id='return-1';
+    insert into ebay_return_items(return_case_id,order_line_id) values(md5('return')::uuid,md5('line-1')::uuid);
+  `);
+  const states=await migration('20261012203000_customer_issue_dispute_filters.sql');
+  await db.exec(states.slice(states.indexOf('create or replace function public.customer_issue_dispute_state'),states.indexOf('-- Extend the existing')));
+  await db.exec(await migration('20261219032500_pending_open_disputes.sql'));
+  const rows=await queue(['pending',false,1000,0]);
+  const target=rows.find(r=>r.item_number==='item-1');
+  const alerts=target.order_raw_payload.open_disputes;
+  assert.equal(alerts.length,1);
+  assert.equal(alerts[0].canView,false);
+  assert.equal(alerts[0].action,true);
+  assert.deepEqual(alerts[0].lines,[target.id]);
+  assert.equal(target.post_order_issue_type,'return_request');
+  assert.deepEqual(rows.find(r=>r.item_number==='item-21').order_raw_payload.open_disputes,alerts);
+  assert.deepEqual(rows.find(r=>r.item_number==='item-4').order_raw_payload.open_disputes,[]);
+  await db.exec("set test.admin='yes'");
+  const [payment]=(await db.query("select payment_reviews('{}') as result")).rows;
+  assert.deepEqual(payment.result.open_disputes,[{...alerts[0],canView:true}]);
+  await db.exec("update ebay_return_cases set ebay_status='CLOSED' where ebay_return_id='case-a'");
+  assert.deepEqual((await queue(['pending',false,1000,0])).find(r=>r.item_number==='item-1').order_raw_payload.open_disputes,[]);
+  await db.exec("set role authenticated");
+  await assert.rejects(db.query("select pending_open_disputes('buyer-1','other')"),/permission denied/);
+});

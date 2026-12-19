@@ -219,6 +219,67 @@ test('filters work, navigation opens, and desktop restores the original tools', 
   await expect(page.locator('#phone-checkout-dock')).toBeHidden();
 });
 
+test('open dispute stands out on collapsed cards, the affected item, packing and a separate unpaid purchase',async t=>{
+  const page=await open(t,{width:1440});
+  await page.evaluate(()=>{
+    window.caseRow={id:'10000000-0000-0000-0000-000000000001',order:'11-22222-33330',lines:['line-0'],
+      payment:true,action:true,due:'2026-12-25T20:10:00Z',canView:true};
+    for(const line of state.orders.slice(0,2))line.order.raw_payload={open_disputes:[caseRow]};
+    state.orders[2].post_order_issue={type:'dispute',count:1,status:'CS_CLOSED'};
+    state.orders[3].post_order_issue={type:'return_request',count:1,status:'OPEN',reason:'Watch case'};
+    state.orders[4].post_order_issue={type:'dispute',count:1,status:'OPEN',scope:'line'};
+    state.orders[5].post_order_issue={type:'dispute',count:1,status:'OPEN',payload:{status:'closed'}};
+    applyOrderFilters();
+    const item={ref:'123456789012-111111',title:'Ring',itemNumber:'123456789012',quantity:1};
+    supabase.functions={invoke:async()=>({data:{checkedAt:new Date().toISOString(),orders:[
+      {number:item.ref,buyer:'jewelrylover_28',soldAt:new Date().toISOString(),items:[item],total:300,currency:'USD'}
+    ]}})};
+    const other=supabase.rpc;
+    supabase.rpc=(name,args)=>name==='payment_reviews'?{data:[{ref:item.ref,entries:[],tagged:false,
+      open_disputes:[{...caseRow,canView:false}]}]}:other(name,args);
+  });
+  const card=page.locator('.buyer-order-card[data-buyer-key="jewelrylover_28"]');
+  const warning=card.locator('.open-dispute');
+  await expect(page.locator('.buyer-order-card > .open-dispute')).toHaveCount(2);
+  await expect(page.locator('#order-dispute-jump')).toContainText('2 buyers with open disputes');
+  await page.locator('#order-dispute-jump').click();
+  await expect(warning).toBeFocused();
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toContainText('Open payment dispute');
+  await expect(warning).toContainText('Response needed');
+  await expect(warning).toContainText('Response due Dec 25, 3:10 PM EST');
+  await expect(warning).toContainText('Sterling silver bracelet');
+  await expect(warning).not.toContainText('Gold chain');
+  await expect(warning.getByRole('link')).toHaveAttribute('href','ebay-returns.html?caseId=10000000-0000-0000-0000-000000000001');
+  await expect(page.locator('[data-buyer-key="buyer_3"] .post-order-issue-pill')).toContainText('Requests');
+  for(const width of [1440,390,320]){
+    await page.setViewportSize({width,height:930});
+    await expect(warning).toBeVisible();
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await warning.evaluate(node=>node.scrollIntoView({block:'center'}));
+    await warning.screenshot({path:`test-results/open-dispute-${width}.png`});
+  }
+  await card.locator('[data-buyer-expand-key]').click();
+  await expect(card.locator('[data-line-id="line-0"] .line-dispute-flag')).toBeVisible();
+  await expect(card.locator('[data-line-id="line-1"] .line-dispute-flag')).toHaveCount(0);
+  await page.evaluate(()=>{state.selectedLine=state.orders[0];renderSelectedOrder()});
+  await expect(page.locator('#packing-dispute-alert')).toContainText('Response needed');
+  await page.evaluate(()=>{state.selectedLine=state.orders[1];renderSelectedOrder()});
+  await expect(page.locator('#packing-dispute-alert')).toContainText('Another order');
+  await page.locator('#payment-tab').click();
+  const unpaid=page.locator('.payment-order .open-dispute');
+  await page.locator('#payment-dispute-jump').click();
+  await expect(unpaid).toBeFocused();
+  await expect(unpaid).toContainText('Another order · 11-22222-33330');
+  await expect(unpaid.locator('a')).toHaveCount(0);
+  for(const width of [320,768,1440]) {
+    await page.setViewportSize({width,height:930});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.locator('.payment-order').screenshot({path:`test-results/dispute-unpaid-${width}.png`});
+  }
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
 test('item price orders buyers and their visible lines independently of order totals and payment date', async t => {
   const page = await open(t);
   await page.clock.setFixedTime(new Date('2026-12-19T19:00:00Z'));
