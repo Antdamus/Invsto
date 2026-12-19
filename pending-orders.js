@@ -245,13 +245,25 @@ function formatOrderDate(order, field) {
   }
   return date.toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
     ...(field === "ship_by_date" ? {timeZone: "America/Los_Angeles"} :
-      field === "paid_on_date" ? {timeZone: "America/New_York", second: "2-digit"} : {})});
+      field === "paid_on_date" ? {timeZone: "America/New_York", second: "2-digit"} :
+      field === "sale_date" ? {timeZone: "America/New_York"} : {})});
+}
+
+function formatPaidTime(order) {
+  const label = `Paid ${formatOrderDate(order, "paid_on_date")}`;
+  if (!order.sale_date || !order.paid_on_date ||
+      ["sale_date","paid_on_date"].some(field => getOrderDatePrecision(order, field) === "day")) return label;
+  const minutes = Math.floor((Date.parse(order.paid_on_date) - Date.parse(order.sale_date)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 1) return label;
+  const elapsed = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60]
+    .map((n, i) => n ? n + ["d","h","m"][i] : "").filter(Boolean).join(" ");
+  return `${label} · ${elapsed} later`;
 }
 
 function orderTimeline(line) {
   const order = line.order || getOrderFromLine(line);
   const created = `${getOrderCreatedLabel(line)} ${formatOrderCreatedDate(line)}`;
-  return order?.sale_date && order.paid_on_date ? `${created} · Paid ${formatOrderDate(order,"paid_on_date")}` : created;
+  return order?.sale_date && order.paid_on_date ? `${created} · ${formatPaidTime(order)}` : created;
 }
 
 function getGroupShipByOrder(group) {
@@ -4973,6 +4985,8 @@ function renderOrders(options = {}) {
     const assignmentLabel = getGroupAssignmentLabel(group);
     const groupCustomerName = getGroupCustomerSummary(group);
     const orderCountLabel = `${group.orderNumbers.size.toLocaleString()} order${group.orderNumbers.size === 1 ? "" : "s"}`;
+    const firstSale = group.lines.find(l => l.order?.sale_date && l.order.sale_date === group.earliestPendingOrderCreatedAt)?.order;
+    const singleOrder = group.orderNumbers.size === 1 ? (firstSale || group.lines[0]?.order) : null;
     const lineCountLabel = `${group.lines.length.toLocaleString()} line${group.lines.length === 1 ? "" : "s"}`;
     const quantityLabel = `Qty ${Number(group.totalQuantity || 0).toLocaleString()}`;
     const taskCountLabel = assignedTasks.length
@@ -5069,9 +5083,9 @@ function renderOrders(options = {}) {
         <span class="buyer-card-meta-pill buyer-card-receipt-pill ${receiptCoverageClass}" title="${escapeHtml(receiptCoverageTitle)}">${escapeHtml(receiptCoverageLabel)}</span>
         ${group.itemPrices ? `<span class="buyer-card-meta-pill buyer-item-price">${group.firstPrice == null
           ? "Item price unavailable" : `${state.orderSort === "price_desc" ? "Highest" : "Lowest"} item ${formatMoney(group.firstPrice)}`}</span>` : ""}
-        <span class="buyer-card-meta-pill buyer-card-date">Placed ${escapeHtml(formatGroupOrderDate(group, "sale_date"))}</span>
-        ${group.orderNumbers.size === 1 && group.lines[0]?.order?.paid_on_date
-          ? `<span class="buyer-card-meta-pill buyer-card-date">Paid ${escapeHtml(formatOrderDate(group.lines[0].order,"paid_on_date"))}</span>` : ""}
+        <span class="buyer-card-meta-pill buyer-card-date">${firstSale ? `Placed ${escapeHtml(formatGroupOrderDate(group, "sale_date"))}` : "Sale time unavailable"}</span>
+        ${singleOrder?.paid_on_date
+          ? `<span class="buyer-card-meta-pill buyer-card-date">${escapeHtml(formatPaidTime(singleOrder))}</span>` : ""}
         <span class="buyer-card-meta-pill buyer-card-date">Ship by ${escapeHtml(formatGroupOrderDate(group, "ship_by_date"))}</span>
       </div>
       ${renderGroupHoldReasons(group.lines)}

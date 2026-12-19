@@ -1,4 +1,4 @@
-import { activeRequest, loadPendingOrders, paidMatches, paidRequest } from "../supabase/functions/ebay-pending-payment/orders.ts";
+import { activeRequest, loadPendingOrders, paidMatches, paidRequest, transactionTimes } from "../supabase/functions/ebay-pending-payment/orders.ts";
 
 function check(ok: unknown) {
   if (!ok) throw Error("Unexpected pending payment result");
@@ -44,6 +44,31 @@ Deno.test("only an exact transaction on one completed seller order can carry evi
     [row,row.replace("83826","83827")],[row.replace("</TransactionArray>","<Transaction><Item><ItemID>001234567890</ItemID></Item></Transaction></TransactionArray>")]]) {
     check(!paidMatches(page(rows),refs,"seller").length);
   }
+});
+
+Deno.test("completed orders retain the earlier auction time for each unique line and a separate paid time", () => {
+  const ids=["16-15429-83826"];
+  check(paidRequest(ids,"").includes("<OrderID>16-15429-83826</OrderID>"));
+  const now=Date.parse("2026-12-19T15:00:00Z");
+  const first="2026-12-16T07:41:42Z", second="2026-12-18T14:05:01Z", paid="2026-12-19T12:02:15Z";
+  const row=order(ids[0],`<PaidTime>${paid}</PaidTime>`,paid).replace("Active","Completed")
+    .replace("<Transaction>",`<Transaction><CreatedDate>${first}</CreatedDate>`)
+    .replace("</TransactionArray>",`<Transaction><Item><ItemID>123456789001</ItemID></Item><CreatedDate>${second}</CreatedDate>
+      <QuantityPurchased>1</QuantityPurchased></Transaction></TransactionArray>`);
+  const lookup=(xml:string)=>transactionTimes(page([xml]),ids,"seller",now);
+  const [record]=lookup(row);
+  check(record.paid===new Date(paid).toISOString() && record.sales["001234567890"].sold===new Date(first).toISOString());
+  check(record.sales["123456789001"].sold===new Date(second).toISOString() && record.sales["001234567890"].quantity===2);
+  check(!lookup(row.replace(ids[0],"12-11111-22222")).length);
+  check(!lookup(row.replace("Completed","Active")).length);
+  check(!lookup(row.replace("123456789001","001234567890")).length);
+  check(!lookup(row.replace(first,"2026-12-19T15:00:00Z"))[0].sales["001234567890"]);
+  check(!lookup(row.replace(first,"2026-12-16"))[0].sales["001234567890"]);
+  check(!lookup(row.replaceAll(paid,"invalid")).length);
+  check(!transactionTimes(page([row,row]),ids,"seller",now).length);
+  let rejected=false;
+  try {lookup(row.replace(">seller<",">wrong<"));} catch {rejected=true;}
+  check(rejected);
 });
 
 Deno.test("paid, shipped, canceled and completed purchases cannot appear as awaiting payment", async () => {

@@ -60,10 +60,43 @@ function response(xml: string) {
 }
 
 export function paidRequest(refs: string[], credentials: string) {
-  if (!refs.length || refs.length > 20 || refs.some(ref => !/^\d{6,20}-\d{1,20}$/.test(ref))) throw Error("Invalid order reference.");
+  if (!refs.length || refs.length > 20 || refs.some(ref => !/^(?:\d{6,20}-\d{1,20}|\d{2}-\d{5}-\d{5})$/.test(ref))) throw Error("Invalid order reference.");
   return `<GetOrdersRequest xmlns="urn:ebay:apis:eBLBaseComponents">${credentials}
     <OrderIDArray>${refs.map(ref => `<OrderID>${ref}</OrderID>`).join("")}</OrderIDArray>
     <OrderRole>Seller</OrderRole><DetailLevel>ReturnAll</DetailLevel></GetOrdersRequest>`;
+}
+
+// Fulfillment creationDate can describe checkout. Trading CreatedDate is
+// the original commitment to buy, separately for each auction in the order.
+export function transactionTimes(xml: string, numbers: string[], seller: string, now = Date.now()) {
+  const rows = array(response(xml).OrderArray?.Order);
+  const results = [];
+  for (const order of rows) {
+    if (text(order.SellerUserID).toLowerCase() !== seller.toLowerCase()) throw Error("Unexpected eBay seller.");
+    const number = text(order.OrderID);
+    if (!numbers.includes(number) || rows.filter(r => text(r.OrderID) === number).length !== 1
+      || order.OrderStatus !== "Completed" || !["","NotApplicable","None"].includes(text(order.CancelStatus))) continue;
+    const paid = timestamp(order.PaidTime);
+    if (!Number.isFinite(paid) || paid > now) continue;
+    const transactions = array(order.TransactionArray?.Transaction);
+    const sales: Record<string,{sold:string,quantity:number}> = {};
+    for (const line of transactions) {
+      const item = text(line.Item?.ItemID);
+      const sold = timestamp(line.CreatedDate);
+      const quantity = Number(line.QuantityPurchased);
+      if (!/^\d{6,20}$/.test(item) || transactions.filter(t => text(t.Item?.ItemID) === item).length !== 1
+        || !Number.isSafeInteger(quantity) || quantity < 1 || !Number.isFinite(sold) || sold > paid
+        || !["","NotApplicable","None"].includes(text(line.Status?.CancelStatus))) continue;
+      sales[item] = {sold:new Date(sold).toISOString(), quantity};
+    }
+    if (Object.keys(sales).length) results.push({number, paid:new Date(paid).toISOString(), sales});
+  }
+  return results;
+}
+
+function timestamp(value: unknown) {
+  const raw = text(value);
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw) ? Date.parse(raw) : NaN;
 }
 
 // Fulfillment lineItemId differs from Trading TransactionID. Resolve the

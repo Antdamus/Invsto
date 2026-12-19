@@ -894,6 +894,40 @@ test('sale date shows only matching pending sales, including new purchases from 
   assert.deepEqual(await visibleIds(page),aLines);
 });
 
+test('delayed payment uses the auction win for Sold and keeps the later payment separate on desktop and phone',async t=>{
+  const page=await open(t,database(),false,'America/Los_Angeles');
+  await page.clock.setFixedTime(new Date('2026-12-19T15:00:00Z'));
+  await page.evaluate(()=>{
+    state.orders=[normalizeLine(normalizePendingOrderQueueRpcRow({
+      id:'late',order_id:'paid',order_number:'12-11111-22222',buyer_username:'delayed',item_title:'Auction ring',
+      quantity:1,line_status:'pending',sale_date:'2026-12-16T07:41:14Z',paid_on_date:'2026-12-16T19:58:29Z',
+      order_raw_payload:{order:{creationDate:'2026-12-16T19:58:28Z'}}
+    }))];
+    state.selectedLine=null;applyOrderFilters();
+  });
+  const meta = page.locator('.buyer-card-meta');
+  await expect(meta).toContainText('Placed Dec 16, 2:41 AM EST');
+  await expect(meta).toContainText('Paid Dec 16, 2:58:29 PM EST · 12h 17m later');
+  await page.locator('#order-sale-date-filter').fill('2026-12-16');
+  await page.locator('#orders-since-last-night').click();
+  assert.deepEqual(await visibleIds(page),['late']);
+  await page.locator('#order-date-basis').selectOption('paid_on_date');
+  assert.deepEqual(await visibleIds(page),[]);
+  await page.locator('#orders-since-last-night').click();
+  assert.deepEqual(await visibleIds(page),['late']);
+  await page.setViewportSize({width:320,height:900});
+  await expect(meta).toContainText('12h 17m later');
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await meta.screenshot({path:'test-results/late-payment-phone.png'});
+  const labels=await page.evaluate(()=>[
+    formatPaidTime({sale_date:'2026-12-12T07:41:00Z',paid_on_date:'2026-12-16T19:58:29Z'}),
+    formatPaidTime({sale_date:'2026-12-12',paid_on_date:'2026-12-16T19:58:29Z'}),
+    formatPaidTime({sale_date:'2026-12-16T19:58:28Z',paid_on_date:'2026-12-16T19:58:29Z'})
+  ]);
+  assert.match(labels[0],/4d 12h 17m later/);
+  assert.doesNotMatch(labels.slice(1).join(' '),/later/);
+});
+
 test('since last night spans only 6 PM to 8 AM Eastern across DST and rolls at Eastern midnight',async t=>{
   const page=await open(t,database(),false,'America/Los_Angeles');
   await page.clock.setFixedTime(new Date('2026-03-08T10:00:00Z')); // March 8, 6 AM EDT

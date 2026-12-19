@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { activeRequest, loadPendingOrders, paidMatches, paidRequest } from "./orders.ts";
+import { activeRequest, loadPendingOrders, paidMatches, paidRequest, transactionTimes } from "./orders.ts";
 
 const env = (name: string) => Deno.env.get(name)?.trim() || "";
 const dbUrl = env("SUPABASE_URL");
@@ -107,6 +107,23 @@ async function reconcile(ticket: string) {
   return reply(200, {linked});
 }
 
+async function verifySaleTimes(ticket: string) {
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(ticket)) return reply(403, {});
+  const {data:numbers,error} = await db.rpc("claim_ebay_sale_times", {_ticket:ticket});
+  if (error) throw error;
+  if (!numbers?.length) return reply(403, {});
+  const times = await trading(async (read, credentials) =>
+    transactionTimes(await read(paidRequest(numbers, credentials)), numbers, seller));
+  if (times.length) {
+    const checked = new Date().toISOString();
+    const {error} = await db.from("ebay_order_time_checks").upsert(times.map(t => ({
+      order_number:t.number, paid_at:t.paid, sales:t.sales, checked_at:checked
+    })),{onConflict:"order_number"});
+    if (error) throw error;
+  }
+  return reply(200,{verified:times.length});
+}
+
 // Share concurrent reads only. A subsequent review must recheck eBay because
 // the buyer may have paid or the order may have been canceled in the interim.
 let request: ReturnType<typeof refresh> | null = null;
@@ -115,6 +132,7 @@ Deno.serve(async req => {
   if (req.method !== "POST") return reply(405, {error:"POST required."});
   try {
     const body = await req.json().catch(() => null);
+    if (typeof body?.saleTimeTicket === "string") return await verifySaleTimes(body.saleTimeTicket);
     if (typeof body?.paymentTicket === "string") return await reconcile(body.paymentTicket);
     if (!await authorized(req)) return reply(403, {error:"Sign in with inventory access."});
     request ??= refresh().finally(() => { request = null; });

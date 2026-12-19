@@ -139,3 +139,52 @@ test('pending queue includes saved tracking metadata without losing its existing
   for(const r of rows){delete r.order_tracking_number;delete r.order_label_metadata;}
   assert.deepEqual(rows,baseline.get(JSON.stringify(['pending',true,1000,0])));
 });
+
+test('delayed checkout keeps the original sale per item and the actual paid time across syncs', async () => {
+  await db.exec(`
+    create role service_role;
+    create schema net;
+    create function net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds int) returns int language sql as $$select 1$$;
+    create table public.ebay_health_orders(id text primary key,purchased timestamptz,buyer text,paid boolean,items jsonb);
+    create table public.ebay_payment_review_items(paid_line_id uuid,paid_order text,item_number text,quantity int,sold_at timestamptz);
+    set test.staff='yes';
+    update ebay_orders set order_number='16-12345-12345',sale_date=now()-interval '2 seconds',paid_on_date=now()
+      where order_number='order-1';
+    insert into ebay_health_orders values('16-12345-12345',date_trunc('minute',now()-interval '12 hours'),'buyer-1',true,'[{"id":"item-1"}]');
+  `);
+  await db.exec((await migration('20261219031500_ebay_queue_transaction_times.sql')).replace(/^select cron.schedule.*$/m,''));
+  const current = async () => (await queue(['pending',false,1000,0])).find(r=>r.item_number==='item-1');
+  const timestamps = async () => (await db.query(`select o.sale_date,o.paid_on_date,h.purchased from ebay_orders o
+    join ebay_health_orders h on o.order_number=h.id`)).rows[0];
+  const saved=await timestamps();
+  const equalTime=(a,b)=>assert.equal(new Date(a).getTime(),new Date(b).getTime());
+  equalTime((await current()).sale_date,saved.purchased);
+  equalTime((await current()).paid_on_date,saved.paid_on_date);
+  await db.exec("update ebay_health_orders set buyer='other'");
+  equalTime((await current()).sale_date,saved.sale_date);
+  await db.exec(`update ebay_health_orders set buyer='buyer-1',items='[{"id":"other"}]'`);
+  equalTime((await current()).sale_date,saved.sale_date);
+  await db.exec('select public.dispatch_ebay_sale_times()');
+  const [{ticket}]=(await db.query('select ticket from ebay_order_time_checks')).rows;
+  const claim=async()=> (await db.query('select public.claim_ebay_sale_times($1) as number',[ticket])).rows;
+  assert.deepEqual(await claim(),[{number:'16-12345-12345'}]);
+  assert.deepEqual(await claim(),[]);
+  await db.exec(`update ebay_order_time_checks set checked_at=now(), paid_at=(select paid_on_date from ebay_orders where order_number='16-12345-12345'),
+    sales='{"item-1":{"sold":"2026-01-01T04:12:00Z","quantity":2},"item-2":{"sold":"2026-01-02T13:12:00Z","quantity":2}}';
+    update ebay_order_lines set order_id=md5('1')::uuid where item_number='item-2';
+    update ebay_orders set sale_date=paid_on_date where order_number='16-12345-12345';`);
+  const after=await current();
+  equalTime(after.sale_date,'2026-01-01T04:12:00Z');
+  equalTime(after.paid_on_date,saved.paid_on_date);
+  equalTime((await queue(['pending',false,1000,0])).find(r=>r.item_number==='item-2').sale_date,'2026-01-02T13:12:00Z');
+  equalTime((await timestamps()).sale_date,saved.paid_on_date);
+  await db.exec("update ebay_order_lines set quantity=3 where item_number='item-1'");
+  equalTime((await current()).sale_date,saved.paid_on_date);
+  await db.exec("update ebay_order_lines set quantity=2 where item_number='item-1';update ebay_order_time_checks set paid_at=paid_at-interval '1 day'");
+  equalTime((await current()).sale_date,saved.paid_on_date);
+  await db.exec("set role authenticated");
+  await assert.rejects(db.query('select * from ebay_order_time_checks'),/permission denied/);
+  await assert.rejects(claim(),/permission denied/);
+  await db.exec("set test.staff='no'");
+  await assert.rejects(queue(['pending',false,1000,0]),/Not allowed/);
+});
