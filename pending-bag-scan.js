@@ -7,7 +7,7 @@
   const queue = [], recent = [];
   let choiceMatches = [];
   const escape = value => escapeHtml(String(value ?? ''));
-  const isPending = line => line && ['pending', 'partially_fulfilled'].includes(line.line_status)
+  const isPending = line => line && !isUnpaidOrderLine(line) && ['pending', 'partially_fulfilled'].includes(line.line_status)
     && Number(line.fulfilled_quantity || 0) < Number(line.quantity);
 
   function normalize(value) {
@@ -412,7 +412,7 @@
     // first result without focusing a text field or opening the phone keyboard.
     let burst = '', lastKeyAt = 0;
     document.addEventListener('keydown', event => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing
+      if (document.body.classList.contains('reviewing-payment') || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing
         || event.target.closest('input,textarea,select,[contenteditable="true"]')) { burst = ''; return; }
       if (!byId('fulfillment-workflow').classList.contains('hidden')
         || [...document.querySelectorAll('.modal:not(.hidden), dialog[open]')].some(modal => modal.id !== 'bag-scan-choice')) { burst = ''; return; }

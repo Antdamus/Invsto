@@ -515,6 +515,12 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/ebay-order-sync/index.ts"
 
+[functions.ebay-pending-payment]
+enabled = true
+# The handler verifies staff membership before accessing eBay or the shared result.
+verify_jwt = false
+entrypoint = "./functions/ebay-pending-payment/index.ts"
+
 # Keep the existing direct browser history-sync transport on redeploy.
 [functions.ebay-buyer-history-sync]
 enabled = true

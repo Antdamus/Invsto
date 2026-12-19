@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="pending-buyer-refunds.css?v=20261029-timing">
   <link rel="stylesheet" href="ebay-hold-details.css?v=20261101s">
   <link rel="stylesheet" href="pending-queue-layout.css?v=20261219-sale-dates" />
+  <link rel="stylesheet" href="pending-payment.css?v=20261219-payment" />
   <script src="order-certificates.js?v=20261011-work" defer></script>
 <link rel="stylesheet" href="shipping-label-scan.css?v=20261127">
 <script src="shipping-label-scan.js?v=20261127" defer></script>
@@ -167,6 +168,27 @@
 
       <main class="content pending-content">
         <nav class="order-marketplace-tabs" aria-label="Order marketplace"><a href="pending-orders.html" aria-current="page">eBay</a><a href="pending-tiktok-orders.html">TikTok</a><a href="pending-whatnot-orders.html">Whatnot</a></nav>
+        <div class="payment-tabs" role="tablist" aria-label="eBay order queues">
+          <button id="shipment-tab" type="button" role="tab" aria-selected="true" aria-controls="packing-queue">Awaiting shipment</button>
+          <button id="payment-tab" type="button" role="tab" aria-selected="false" aria-controls="payment-view" tabindex="-1">Pending payment</button>
+        </div>
+        <section id="payment-view" role="tabpanel" aria-labelledby="payment-tab" hidden>
+          <div class="payment-heading">
+            <div><h1>Pending payment</h1><p>Review only. Confirm the order on eBay before releasing an item.</p></div>
+            <button id="payment-refresh" type="button" class="secondary-btn">Refresh</button>
+          </div>
+          <div class="payment-tools">
+            <input id="payment-search" type="search" aria-label="Search unpaid orders" placeholder="Buyer, order, item or SKU" autocomplete="off" />
+            <label>Sort by
+              <select id="payment-sort">
+                <option value="oldest">Oldest first</option>
+                <option value="newest">Newest first</option>
+              </select>
+            </label>
+          </div>
+          <div class="payment-summary" role="status"><strong id="payment-count"></strong><span id="payment-status"></span></div>
+          <div id="payment-orders"></div>
+        </section>
         <section class="phone-queue-overview phone-only" aria-label="Queue overview">
           <div class="phone-queue-heading"><div><span class="eyebrow">Your queue</span><h1>Let’s get packing.</h1></div><button id="phone-packing-store" type="button"><i data-lucide="map-pin"></i><span>Select store</span><i data-lucide="chevron-down"></i></button></div>
           <div class="phone-queue-counts" role="group" aria-label="Filter buyers by shipping due date">
@@ -1475,9 +1497,10 @@
   <script src="pending-shipment-evidence.js?v=20261030-verified-completion"></script>
   <script src="ebay-hold-details.js?v=20261101u"></script>
   <script src="bulk-order-cancellation.js?v=20261203"></script>
-  <script src="pending-orders.js?v=20261219-sale-dates"></script>
+  <script src="pending-payment.js?v=20261219-payment"></script>
+  <script src="pending-orders.js?v=20261219-payment"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
-  <script src="pending-bag-scan.js?v=20261008-shared-inventory"></script>
+  <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>
 </body>
 </html>

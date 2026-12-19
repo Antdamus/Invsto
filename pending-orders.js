@@ -696,6 +696,12 @@ function isActiveCancellationReviewLine(line = {}) {
     && Boolean(getLineFulfillmentBlock(line));
 }
 
+const awaitingBuyerPayment = new Set(["NOT_PAID", "UNPAID", "PENDING", "PAYMENT_PENDING", "AWAITING_PAYMENT", "FAILED", "PAYMENT_FAILED", "PARTIALLY_PAID"]);
+
+function isUnpaidOrderLine(line) {
+  return awaitingBuyerPayment.has(getLineEbayApiStatus(line).paymentStatus);
+}
+
 function getLineFulfillmentBlock(line) {
   const reason = getLineFulfillmentBlockUnreviewed(line);
   return /^Refund/.test(reason) && window.OGPartialRefunds?.approved(line) ? "" : reason;
@@ -710,7 +716,7 @@ function getLineFulfillmentBlockUnreviewed(line) {
   if (Array.isArray(finance?.transactions) && finance.transactions.some(t => String(t.transactionType || "").toUpperCase() === "REFUND" && !["FAILED","CANCELLED","CANCELED","REJECTED"].includes(String(t.transactionStatus || "").toUpperCase()))) return "Refund recorded by eBay Finances · do not ship";
   if (["REFUNDED","FULLY_REFUNDED","PARTIALLY_REFUNDED","REFUND_PENDING","PENDING_REFUND"].includes(status.paymentStatus)) return "Refund reported · completion and labels blocked";
   if (status.cancelStatus && !["NONE_REQUESTED","NOT_REQUESTED","NO_CANCEL","NOT_CANCELLED","CANCEL_REJECTED","CANCEL_CLOSED_WITHOUT_REFUND"].includes(status.cancelStatus)) return "Cancellation reported · completion and labels blocked";
-  if (["UNPAID","PENDING","FAILED","PAYMENT_FAILED","PARTIALLY_PAID"].includes(status.paymentStatus)) return "Payment not confirmed · do not ship";
+  if (awaitingBuyerPayment.has(status.paymentStatus)) return "Payment not confirmed · do not ship";
   return "";
 }
 
@@ -3260,7 +3266,8 @@ async function loadOrders() {
   state.orderVideoReceipts.clear();
   state.orderTaskAssignmentsByLineId.clear();
   const normalizeStartedAt = nowMs();
-  state.orders = data.map(normalizeLine);
+  // Never mix known unpaid imports into the packing queue, including All open.
+  state.orders = data.map(normalizeLine).filter(line => !isUnpaidOrderLine(line));
   await window.OGPartialRefunds?.load(state.orders);
   window.OGPendingWork?.reset();
   window.OGPendingBuyerRefunds?.queueChanged?.();
@@ -8628,6 +8635,7 @@ function renderLiveLotOrderMatches() {
 }
 
 async function selectBagOrderLine(line) {
+  if (isUnpaidOrderLine(line)) return setStatus("Payment not confirmed. Check Pending payment.", "error");
   if (window.PendingBagScan) return window.PendingBagScan.openLine(line);
   if (!window.bagOrderLinks.isOpen(line)) return;
   // Matches are read independently of queue filters, including the first 1,000 rows.
@@ -11757,7 +11765,7 @@ function getMatchingOrderLines(orderNumber) {
 }
 
 function mergePendingOrderLinesIntoState(lines = []) {
-  const normalizedLines = lines.map(normalizeLine);
+  const normalizedLines = lines.map(normalizeLine).filter(line => !isUnpaidOrderLine(line));
   if (!normalizedLines.length) return [];
   const byId = new Map(state.orders.map((line) => [line.id, line]));
   normalizedLines.forEach((line) => {
@@ -13734,6 +13742,7 @@ function setupEvidencePhotoViewerListeners() {
 }
 
 function setupListeners() {
+  window.PendingPayments?.init(supabase);
   window.PendingBagScan?.init();
   $("jump-latest-found")?.addEventListener("click", () => jumpToLatestFoundItem());
   $("refresh-orders")?.addEventListener("click", async () => {

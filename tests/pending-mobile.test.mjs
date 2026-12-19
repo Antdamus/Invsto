@@ -32,6 +32,7 @@ async function open(t, {width = 390, admin = false} = {}) {
   const errors = []; page.on('pageerror', e => errors.push(e.message)); t.after(() => assert.deepEqual(errors, []));
   await page.goto(origin + '/pending-orders.html');
   await page.addScriptTag({url: origin + '/live-sales-report-finances.js'});
+  await page.addScriptTag({url: origin + '/pending-payment.js'});
   await page.addScriptTag({url: origin + '/pending-orders.js'});
   await page.evaluate(admin => {
     state.user = {id: 'worker', email: 'worker@example.test'};
@@ -215,6 +216,84 @@ test('filters work, navigation opens, and desktop restores the original tools', 
   await expect(page.locator('.phone-orders-header')).toBeHidden();
   await expect(page.locator('.buyer-card-note-details')).toBeHidden();
   await expect(page.locator('#phone-checkout-dock')).toBeHidden();
+});
+
+test('Pending payment loads only on selection, stays separate from All open and clears stale results', async t => {
+  const page = await open(t, {width:1440});
+  await page.evaluate(() => {
+    window.lookups = [];
+    const orders = [1, 2].map(i => ({
+      buyer:'unpaid_buyer_' + i, number:'123456789012-1234567890123' + i,
+      soldAt:`2026-12-0${i}T20:00:00Z`, total:120 * i, currency:'USD',
+      items:[{title:i === 1 ? 'Gold bracelet & <em>heart</em> charm' : 'Seiko watch',
+        itemNumber:'123456789012', sku:'TAG-A' + i, quantity:i}]
+    }));
+    supabase.functions = {invoke:async name => {
+      lookups.push(name);
+      if (lookups.length === 3) return {error:new Error('offline')};
+      if (lookups.length === 4) await new Promise(resolve => window.finishLookup=resolve);
+      return {data:{orders:lookups.length===2 ? [] : orders, checkedAt:'2026-12-03T18:00:00Z'}};
+    }};
+  });
+  const pay = page.getByRole('tab',{name:'Pending payment',exact:true});
+  const ship = page.getByRole('tab',{name:'Awaiting shipment'});
+  const orders = page.locator('.payment-order');
+  await page.locator('#order-status-filter').selectOption('all');
+  await page.locator('#order-search').fill('jewelrylover_28');
+  await expect(orders).toHaveCount(0);
+  await expect(page.locator('#payment-view')).toBeHidden();
+  assert.deepEqual(await page.evaluate(()=>lookups),[]);
+  await pay.click();
+  await expect(pay).toHaveAttribute('aria-selected','true');
+  await expect(page.locator('#packing-queue')).toBeHidden();
+  await expect(page.locator('#pending-scan-next')).toBeHidden();
+  await expect(page.locator('#payment-count')).toHaveText('2 orders · 3 items');
+  await expect(orders.first()).toContainText('Gold bracelet & <em>heart</em> charm');
+  await expect(orders.locator('em,button')).toHaveCount(0);
+  await expect(orders.first().locator('a')).toHaveAttribute('href','https://www.ebay.com/mesh/ord/details?orderid=123456789012-12345678901231');
+  for (const width of [1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({width, height:900});
+    await expect(pay).toBeVisible();
+    await expect(page.locator('#phone-checkout-dock')).toBeHidden();
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth),{message:'overflow at '+width}).toBeLessThanOrEqual(width);
+    if ([1440,390,320].includes(width)) await page.screenshot({path:`test-results/pending-payment-${width}.png`});
+  }
+  await page.locator('#payment-sort').selectOption('newest');
+  await expect(orders.first()).toContainText('Seiko watch');
+  await page.locator('#payment-search').fill('TAG-A1');
+  await expect(orders).toHaveCount(1);
+  await page.locator('#payment-refresh').click();
+  await expect(orders).toHaveCount(0);
+  await expect(page.locator('#payment-orders')).toContainText('No eBay orders');
+  await page.locator('#payment-refresh').click();
+  await expect(page.locator('#payment-status')).toContainText('Could not verify');
+  await expect(page.locator('#payment-count')).toBeEmpty();
+  await page.locator('#payment-refresh').click();
+  await ship.click();
+  await page.evaluate(()=>finishLookup());
+  await expect(page.locator('#payment-view')).toBeHidden();
+  await expect(orders).toHaveCount(0);
+  await expect(page.locator('#packing-queue')).toBeVisible();
+  await expect(page.locator('#order-search')).toHaveValue('jewelrylover_28');
+  await page.locator('#order-search').fill('');
+  await expect(page.locator('.buyer-order-card')).toHaveCount(7);
+  assert.deepEqual(await page.evaluate(()=>[lookups,state.orders.length,state.filteredOrders.length,databaseWrites]),
+    [Array(4).fill('ebay-pending-payment'),8,8,[]]);
+});
+
+test('known unpaid imports cannot be merged into All open or checked out, paid orders with seller holds stay visible', async t => {
+  const page = await open(t, {width:1440});
+  await page.locator('#order-status-filter').selectOption('all');
+  const result = await page.evaluate(() => {
+    const lines=['NOT_PAID','UNPAID','PENDING','PAYMENT_FAILED','PARTIALLY_PAID','PAID'].map(payment => ({
+      id:payment, line_status:'pending', item_title:payment, quantity:1,
+      order:{id:payment, buyer_username:'buyer', raw_payload:{orderPaymentStatus:payment,ebayFinance:{status:'FUNDS_ON_HOLD'}}}
+    }));
+    const added=mergePendingOrderLinesIntoState(lines);
+    applyOrderFilters();
+    return [added.map(l=>l.id),lines.slice(0,-1).map(getLineFulfillmentBlock)];
+  });
+  assert.deepEqual(result,[['PAID'],Array(5).fill('Payment not confirmed · do not ship')]);
 });
 
 test('sale date and overnight filters stay visible and show the active range on phones and desktop', async t => {
