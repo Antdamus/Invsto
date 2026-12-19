@@ -20,6 +20,8 @@ const state = {
   customerTaskNotes: new Map(),
   orderNotesObserver: null,
   stagedFulfillments: new Map(),
+  pieceLineId: "",
+  pieceScans: [],
   adminSelectedLineIds: new Set(),
   adminCloseoutAction: "",
   adminCloseoutScope: "selected",
@@ -456,6 +458,10 @@ function startOrderDeadlineUpdates() {
 }
 
 function setStatus(message = "", type = "info") {
+  if ($("piece-status")) {
+    $("piece-status").textContent = inPieceMode() ? message : "";
+    $("piece-status").classList.toggle("is-error", type === "error");
+  }
   const el = $("fulfill-status");
   if (!el) return;
   el.textContent = message;
@@ -1520,7 +1526,7 @@ function updateCheckoutStoreGate() {
   $("stage-current-line")?.toggleAttribute("disabled", !hasStore || blocked);
   $("stage-without-inventory")?.toggleAttribute("disabled", !hasStore || blocked);
   $("fulfill-order")?.toggleAttribute("disabled", !hasStore || blocked);
-  $("complete-no-inventory")?.toggleAttribute("disabled", !hasStore || blocked);
+  renderPiecePanel();
 }
 
 async function handleCheckoutStoreChange() {
@@ -4377,6 +4383,7 @@ function isOpenOrderLine(line) {
 
 function isNoInventoryCompletionLine(line) {
   return isOpenOrderLine(line)
+    && !state.stagedFulfillments.get(line.id)?.pieces
     && !getLineFulfillmentBlock(line)
     && String(line.line_status || "pending").toLowerCase() === "pending"
     && Number(line.fulfilled_quantity || 0) === 0;
@@ -4670,12 +4677,12 @@ function renderBuyerBundlePanel() {
       ${lines.map((line) => {
         const staged = state.stagedFulfillments.get(line.id);
         const selected = state.selectedLine?.id === line.id;
-        const status = line.line_status === "fulfilled" ? "Fulfilled" : staged ? "Staged" : selected ? "Scanning now" : "Waiting";
+        const status = line.line_status === "fulfilled" ? "Fulfilled" : staged?.pieces ? `${pieceCount(staged)} piece${pieceCount(staged) === 1 ? "" : "s"}` : staged ? "Staged" : selected ? "Scanning now" : "Waiting";
         return `
           <button type="button" class="bundle-line ${selected ? "is-selected" : ""} ${staged ? "is-staged" : ""}" data-line-id="${escapeHtml(line.id)}">
             <span>
               <strong>${escapeHtml(line.item_title || "Untitled eBay item")}</strong>
-              <small>${escapeHtml(line.order?.order_number || "No order")} - Qty ${Number(line.quantity || 1)}${staged ? ` - ${escapeHtml(staged.row.locationLabel)}` : ""}</small>
+              <small>${escapeHtml(line.order?.order_number || "No order")} - Qty ${Number(line.quantity || 1)}${staged?.pieces ? ` · ${staged.pieces.length} source${staged.pieces.length === 1 ? "" : "s"}` : staged ? ` - ${escapeHtml(staged.row.locationLabel)}` : ""}</small>
             </span>
             <b>${escapeHtml(status)}</b>
           </button>
@@ -5407,6 +5414,8 @@ function selectOrderLine(lineId, options = {}) {
     state.stagedFulfillments.clear();
   }
 
+  const staged = state.stagedFulfillments.get(line.id);
+  state.pieceLineId = (staged?.pieces || options.multiple) ? line.id : "";
   state.selectedLine = line;
   state.activeBuyerKey = nextBuyerKey;
   setBuyerGroupExpanded(nextBuyerKey, true, { render: false });
@@ -5429,6 +5438,7 @@ function selectOrderLine(lineId, options = {}) {
     console.warn("Could not hydrate selected pending order details:", error);
   });
   resetFulfillmentInputs();
+  if (staged?.soldPrice != null) $("fulfill-sold-price").value = staged.soldPrice.toFixed(2);
   renderSelectionSummary();
   renderItemResults([]);
   renderLocationResults([]);
@@ -7855,6 +7865,7 @@ async function openItemConfirmModal(item) {
 function closeItemConfirmModal(options = {}) {
   state.pendingItemCandidate = null;
   closeModal("item-confirm-modal");
+  if (inPieceMode()) return clearPieceScan();
   returnToOrdersAfterMobileModalClose(options);
   setTimeout(() => $("item-scan")?.focus(), 80);
 }
@@ -7871,13 +7882,22 @@ function sanitizeSearchTerm(term) {
   return String(term || "").trim().replace(/[%,]/g, " ");
 }
 
-async function searchInventoryItems() {
+async function searchInventoryItems(queuedTerm = "") {
   if (!requireCheckoutStore() || !state.selectedLine || state.busy) return;
-  const term = String($("item-scan")?.value || "").trim();
+  const term = queuedTerm || String($("item-scan")?.value || "").trim();
+  if (inPieceMode() && !term && state.pieceScans.length) return;
+  if (inPieceMode() && !queuedTerm && term) {
+    $("item-scan").value = "";
+    state.pieceScans.push(term);
+    if (state.pieceScans.length > 1) {
+      setStatus(`Finish ${state.pieceScans[0]} first. ${state.pieceScans.length - 1} scan(s) waiting.`);
+      return;
+    }
+  }
   // An item scan explicitly chooses direct checkout; a previously loaded bag
   // must never become an implicit fallback if the scan cannot be staged.
   if (term && state.selectedLiveLot) clearLiveLotSelection({ render: true });
-  invalidateInventoryLookup();
+  invalidateInventoryLookup({ keepScans: true });
   const generation = state.inventoryLookupGeneration;
   const lineId = state.selectedLine.id;
   const storeId = state.checkoutStoreId;
@@ -7901,6 +7921,10 @@ async function searchInventoryItems() {
   if (items.length === 1 && data.exact) await selectInventoryItem(items[0]);
   else if (items.length === 1) await openItemConfirmModal(items[0]);
   else {
+    if (inPieceMode() && !items.length) {
+      renderItemResults([], "");
+      return setStatus(`No match for ${term}. Clear this scan and check the barcode.`, "error");
+    }
     renderItemResults(items, "No item found. Check the barcode or stage this line without inventory.");
     setStatus(items.length ? `${items.length} matches. Choose the exact item being shipped.` : "No item found. You can stage this line without inventory if the physical item is present.", items.length ? "info" : "error");
   }
@@ -7908,7 +7932,7 @@ async function searchInventoryItems() {
 
 async function selectInventoryItem(item) {
   if (!requireCheckoutStore() || !state.selectedLine || state.busy) return;
-  invalidateInventoryLookup();
+  invalidateInventoryLookup({ keepScans: true });
   state.selectedItem = item;
   state.selectedStockRow = null;
   renderItemResults([item]);
@@ -7960,34 +7984,231 @@ async function loadStockRowsForItem(itemId) {
     .filter(row => !state.selectedItem.checkout_batch_ids?.length || state.selectedItem.checkout_batch_ids.includes(row.batch_id))
     .map(row => ({ ...row, server_quantity: Number(row.quantity), checkout_store_id: storeId }))
     .map(normalizeStockRow)
-    .map(row => ({ ...row, quantity: getSourceQuantityForStaging(row, lineId) }))
+    .map(row => {
+      const scanned = inPieceMode() && state.stagedFulfillments.get(lineId)?.pieces?.find(p => p.row.id === row.id);
+      return { ...row, quantity: getSourceQuantityForStaging(row, lineId) - (scanned?.qty || 0) };
+    })
     .filter(row => row.quantity > 0);
-  renderLocationResults(state.stockRows, `No available stock at ${storeName}. Check the source or use Stage Without Inventory.`);
-  if (!state.stockRows.length) return setStatus(`No available stock at ${storeName}. Check the source or use Stage Without Inventory.`, "error");
+  const noStock = `No available stock at ${storeName}. ` + (inPieceMode() ? "Clear this scan and check the source." : "Check the source or use Stage Without Inventory.");
+  renderLocationResults(state.stockRows, noStock);
+  if (!state.stockRows.length) return setStatus(noStock, "error");
   if (state.stockRows.length === 1) return selectStockRow(state.stockRows[0], { automatic: true });
   setStatus(`${state.stockRows.length} sources in ${storeName}. Scan the location or bag label, or choose one.`, "info");
   setTimeout(() => { if (generation === state.inventoryLookupGeneration) $("location-scan")?.focus(); }, 80);
 }
 
-function invalidateInventoryLookup() {
+function invalidateInventoryLookup({ keepScans = false } = {}) {
+  if (!keepScans) state.pieceScans = [];
   ++state.inventoryLookupGeneration;
   clearQuantityAutoStage();
   clearItemSearchTimer();
   clearLocationSearchTimer();
-  state.pendingItemCandidate = null;
-  closeModal("item-confirm-modal");
+  if (state.pendingItemCandidate) {
+    state.pendingItemCandidate = null;
+    closeModal("item-confirm-modal");
+  }
+}
+
+// One entry per eBay line. Physical quantities live only on its source rows.
+function inPieceMode() {
+  return Boolean(state.pieceLineId && state.pieceLineId === state.selectedLine?.id);
+}
+
+function pieceCount(entry) {
+  return entry?.pieces?.reduce((n, p) => n + p.qty, 0) ?? entry?.qty ?? 0;
+}
+
+function startPieceCheckout(id) {
+  if (state.busy || !id) return;
+  const line = state.orders.find(l => l.id === id);
+  if (!line || !isOpenOrderLine(line)) return;
+  if (window.PendingInventory?.active(id)?.kind === "bag" && !state.stagedFulfillments.get(id)?.pieces) return window.PendingInventory.open(id);
+  if (inPieceMode() && state.pieceLineId === id && !$("fulfillment-workflow").classList.contains("hidden")) {
+    $("item-scan").focus();
+    return;
+  }
+  clearLiveLotSelection({ render: true });
+  const selected = state.selectedLine?.id === id;
+  const source = selected && state.selectedStockRow;
+  if (!selected || $("fulfillment-workflow").classList.contains("hidden")) {
+    selectOrderLine(id, { multiple: true });
+  }
+  if (getLineFulfillmentBlock(line)) return setStatus(getLineFulfillmentBlock(line), "error");
+  clearQuantityAutoStage();
+  state.pieceLineId = id;
+  const entry = state.stagedFulfillments.get(id);
+  if (entry?.mode === "without_inventory") state.stagedFulfillments.delete(id);
+  else if (entry && !entry.pieces) {
+    entry.mode = "pieces";
+    entry.pieces = [{ item: entry.item, row: entry.row, qty: entry.qty }];
+    entry.qty = getRemainingLineQuantity(line);
+  }
+  renderBuyerBundlePanel();
+  renderPiecePanel();
+  focusItemCheckout({ focusInput: true });
+  setStatus("Scan one piece at a time. Each repeat adds one.");
+  if (source && state.selectedItem && !entry) addScannedPiece(source);
+  else if (entry && source) clearPieceScan();
+  else if (!state.selectedItem && !$("item-scan").value) {
+    renderItemResults([], "");
+    renderLocationResults([], "");
+  }
+}
+
+function leavePieceMode() {
+  if (state.busy || !inPieceMode()) return;
+  const entry = state.stagedFulfillments.get(state.pieceLineId);
+  if (entry?.pieces) return setStatus("Remove the scanned pieces first or choose Done with line.", "error");
+  clearPieceScan({ reset: true });
+  state.pieceLineId = "";
+  $("fulfill-quantity").value = "1";
+  updateCheckoutStoreGate();
+  setStatus("Single item mode. The next scan stages one inventory item.");
+}
+
+function clearPieceScan({ reset = false, added = false } = {}) {
+  if (!inPieceMode()) return;
+  if (reset) state.pieceScans = [];
+  const hadScan = state.pieceScans.shift();
+  invalidateInventoryLookup({ keepScans: true });
+  state.selectedItem = state.selectedStockRow = null;
+  state.stockRows = [];
+  if (!hadScan) $("item-scan").value = "";
+  $("location-scan").value = "";
+  renderItemResults([], "");
+  renderLocationResults([], "");
+  renderSelectionSummary();
+  if (!added) setStatus("");
+  $("item-scan").focus();
+  if (state.pieceScans.length) void searchInventoryItems(state.pieceScans[0]);
+  else if ($("item-scan").value.trim()) scheduleItemSearch();
+}
+
+function renderPiecePanel() {
+  if (!$("piece-panel")) return;
+  const active = inPieceMode();
+  $("piece-panel").hidden = !active;
+  $("multi-item-mode").setAttribute("aria-pressed", String(active));
+  $("single-item-mode").setAttribute("aria-pressed", String(!active));
+  $("fulfill-quantity").readOnly = active;
+  $("fulfill-quantity-label").textContent = active ? "eBay units on this line" : "Quantity";
+  $("stage-current-line").textContent = active ? "Done with line" : "Stage Inventory Item";
+  $("stage-without-inventory").classList.toggle("hidden", active);
+  $("complete-no-inventory")?.toggleAttribute("disabled", active || !state.checkoutStoreId || !isNoInventoryCompletionLine(state.selectedLine));
+  if (!active) return;
+  const line = state.selectedLine;
+  const entry = state.stagedFulfillments.get(line.id);
+  const saved = window.PendingInventory?.active(line.id);
+  const count = pieceCount(entry);
+  const units = getRemainingLineQuantity(line);
+  $("fulfill-quantity").value = String(units);
+  $("piece-line").textContent = [line.order?.order_number, line.item_title].filter(Boolean).join(" · ");
+  $("piece-count").textContent = `${count} piece${count === 1 ? "" : "s"}`;
+  $("piece-guide").textContent = `One receipt · ${units} eBay unit${units === 1 ? "" : "s"}. Each scan adds a piece. Stock changes only after confirmation.`
+    + (saved ? ` Include the reserved item from ${saved.location?.location_name || "the saved source"} (${saved.item?.barcode || saved.item?.title || "see attachment"}).` : "");
+  $("piece-done").disabled = !count || state.busy || !!getLineFulfillmentBlock(line);
+  $("piece-list").innerHTML = (entry?.pieces || []).map(({item, row, qty}, index) => `
+    <div class="piece-row">
+      <div><strong>${escapeHtml(item.title || "Inventory item")}</strong>
+        <small>${escapeHtml(item.barcode || "No barcode")} · ${escapeHtml(row.locationLabel)}</small></div>
+      <div class="piece-actions" role="group" aria-label="${escapeHtml(item.title || "Item")} quantity">
+        <button type="button" data-index="${index}" data-piece-change="-1" aria-label="Decrease quantity" ${qty === 1 ? "disabled" : ""}>−</button>
+        <b>${qty}</b>
+        <button type="button" data-index="${index}" data-piece-change="1" aria-label="Increase quantity">+</button>
+        <button type="button" data-index="${index}" data-piece-change="0">Remove</button>
+      </div>
+    </div>`).join("");
+}
+
+function savePieces(pieces) {
+  const line = state.selectedLine;
+  if (!pieces.length) state.stagedFulfillments.delete(line.id);
+  else state.stagedFulfillments.set(line.id, {
+    line, mode: "pieces", pieces, qty: getRemainingLineQuantity(line),
+    expectedFulfilledQuantity: Number(line.fulfilled_quantity || 0),
+    soldPrice: isAdminUser() ? parseMoney($("fulfill-sold-price").value) || null : null,
+  });
+  renderPiecePanel();
+  renderBuyerBundlePanel();
+}
+
+function addScannedPiece(row) {
+  const line = state.selectedLine, item = state.selectedItem;
+  if (!item || !state.stockRows.includes(row) || !line || !inPieceMode()) return;
+  if (getLineFulfillmentBlock(line)) return setStatus(getLineFulfillmentBlock(line), "error");
+  if (!getRemainingLineQuantity(line) || row.item_id !== item.id || row.store_id !== state.checkoutStoreId
+    || (row.isTray && row.tray_status === "checked_out")) return setStatus("Check the order and scan the source again.", "error");
+  const pieces = state.stagedFulfillments.get(line.id)?.pieces || [];
+  const previous = pieces.find(p => p.row.id === row.id);
+  const qty = (previous?.qty || 0) + 1;
+  const available = getSourceQuantityForStaging(row, line.id);
+  if (qty > available) return setStatus(`Only ${available} available at that source. Clear this scan or choose another source.`, "error");
+  const next = {item, row, qty};
+  savePieces(previous ? pieces.map(p => p === previous ? next : p) : [...pieces, next]);
+  setStatus(`Added ${item.title} · Qty ${qty}. Ready for the next scan.`);
+  clearPieceScan({ added: true });
+  $("piece-list").scrollTop = $("piece-list").scrollHeight;
+}
+
+function changePieceQuantity(index, delta) {
+  if (!inPieceMode() || state.busy) return;
+  const pieces = state.stagedFulfillments.get(state.pieceLineId)?.pieces || [];
+  const piece = pieces[index];
+  if (!piece) return;
+  const qty = delta ? piece.qty + delta : 0;
+  const available = getSourceQuantityForStaging(piece.row, state.pieceLineId);
+  if (delta > 0 && qty > available) return setStatus(`Only ${available} available at that source.`, "error");
+  savePieces(qty ? pieces.map(p => p === piece ? {...p, qty} : p) : pieces.filter(p => p !== piece));
+  setStatus(qty ? `${piece.item.title} · Qty ${qty}` : `Removed ${piece.item.title} from this line.`);
+}
+
+function checkPieces() {
+  if (inPieceMode() && (state.pieceScans.length || $("item-scan").value.trim() || state.selectedItem || state.pendingItemCandidate)) {
+    setStatus("Finish choosing the item and source, or clear this scan before reviewing.", "error");
+    return false;
+  }
+  if (inPieceMode() && !state.stagedFulfillments.has(state.pieceLineId)) {
+    setStatus("Scan a piece or switch to Single item before reviewing.", "error");
+    return false;
+  }
+  for (const entry of getActiveStagedFulfillments()) {
+    if (!entry.pieces) continue;
+    const saved = window.PendingInventory?.active(entry.line.id);
+    const issue = pieceCount(entry) < entry.qty ? `Scan at least ${entry.qty} pieces for this line.`
+      : saved?.kind === "bag" ? "This line is linked to a bag. Review its bag inventory."
+      : saved && !entry.pieces.some(p => p.item.id === saved.item_id && p.row.id === saved.stock_location_row_id && p.qty >= saved.remaining_quantity)
+        ? "Include the saved inventory attachment and its reserved quantity." : "";
+    if (issue) {
+      if (state.selectedLine?.id !== entry.line.id) selectOrderLine(entry.line.id);
+      setStatus(issue, "error");
+      return false;
+    }
+  }
+  return true;
+}
+
+function finishPieceLine() {
+  if (state.busy || !inPieceMode() || !requireCheckoutStore() || !checkPieces()) return;
+  const entry = state.stagedFulfillments.get(state.pieceLineId);
+  if (!entry?.pieces) return setStatus("Scan an inventory item first.", "error");
+  if (getLineFulfillmentBlock(entry.line)) return setStatus(getLineFulfillmentBlock(entry.line), "error");
+  savePieces(entry.pieces);
+  finishStagingLine(entry.line, { autoAdvance: true, autoReview: true });
 }
 
 function getSourceQuantityForStaging(row, lineId) {
   // Other staged lines spend only their unreserved portion of this shared source.
-  const stagedFree = [...state.stagedFulfillments.values()].reduce((sum, entry) =>
-    entry.line.id !== lineId && entry.mode !== "without_inventory" && entry.row.id === row.id
-      ? sum + Math.max(0, entry.qty - Number(entry.row.own_reserved_quantity || 0)) : sum, 0);
+  const stagedFree = [...state.stagedFulfillments.values()].reduce((sum, entry) => {
+    if (entry.mode === "without_inventory" || entry.line.id === lineId) return sum;
+    const piece = (entry.pieces || [entry]).find(p => p.row.id === row.id);
+    return sum + (piece ? Math.max(0, piece.qty - Number(piece.row.own_reserved_quantity || 0)) : 0);
+  }, 0);
   return Math.max(0, Number(row.server_quantity ?? row.quantity) - stagedFree);
 }
 
 function selectStockRow(row, { automatic = false } = {}) {
   if (state.busy) return;
+  if (inPieceMode()) return addScannedPiece(row);
   state.selectedStockRow = row;
   $("location-scan").value = row.location_code || row.location_name || "";
   const qtyInput = $("fulfill-quantity");
@@ -8016,6 +8237,7 @@ function clearQuantityAutoStage() {
 
 function scheduleQuantityAutoStage() {
   clearQuantityAutoStage();
+  if (inPieceMode()) return;
   state.quantityAutoTimer = setTimeout(() => {
     state.quantityAutoTimer = null;
     stageCurrentLine({ autoAdvance: true, autoReview: true });
@@ -8045,6 +8267,10 @@ function clearLiveLotSearchTimer() {
 
 function scheduleItemSearch() {
   clearItemSearchTimer();
+  if (inPieceMode() && state.pieceScans.length) {
+    if ($("item-scan").value.trim()) state.itemSearchTimer = setTimeout(() => searchInventoryItems(), 1500);
+    return;
+  }
   invalidateInventoryLookup();
   state.selectedItem = null;
   state.selectedStockRow = null;
@@ -8217,9 +8443,8 @@ async function openRequestedBagOrder(params) {
 }
 
 function clearOrderLineSelectionForBagLookup() {
-  clearItemSearchTimer();
-  clearLocationSearchTimer();
-  clearQuantityAutoStage();
+  invalidateInventoryLookup();
+  state.pieceLineId = "";
   state.selectedLine = null;
   state.selectedItem = null;
   state.selectedStockRow = null;
@@ -8376,6 +8601,7 @@ async function bumpInventoryVersion(changedIds = []) {
 
 function stageCurrentLine({ autoAdvance = false, autoReview = false } = {}) {
   if (state.busy) return;
+  if (inPieceMode()) return finishPieceLine();
   clearQuantityAutoStage();
   const line = state.selectedLine;
   const item = state.selectedItem;
@@ -8413,6 +8639,7 @@ function stageCurrentLine({ autoAdvance = false, autoReview = false } = {}) {
 
 function stageLineWithoutInventory() {
   if (state.busy || !requireCheckoutStore()) return;
+  if (inPieceMode()) return setStatus("Finish this line or remove its scanned pieces first.", "error");
   const line = state.selectedLine;
   if (getLineFulfillmentBlock(line)) return setStatus(getLineFulfillmentBlock(line), "error");
   if (!line || !isOpenOrderLine(line) || getRemainingLineQuantity(line) <= 0) {
@@ -10210,6 +10437,10 @@ async function confirmWorkerNoInventoryCompletion() {
   // The reviewed modal batch owns this save; the page's focused line can change during a handoff.
   const selectedLines = state.workerNoInventoryCandidates.filter((entry) => state.workerNoInventoryLineIds.has(entry.id));
   const selectedLineIds = [...new Set(selectedLines.map((entry) => entry.id).filter(Boolean))];
+  if (selectedLineIds.some(id => state.stagedFulfillments.get(id)?.pieces)) {
+    if (errorEl) errorEl.textContent = "Use Confirm Packed Bundle for lines with scanned pieces.";
+    return;
+  }
   if (!requireCheckoutStore()) return;
   if (!selectedLineIds.length) {
     if (errorEl) errorEl.textContent = "Select at least one pending line to complete.";
@@ -10801,6 +11032,7 @@ async function confirmAdminOrderCloseout() {
     if (!valid) throw new Error("Incorrect password. Please try again.");
 
     if (action === "fulfilled_no_inventory") {
+      if (lines.some(line => state.stagedFulfillments.get(line.id)?.pieces)) throw new Error("Use Confirm Packed Bundle for lines with scanned pieces.");
       await window.OGBuyerPromiseCheckout?.assertReady(lines);
       await window.OGPendingWork?.assertReady(lines);
       await window.ShippingLabelScan.ensure({db: supabase, platform: "ebay", lineIds: lines.map(line => line.id)});
@@ -10842,12 +11074,15 @@ async function renderBundleReviewList(staged) {
   if (!list) return;
 
   list.replaceChildren();
-  staged.forEach((entry) => {
+  staged.flatMap(entry => entry.pieces
+    ? entry.pieces.map(piece => ({...entry, ...piece}))
+    : [entry]).forEach((entry) => {
     const card = document.createElement("article");
     card.className = `bundle-review-item ${entry.mode === "without_inventory" ? "is-without-inventory" : ""}`;
     card.innerHTML = `
       ${entry.mode === "without_inventory" ? "" : '<div class="bundle-review-thumb"><span>No photo</span></div>'}
       <div class="bundle-review-copy">
+        ${entry.pieces ? `<small>${escapeHtml(entry.line.order?.order_number || "")} · ${escapeHtml(entry.line.item_title || "eBay line")}</small>` : ""}
         <strong>${escapeHtml(entry.item.title || entry.line.item_title || "Untitled item")}</strong>
         <b>${entry.mode === "without_inventory" ? escapeHtml(window.PendingInventory?.summary(entry.line.id) || "Without inventory — no stock removed") : "Inventory — remove scanned stock"}</b>
         <span>${escapeHtml(entry.item.barcode || entry.line.custom_label || entry.line.item_number || "No barcode")}</span>
@@ -10903,6 +11138,7 @@ async function renderLiveLotBundleReviewList(items) {
 }
 
 function openBundleReviewModal() {
+  if (state.busy || !checkPieces()) return;
   const staged = getActiveStagedFulfillments();
   const liveItems = getActiveLiveLotReservedItems();
   if (!staged.length && !liveItems.length) {
@@ -10919,9 +11155,15 @@ function openBundleReviewModal() {
     const totalQty = staged.reduce((sum, entry) => sum + Number(entry.qty || 0), 0);
     const inventoryQty = staged.reduce((sum, entry) => {
       const saved = window.PendingInventory?.active(entry.line.id);
-      return sum + (saved?.kind === 'bag' ? saved.remaining_quantity : entry.mode !== 'without_inventory' ? entry.qty : Math.min(entry.qty, saved?.remaining_quantity || 0));
+      return sum + (saved?.kind === 'bag' ? saved.remaining_quantity : entry.mode !== 'without_inventory' ? pieceCount(entry) : Math.min(entry.qty, saved?.remaining_quantity || 0));
     }, 0);
-    $("bundle-review-subtitle").textContent = `${buyer} — ${totalQty} units: ${inventoryQty} from inventory, ${totalQty - inventoryQty} without inventory. Review each line before confirming.`;
+    const noStockQty = staged.reduce((n, entry) => {
+      const saved = window.PendingInventory?.active(entry.line.id);
+      return n + (entry.mode !== "without_inventory" || saved?.kind === "bag" ? 0 : Math.max(0, entry.qty - (saved?.remaining_quantity || 0)));
+    }, 0);
+    $("bundle-review-subtitle").textContent = staged.some(entry => entry.pieces) || inventoryQty > totalQty
+      ? `${buyer} · ${staged.length} eBay line${staged.length === 1 ? "" : "s"} · ${inventoryQty} inventory piece${inventoryQty === 1 ? "" : "s"} to deduct${noStockQty ? ` · ${noStockQty} without inventory` : ""}. Review before confirming.`
+      : `${buyer} — ${totalQty} units: ${inventoryQty} from inventory, ${noStockQty} without inventory. Review each line before confirming.`;
     renderBundleReviewList(staged);
   }
   openModal("bundle-review-modal");
@@ -10953,6 +11195,7 @@ function forgetPendingCheckoutRequest(payload) {
 
 async function fulfillSelectedOrder({ skipReview = false } = {}) {
   if (state.busy || !requireCheckoutStore()) return;
+  if (!checkPieces()) return;
   if (orderShippingLabelController?.hasPending) {
     openModal("order-shipping-labels-modal");
     return;
@@ -11020,22 +11263,28 @@ async function fulfillSelectedOrder({ skipReview = false } = {}) {
         _lines: staged.map(entry => ({
           mode: entry.mode || "inventory",
           order_line_id: entry.line.id,
-          item_id: entry.mode === "without_inventory" ? null : entry.item.id,
-          stock_location_row_id: entry.mode === "without_inventory" ? null : entry.row.id,
+          ...(entry.pieces ? {pieces: entry.pieces.map(p => ({
+            item_id: p.item.id, stock_location_row_id: p.row.id, quantity: p.qty,
+            location_id: p.row.location_id, batch_id: p.row.batch_id || null,
+          }))} : {
+            item_id: entry.mode === "without_inventory" ? null : entry.item.id,
+            stock_location_row_id: entry.mode === "without_inventory" ? null : entry.row.id,
+          }),
           quantity: entry.qty,
           expected_fulfilled_quantity: entry.expectedFulfilledQuantity ?? Number(entry.line.fulfilled_quantity || 0),
           sold_price: entry.soldPrice ?? null,
         })).sort((a, b) => a.order_line_id.localeCompare(b.order_line_id)),
       };
       const requestId = getPendingCheckoutRequestId(payload);
-      const { error } = await supabase.rpc("fulfill_pending_checkout_bundle", { ...payload, _request_id: requestId });
+      const rpc = staged.some(entry => entry.pieces) ? "fulfill_pending_checkout_pieces" : "fulfill_pending_checkout_bundle";
+      const { error } = await supabase.rpc(rpc, { ...payload, _request_id: requestId });
       if (error) throw error;
       forgetPendingCheckoutRequest(payload);
-      staged.forEach(entry => { if (entry.mode !== "without_inventory") changedItemIds.push(entry.item.id); });
     }
 
     // The server has committed. Clear staging before any optional refresh can fail.
     committed = true;
+    state.pieceLineId = "";
     state.ebayLabelReturnContext = null;
     state.stagedFulfillments.clear();
     invalidateInventoryLookup();
@@ -11072,6 +11321,7 @@ async function fulfillSelectedOrder({ skipReview = false } = {}) {
 async function completeFulfilledShippingTasksForLines() { return 0; }
 
 function clearSelection() {
+  state.pieceLineId = "";
   invalidateInventoryLookup();
   clearItemSearchTimer();
   clearLocationSearchTimer();
@@ -13361,6 +13611,18 @@ function setupListeners() {
   });
   $("find-location")?.addEventListener("click", searchSourceLocation);
   $("stage-current-line")?.addEventListener("click", () => stageCurrentLine({ autoAdvance: true }));
+  $("multi-item-mode")?.addEventListener("click", () => startPieceCheckout(state.selectedLine?.id));
+  $("fulfill-sold-price")?.addEventListener("change", () => {
+    const entry = state.stagedFulfillments.get(state.pieceLineId);
+    if (entry?.pieces && inPieceMode() && !state.busy && isAdminUser()) entry.soldPrice = parseMoney($("fulfill-sold-price").value) || null;
+  });
+  $("single-item-mode")?.addEventListener("click", leavePieceMode);
+  $("piece-done")?.addEventListener("click", finishPieceLine);
+  $("piece-clear-scan")?.addEventListener("click", () => { if (!state.busy) clearPieceScan(); });
+  $("piece-list")?.addEventListener("click", event => {
+    const button = event.target.closest("[data-piece-change]");
+    if (button) changePieceQuantity(Number(button.dataset.index), Number(button.dataset.pieceChange));
+  });
   $("cancel-pending-order")?.addEventListener("click", () => openWorkerCancelOrderModal({ openEbayCancel: true }));
   $("stage-without-inventory")?.addEventListener("click", stageLineWithoutInventory);
   $("complete-no-inventory")?.addEventListener("click", openWorkerNoInventoryModal);

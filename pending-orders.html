@@ -661,12 +661,26 @@
                 <span>1</span>
                 <div>
                   <h3>Scan Item Barcodes</h3>
-                  <p>No bag label required. Scan each inventory item, or search by name. Use Stage Without Inventory for items that are not in inventory yet.</p>
+                  <p>No bag label required. For a video receipt with several pieces, choose Multiple items before scanning.</p>
                 </div>
+              </div>
+              <div class="piece-mode" role="group" aria-label="Inventory per order line">
+                <button id="single-item-mode" type="button" aria-pressed="true">Single item</button>
+                <button id="multi-item-mode" type="button" aria-pressed="false">Multiple items</button>
               </div>
               <div class="scan-row">
                 <input id="item-scan" data-camera-scan type="search" placeholder="Scan barcode or search item name / description" autocomplete="off" />
                 <button id="find-item" type="button" class="secondary-btn">Find</button>
+              </div>
+              <div id="piece-panel" hidden>
+                <div class="piece-heading"><strong id="piece-line"></strong><b id="piece-count" aria-live="polite"></b></div>
+                <p id="piece-guide"></p>
+                <div id="piece-list"></div>
+                <div class="piece-heading">
+                  <button id="piece-clear-scan" type="button" class="secondary-btn">Clear scan</button>
+                  <button id="piece-done" type="button" class="primary-btn">Done with line</button>
+                </div>
+                <div id="piece-status" role="status"></div>
               </div>
               <div id="item-results" class="result-list"></div>
             </section>
@@ -719,7 +733,7 @@
               </div>
               <div class="sign-grid">
                 <label>
-                  Quantity
+                  <span id="fulfill-quantity-label">Quantity</span>
                   <input id="fulfill-quantity" type="number" min="1" step="1" value="1" />
                 </label>
                 <label class="admin-money-field">
@@ -1402,7 +1416,7 @@
 <script src="shipping-label-reader.js?v=20261006-label-photos"></script>
 <script src="order-shipping-labels.js?v=20261010-shipping-picker"></script>
 <script src="receipt-preview-jobs.js?v=20261003-receipt-speed"></script>
-  <link rel="stylesheet" href="pending-inventory.css?v=20261008-shared-bag-2" />
+  <link rel="stylesheet" href="pending-inventory.css?v=20261218-pieces-1" />
   <div id="attach-inventory-modal" class="packing-modal hidden" role="dialog" aria-modal="true" aria-labelledby="attach-inventory-title">
     <div class="packing-modal-card attach-inventory-card">
       <button id="attach-inventory-close" type="button" class="modal-close-btn" aria-label="Close inventory attachment">×</button>
@@ -1446,9 +1460,9 @@
   <script src="pending-shipment-evidence.js?v=20261030-verified-completion"></script>
   <script src="ebay-hold-details.js?v=20261101u"></script>
   <script src="bulk-order-cancellation.js?v=20261203"></script>
-  <script src="pending-orders.js?v=20261203-bulk-cancel"></script>
-  <script src="pending-inventory.js?v=20261008-shared-bag-2"></script>
+  <script src="pending-orders.js?v=20261218-pieces-1"></script>
+  <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261008-shared-inventory"></script>
-  <script src="pending-orders-mobile.js?v=20261030-phone-tracking"></script>
+  <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>
 </body>
 </html>

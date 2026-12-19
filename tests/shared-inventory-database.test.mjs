@@ -349,3 +349,97 @@ test('partial refund approval uses the real completion RPC and deducts linked st
  assert.equal(await scalar('select count(*)::int v from ebay_order_admin_events'),1);
  assert.equal(await scalar('select count(*)::int v from ebay_partial_refund_approvals'),1);
 });
+
+const piece=(stock=31,item=21,quantity=1,location=51)=>({
+  stock_location_row_id:id(stock),item_id:id(item),quantity,location_id:id(location),batch_id:null
+});
+const receiptLine=(pieces=[piece(),piece(33,22,2)],line=11,qty=1)=>({
+  mode:'pieces',order_line_id:id(line),quantity:qty,expected_fulfilled_quantity:0,pieces
+});
+async function packPieces(entries=[receiptLine()],request=90){
+  if(!await scalar("select to_regprocedure('public.fulfill_pending_checkout_pieces(uuid,uuid,jsonb,text,uuid)') is not null v")){
+    await managerReversalSetup();
+    await db.exec(await migration('20261218190000_pending_checkout_pieces.sql'));
+  }
+  return scalar('select fulfill_pending_checkout_pieces($1,$2,$3::jsonb) v',[id(request),id(41),JSON.stringify(entries)]);
+}
+test('pieces on a single receipt deduct, sell, retry and reverse exactly once, including an attached piece',async()=>{
+  await attach(1,0,11,33,22);
+  const first=await packPieces();
+  assert.equal(first.lines[0].removed_units,3);
+  assert.deepEqual(await packPieces(),first);
+  await assert.rejects(packPieces([receiptLine([piece()])]),/different items/);
+  await assert.rejects(packPieces(undefined,91),/order changed/i);
+  assert.equal(await physical(),4);assert.equal(await physical(33),3);
+  assert.equal(await totalheld(),0);
+  assert.equal(await scalar('select fulfilled_quantity v from ebay_order_lines where id=$1',[id(11)]),1);
+  assert.equal(await scalar('select count(*)::int v from sales_audit'),1);
+  assert.equal(await scalar('select jsonb_array_length(cart_snapshot) v from sales_audit'),2);
+  assert.equal(await scalar('select sum(final_price)::int v from sale_items'),100);
+  assert.equal(await scalar("select count(*)::int v from stock_transactions where quantity<0"),2);
+  assert.equal((await read())[0].status,'consumed');
+  assert.deepEqual((await scalar("select changed_item_ids v from metadata where id='inventory'")).sort(),[id(21),id(22)]);
+  assert.equal((await revertOrder()).rows[0].restored_units,3);
+  assert.equal(await physical(),5);assert.equal(await physical(33),5);
+  assert.equal(await scalar('select sum(quantity)::int v from stock_transactions'),0);
+  await assert.rejects(revertOrder(),/No closed/);
+  await packPieces(undefined,92);assert.equal(await physical(33),3);
+});
+test('pieces validate reservations, identities, whole quantities, store and shared bags',async()=>{
+  await assert.rejects(packPieces([receiptLine([piece(),piece()])]),/one positive/i);
+  await assert.rejects(packPieces([receiptLine([piece(31,21,0)])]),/positive/i);
+  await assert.rejects(packPieces([receiptLine([piece(32,21,1,52)])]),/available stock/i);
+  await assert.rejects(packPieces([receiptLine([piece(33,21)])]),/source changed/i);
+  await assert.rejects(packPieces([receiptLine([piece(31,21,1,52)])]),/source changed/i);
+  await assert.rejects(packPieces([receiptLine(),receiptLine()]),/one entry/i);
+  await bagscan(71,'OTHER-22',33,4);
+  await assert.rejects(packPieces(),/available stock/i);
+  await link();await assert.rejects(packPieces(),/linked bag/i);
+  assert.equal(await physical(31),5);assert.equal(await physical(33),5);
+  assert.equal(await scalar('select count(*)::int v from pending_checkout_receipts'),0);
+  assert.equal(await scalar('select count(*)::int v from sale_items'),0);
+});
+test('pieces mixed with legacy lines roll back together and share a retry receipt',async()=>{
+  const other={mode:'inventory',order_line_id:id(12),quantity:3,expected_fulfilled_quantity:0,item_id:id(21),stock_location_row_id:id(31)};
+  await assert.rejects(packPieces([receiptLine([piece(31,21,3)]),other]),/unreserved stock/i);
+  assert.equal(await physical(),5);assert.equal(await scalar('select count(*)::int v from sales'),0);
+  const result=await packPieces([other,receiptLine()]);
+  assert.equal(result.lines.length,2);assert.deepEqual(await packPieces([receiptLine(),other]),result);
+  assert.equal(await physical(),1);assert.equal(await physical(33),3);
+  assert.equal(await scalar('select count(*)::int v from sales'),1);
+  assert.equal(await scalar('select count(*)::int v from pending_checkout_receipts'),1);
+  assert.equal((await revertOrder([11,12])).rows[0].restored_units,6);
+  assert.equal(await physical(),5);assert.equal(await physical(33),5);
+});
+test('pieces support multiple eBay units split across sources and a prior partial checkout',async()=>{
+  const single={mode:'inventory',order_line_id:id(12),quantity:1,expected_fulfilled_quantity:0,item_id:id(21),stock_location_row_id:id(31)};
+  await scalar('select fulfill_pending_checkout_bundle($1,$2,$3::jsonb) v',[id(89),id(41),JSON.stringify([single])]);
+  await assert.rejects(packPieces([receiptLine([piece(),piece(33,22)],12,2)]),/order changed/i);
+  const entry={...receiptLine([piece(),piece(33,22,2)],12,2),expected_fulfilled_quantity:1};
+  await packPieces([entry]);assert.equal(await physical(),3);assert.equal(await physical(33),3);
+  assert.equal((await revertOrder([12])).rows[0].restored_units,4);
+  assert.equal(await physical(),5);assert.equal(await physical(33),5);
+});
+test('pieces preserve employee permissions and reject a different saved attachment',async()=>{
+  await attach(1);await assert.rejects(packPieces([receiptLine([piece(33,22)])]),/reserved item/);
+  await db.exec("set role authenticated;set test.allowed='no'");
+  await assert.rejects(packPieces(),/Inventory access/);
+  await assert.rejects(db.exec('select * from pending_checkout_pieces'),/permission denied/);
+  await assert.rejects(db.exec("select restore_pending_checkout_pieces(null,'test','spoof')"),/permission denied/);
+  await db.exec("set test.allowed='yes'");await packPieces();await db.exec('reset role');
+  assert.equal(await physical(),4);
+});
+test('multiple receipts can use a shared source, with no partial deduction on failure',async()=>{
+  const a=receiptLine([piece(33,22,1),piece(31,21,2)]);
+  const b=receiptLine([piece(33,22,1),piece(31,21,3)],12,3);
+  await packPieces([a,b]);
+  assert.equal(await physical(),0);assert.equal(await physical(33),3);
+  assert.equal(await scalar('select internal_item_id v from ebay_order_lines where id=$1',[id(11)]),id(22));
+  assert.equal(await scalar('select sum(final_price)::int v from sale_items'),400);
+  await db.query("update item_stock_locations set condition_status='defective' where id=$1",[id(33)]);
+  await assert.rejects(revertOrder(),/packed source changed/i);
+  assert.equal(await physical(),0);
+  await db.query("update item_stock_locations set condition_status='good' where id=$1",[id(33)]);
+  await revertOrder();assert.equal(await physical(),2);assert.equal(await physical(33),4);
+  await revertOrder([12]);assert.equal(await physical(),5);assert.equal(await physical(33),5);
+});

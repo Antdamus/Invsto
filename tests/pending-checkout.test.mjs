@@ -51,12 +51,12 @@ async function open(t,{width=1280}={}) {
         const result=structuredClone(rows);if(sourceDelay)await new Promise(r=>setTimeout(r,sourceDelay));
         return sourceError?{error:{message:'Availability unavailable'}}:{data:result};
       }
-      if(name==='fulfill_pending_checkout_bundle'){
+      if(name==='fulfill_pending_checkout_bundle'||name==='fulfill_pending_checkout_pieces'){
         if(saveDelay)await new Promise(r=>setTimeout(r,saveDelay));
         if(!receipts.has(args._request_id)){
           args._lines.forEach(e=>{const line=databaseLines.find(l=>l.id===e.order_line_id);line.fulfilled_quantity+=e.quantity;
             line.line_status=line.fulfilled_quantity>=line.quantity?'fulfilled':'partially_fulfilled';
-            if(e.mode!=='without_inventory')stockQuantity-=e.quantity;
+            if(e.mode!=='without_inventory')stockQuantity-=e.pieces?.reduce((n,p)=>n+p.quantity,0)??e.quantity;
           });
           receipts.set(args._request_id,{request_id:args._request_id});
         }
@@ -284,6 +284,73 @@ test('scanner plus manual line share one final review and one atomic request',as
   assert.equal(saved.length,1);assert.deepEqual(saved[0].args._lines.map(e=>e.mode),['inventory','without_inventory']);
   assert.equal(saved[0].args._lines[1].stock_location_row_id,null);
   assert.equal(await p.evaluate(()=>stockQuantity),4);
+});
+
+for (const width of [390,1366]) test(`one receipt keeps multiple scans, edits, line identity and safe retry at ${width}px`,async t=>{
+  const p=await open(t,{width});
+  await p.locator('#multi-item-mode').click();
+  await scan(p);await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='1 piece');
+  await p.waitForTimeout(1100);
+  assert.equal(await p.evaluate(()=>state.selectedLine.id),'line-a');
+  await scan(p);await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='2 pieces');
+  await p.locator('[data-piece-change="-1"]').click();
+  await p.evaluate(()=>{
+    matches=[{...item,id:'item-b',title:'Matching chain',barcode:'OG2'}];
+    rows=[{...rows[0],id:'stock-b',item_id:'item-b',quantity:2,location:{...rows[0].location,location_name:'Tray 7'}}];
+  });
+  await scan(p,'OG2');await p.waitForFunction(()=>document.querySelectorAll('.piece-row').length===2);
+  await p.locator('[data-piece-change="1"]').last().click();
+  await p.locator('[data-piece-change="1"]').last().click();
+  assert.match(await p.locator('#piece-status').textContent(),/Only 2 available/);
+  assert.equal(await p.locator('#piece-count').textContent(),'3 pieces');
+  assert.equal(await p.evaluate(()=>stockQuantity),5);
+  assert.ok(await p.evaluate(()=>document.querySelector('#piece-panel').getBoundingClientRect().right<=innerWidth+1));
+  await p.locator('#piece-done').click();
+  assert.equal(await p.evaluate(()=>state.selectedLine.id),'line-b');
+  assert.equal(await p.locator('#piece-panel').isVisible(),false);
+  await p.locator('[data-line-id="line-a"].bundle-line').click();
+  assert.equal(await p.locator('#piece-count').textContent(),'3 pieces');
+  await p.locator('#piece-done').click();
+  await p.locator('#stage-without-inventory').click();
+  await p.locator('#bundle-review-modal').waitFor({state:'visible'});
+  assert.match(await p.locator('#bundle-review-subtitle').innerText(),/2 eBay lines · 3 inventory pieces to deduct · 1 without inventory/);
+  assert.match(await p.locator('#bundle-review-list').innerText(),/Fixture watch[\s\S]*Matching chain[\s\S]*Tray 7[\s\S]*Qty 2/);
+  await p.evaluate(()=>loseResponse=true);
+  await p.locator('#confirm-bundle-review').click();await p.waitForFunction(()=>!state.busy);
+  await p.locator('#fulfill-order').click();await p.locator('#confirm-bundle-review').click();await p.waitForFunction(()=>!state.busy);
+  const requests=await p.evaluate(()=>calls.filter(c=>c.name==='fulfill_pending_checkout_pieces').map(c=>c.args));
+  assert.equal(requests.length,2);assert.deepEqual(requests[0],requests[1]);
+  assert.equal(requests[0]._lines.length,2);
+  assert.deepEqual(requests[0]._lines[0].pieces.map(x=>[x.item_id,x.quantity]),[['item-a',1],['item-b',2]]);
+  assert.deepEqual(await p.evaluate(()=>[databaseLines[0].fulfilled_quantity,stockQuantity]),[1,2]);
+});
+
+test('piece staging avoids spending the same tray twice, keeps selection explicit and resets on store change',async t=>{
+  const p=await open(t);
+  await p.locator('#multi-item-mode').click();
+  await p.evaluate(()=>{rows[0].quantity=1;rows.push({...rows[0],id:'stock-b',location:{...rows[0].location,location_name:'Second tray'}});});
+  await scan(p);await p.locator('#location-results button').first().waitFor();
+  assert.equal(await p.locator('.piece-row').count(),0);
+  await p.locator('#location-results button').first().click();await scan(p);
+  await p.waitForFunction(()=>document.querySelectorAll('.piece-row').length===2);
+  assert.equal(await p.evaluate(()=>isNoInventoryCompletionLine(state.selectedLine)),false);
+  await p.locator('#piece-done').click();
+  await scan(p);await p.waitForFunction(()=>document.querySelector('#fulfill-status').textContent.includes('No available stock'));
+  await p.evaluate(()=>{document.querySelector('#checkout-store-select').value='store-b';handleCheckoutStoreChange();});
+  assert.equal(await p.evaluate(()=>state.stagedFulfillments.size),0);
+});
+
+test('an unresolved scan blocks review and removing pieces never changes inventory',async t=>{
+  const p=await open(t);
+  await p.locator('#multi-item-mode').click();await scan(p);
+  await p.locator('.piece-row').waitFor();
+  await p.evaluate(()=>lookupError=true);await scan(p,'broken');
+  await p.locator('#piece-done').click();
+  assert.match(await p.locator('#piece-status').textContent(),/clear this scan/);
+  await p.locator('#piece-clear-scan').click();
+  await p.locator('[data-piece-change="0"]').click();
+  await p.locator('#single-item-mode').click();
+  assert.deepEqual(await p.evaluate(()=>[state.stagedFulfillments.size,stockQuantity,inPieceMode()]),[0,5,false]);
 });
 
 test('a mismatched package label blocks the checkout RPC and inventory deduction',async t=>{

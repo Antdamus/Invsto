@@ -1,5 +1,27 @@
 [data-line-inventory]{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:12px;padding:12px 0;border-top:1px solid #c5d5cc1c;width:100%;min-width:0}
 [data-line-inventory]:empty{display:none}
+.piece-mode{display:flex;gap:4px;background:#101a16;border:1px solid #405348;border-radius:14px;padding:4px;margin:10px 0}
+.piece-mode button{flex:1;color:#d8e3dc;background:transparent;border:1px solid transparent;border-radius:10px;padding:10px 5px;font:inherit;font-size:14px;min-height:44px;cursor:pointer}
+.piece-mode button[aria-pressed=true]{background:#34473c;color:#f6deb0;border-color:#b39966;font-weight:700}
+#fulfillment-workflow #checkout-item-scan .scan-row{flex-direction:row;align-items:center;flex-wrap:wrap}
+#fulfillment-workflow #checkout-item-scan .scan-row input{flex:1 1 150px;min-width:0;height:48px}
+#piece-panel[hidden],#stage-without-inventory.hidden{display:none}
+#piece-panel:not([hidden]){display:grid;gap:10px;margin:12px 0;padding:13px;border:1px solid #557363;border-radius:16px;background:#15241e;overflow-wrap:anywhere}
+.piece-heading,.piece-row,.piece-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.piece-heading,.piece-row{justify-content:space-between}
+.piece-heading strong,.piece-row>div:first-child{flex:1 1 140px;min-width:0}
+#piece-count{color:#addfc2;font-size:14px;font-variant-numeric:tabular-nums}
+#piece-guide,#piece-status,.piece-row small{display:block;font-size:13px;line-height:1.45;color:#c8d7ce;margin:0}
+#piece-status:empty{display:none}
+#piece-status.is-error{color:#ffb2a3}
+#piece-list{max-height:33vh;overflow:auto}
+.piece-row{border-top:1px solid #405348;padding:10px 0;font-size:14px}
+.piece-row strong,.piece-heading strong{color:#f7f1e3}
+#piece-panel button{min-height:42px;padding:9px 12px;font-size:13px;border-radius:12px}
+#piece-panel .piece-actions button{min-width:42px;background:#24372e;color:#f5e1b4;border:1px solid #55695f;cursor:pointer}
+#piece-panel .piece-actions button:last-child{color:#ffc3b5}
+.piece-actions b{min-width:22px;text-align:center}
+#piece-panel button:disabled{opacity:.5;cursor:default}
 [data-line-inventory]>.secondary-btn{min-height:44px;padding:10px 15px;border-radius:13px;font-size:13px;color:#e5c88d;white-space:normal}
 .line-inventory-saved,#attach-inventory-selected{display:flex;align-items:center;gap:12px;min-width:0;flex:1}
 .line-inventory-saved>span,#attach-inventory-selected>span,.inventory-match>span{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}

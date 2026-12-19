@@ -46,7 +46,8 @@
     const showDock = isPhone() && !!state.selectedLine && (workflowOpen || staged > 0);
     byId('phone-checkout-dock')?.classList.toggle('hidden', !showDock);
     document.body.classList.toggle('phone-has-checkout', showDock);
-    text(byId('phone-checkout-count'), staged ? `${staged} item${staged === 1 ? '' : 's'} staged` : 'Ready to pack');
+    const unit = [...state.stagedFulfillments.values()].some(entry => entry.pieces) ? 'line' : 'item';
+    text(byId('phone-checkout-count'), staged ? `${staged} ${unit}${staged === 1 ? '' : 's'} staged` : 'Ready to pack');
     text(byId('phone-checkout-buyer'), state.selectedLine ? getBuyerLabel(state.selectedLine) : '');
     const review = byId('phone-review-checkout');
     text(review, workflowOpen ? (staged ? 'Review bundle →' : 'Find an item →') : 'Resume packing →');

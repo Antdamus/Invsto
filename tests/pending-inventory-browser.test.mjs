@@ -116,6 +116,22 @@ for(const width of [320,390,1366]) test(`attach inventory at ${width}px saves on
  assert.match(await p.locator('[data-line-inventory="line-a"]').innerText(),/Attach inventory/);
 });
 
+test('queue shortcut starts multi-item checkout on the clicked line and supports consecutive scans',async t=>{
+ const p=await open(t,{width:390});
+ await p.locator('[data-scan-pieces="line-b"]').click();
+ await p.locator('#piece-panel').waitFor();
+ assert.equal(await p.evaluate(()=>state.selectedLine.id),'line-b');
+ await p.evaluate(()=>lookupDelay=400);
+ await scan(p);await scan(p);
+ await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='2 pieces');
+ assert.equal(await p.locator('.piece-row').count(),1);
+ assert.equal(await p.evaluate(()=>state.stagedFulfillments.get('line-b').qty),1);
+ assert.equal(await p.evaluate(()=>state.stagedFulfillments.has('line-a')),false);
+ assert.equal(await p.evaluate(()=>calls.filter(c=>c.name.startsWith('fulfill_')).length),0);
+ await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
+ await p.locator('#checkout-item-scan').screenshot({path:'test-results/multi-piece-mobile.png'});
+});
+
 test('duplicate inventory matches and multiple sources require an explicit choice',async t=>{
  const p=await open(t);await p.evaluate(()=>{matches.push({...item,id:'item-b',title:'Other watch'});rows.push({...rows[0],id:'stock-b',location:{...rows[0].location,location_name:'Second tray'}});});
  await p.locator('[data-attach-inventory="line-a"]').click();await p.locator('#attach-inventory-scan').fill('OG%,001');await p.locator('#attach-inventory-scan').press('Enter');

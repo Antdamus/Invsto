@@ -33,6 +33,7 @@
       }
       el.innerHTML = a ? `<div class="line-inventory-saved"><img alt="Attached inventory item" loading="lazy" hidden><span><small>INVENTORY RESERVED</small><strong>${escapeHtml(a.item.title)}</strong><span>${escapeHtml(a.item.barcode || 'No barcode')} · Qty ${a.remaining_quantity}</span><span>${escapeHtml(a.location.location_name)} · ${escapeHtml(a.store_name)}</span></span></div><button type="button" class="secondary-btn" data-attach-inventory="${escapeHtml(id)}" ${open?'':'disabled'}>Change inventory</button>`
         : open ? `<button type="button" class="secondary-btn" data-attach-inventory="${escapeHtml(id)}">＋ Attach inventory</button>` : '';
+      if (open) el.insertAdjacentHTML('beforeend', `<button type="button" class="secondary-btn" data-scan-pieces="${escapeHtml(id)}">Scan multiple items</button>`);
       if (a) void photo(a.item, el.querySelector('img'));
     });
   }
@@ -58,6 +59,11 @@
   }
   async function open(id) {
     if (state.busy || busy) return;
+    if (state.stagedFulfillments.get(id)?.pieces) {
+      startPieceCheckout(id);
+      setStatus('Remove the scanned pieces before changing the saved attachment.', 'error');
+      return;
+    }
     line=state.orders.find(l=>l.id===id);
     if (!line || !isOpenOrderLine(line)) return;
     invalidateInventoryLookup(); // Cancel an unfinished checkout scan, keeping saved/staged items intact.
@@ -211,7 +217,13 @@
   }
   function init() {
     if(initialized || !byId('attach-inventory-modal')) return; initialized=true;
-    document.addEventListener('click',event=>{const b=event.target.closest('[data-attach-inventory]');if(b){event.preventDefault();event.stopPropagation();void open(b.dataset.attachInventory);}},true);
+    document.addEventListener('click',event=>{
+      const b=event.target.closest('[data-attach-inventory],[data-scan-pieces]');
+      if(!b) return;
+      event.preventDefault();event.stopPropagation();
+      if(b.dataset.scanPieces) startPieceCheckout(b.dataset.scanPieces);
+      else void open(b.dataset.attachInventory);
+    },true);
     byId('attach-inventory-close').addEventListener('click',close);
     byId('attach-inventory-find').addEventListener('click',search);
     byId('attach-inventory-save').addEventListener('click',()=>save());
