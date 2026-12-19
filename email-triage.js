@@ -8412,6 +8412,7 @@
         window.EmailTriageReadTracking?.scheduleRefresh();
       })
       .on("postgres_changes", {event:"*",schema:"public",table:"ebay_message_team_reads"}, () => window.EmailTriageReadTracking?.scheduleRefresh())
+      .on("postgres_changes", {event:"INSERT",schema:"public",table:"ebay_conversation_notes"}, ({new: note}) => window.EmailTriageNotes?.refresh(note.conversation_id))
       .on("postgres_changes", {
         event: "*",
         schema: "public",
@@ -8428,6 +8429,7 @@
       })
       .subscribe((status) => {
         if (status === "SUBSCRIBED") {
+          window.EmailTriageNotes?.refresh();
           if (ebayRealtimeConnected) refreshVisibleEbayMailbox(context);
           ebayRealtimeConnected = true;
         }
@@ -8956,6 +8958,7 @@
     const conversation = selectedEbayConversationById(state.selectedEbayConversationId, state);
     if (!conversation) {
       paintEbayWorkspace(els.ebayConversationDetail, `<div class="classification-empty">Select an eBay conversation to view the clean chat timeline.</div>`);
+      window.EmailTriageNotes?.select(null);
       return;
     }
 
@@ -9000,7 +9003,11 @@
         </div>
       </div>
       ${error ? `<div class="classification-notice is-error">Could not load eBay messages: ${escapeHtml(error)}</div>` : ""}
-      ${window.EmailTriageReadTracking?.conversationSummary(conversation) || ''}
+      <div class="triage-chat-tools">
+        <button type="button" class="secondary-btn" data-notes-add aria-haspopup="dialog"><i data-lucide="sticky-note"></i>Add note</button>
+        ${window.EmailTriageReadTracking?.conversationSummary(conversation) || ''}
+      </div>
+      <div class="triage-note-preview" data-notes-preview aria-live="polite" hidden></div>
       ${renderEbayConversationTaskNotice(state)}
       ${renderEbayConversationOrderContextStrip(state, conversation)}
       ${renderEbayConversationTaskStrip(state, conversation)}
@@ -9055,6 +9062,7 @@
       ${isPlatformConversation ? "" : renderEbayConversationDraftCard(conversation, messages)}
       ${renderEbayChatTagModal(state, conversation)}
     `);
+    window.EmailTriageNotes?.select(conversation.id, buyerHeading);
     scheduleEbayChatJumpButtonUpdate();
   }
 
@@ -10045,6 +10053,7 @@
 
   async function selectEbayConversation(context, conversationId) {
     if (!conversationId) return;
+    window.EmailTriageNotes?.refresh(conversationId);
     setEbayConversationState({ selectedEbayConversationId: conversationId });
     loadEbayConversationMessages(context, conversationId);
     loadEbayConversationContext(context, conversationId);
@@ -12636,6 +12645,7 @@
     const context = await requireAdmin({ greetingEl: els.greeting });
     if (!context) return;
     window.OGBuyerTasks?.init({client:context.client,userId:context.session?.user?.id});
+    window.EmailTriageNotes?.init(context.client, els.ebayConversationDetail);
     window.EmailTriageReadTracking?.init({
       context,
       onChange: () => setEbayConversationState({}),

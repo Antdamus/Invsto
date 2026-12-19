@@ -7,7 +7,9 @@
 .triage-read-filter-head button { min-height:44px; padding:0 10px; border:0; border-radius:8px; background:transparent; color:var(--triage-muted); font:inherit; cursor:pointer; }
 .triage-read-filter-head button[aria-pressed=true] { color:#f1d99d; background:#efd19612; }
 .triage-read-tracking p { grid-column:1/-1; color:var(--triage-muted); font-size:11px; line-height:1.5; margin:8px 0 0; }
-.triage-read-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:10px 0; }
+.triage-chat-tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:10px 0; }
+.triage-chat-tools > .triage-read-summary { display:contents; }
+.triage-workspace .triage-chat-tools .secondary-btn { width:auto; min-height:44px; }
 .triage-workspace .triage-read-date-controls { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; gap:8px; align-items:center; }
 .triage-workspace .triage-read-date-controls > .secondary-btn { width:100%; min-width:0; }
 .triage-read-date-controls input { width:100%; box-sizing:border-box; min-width:0; min-height:44px; padding:8px; font:500 16px system-ui; color:inherit; background:#0e1712; border:1px solid var(--triage-line); border-radius:9px; }
@@ -27,6 +29,26 @@
 .triage-read-history > div { width:min(640px,100%); max-height:85dvh; overflow:auto; padding:20px; border-radius:16px; background:#17201a; }
 .triage-read-history-row { display:block; padding:12px 0; border-bottom:1px solid var(--triage-line); font-size:13px; }
 .triage-read-history-row small { display:block; overflow-wrap:anywhere; color:var(--triage-muted); margin-top:4px; }
+.triage-note-preview, #triage-notes { border:1px solid #dfbf7744; border-radius:14px; color:#f2f5f3; overflow-wrap:anywhere; }
+.triage-note-preview { margin:12px 0; padding:10px 14px 14px; background:linear-gradient(115deg,#e9bf6015,#e9bf6006); }
+.triage-notes-heading, .triage-notes-save, .triage-team-note header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
+.triage-notes-heading, #triage-notes h3 { color:#efd196; }
+.triage-team-note { padding-top:8px; font-size:14px; }
+.triage-team-note header { justify-content:flex-start; color:var(--triage-muted); font-size:12px; }
+.triage-team-note p { margin:5px 0 0; line-height:1.5; white-space:pre-wrap; }
+.triage-note-preview p { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+#triage-notes { width:min(540px,calc(100% - 24px)); max-height:88dvh; padding:20px; margin:auto; background:#131d19; box-shadow:0 20px 80px #0008; overscroll-behavior:contain; }
+#triage-notes::backdrop { background:#000a; }
+#triage-notes h2 { margin:0; font-size:21px; }
+#triage-notes [data-notes-chat] { display:block; margin:12px 0 4px; }
+#triage-notes-privacy { margin:0 0 16px; color:var(--triage-muted); font-size:13px; }
+#triage-note-text { box-sizing:border-box; width:100%; border:1px solid #ffffff38; border-radius:10px; padding:12px; margin:6px 0; background:#0c1310; color:inherit; font:inherit; font-size:16px; resize:vertical; }
+#triage-note-text:focus { outline:2px solid #efd196; }
+#triage-notes [role=alert] { color:#ffb2a8; font-size:13px; }
+#triage-notes button, .triage-note-preview button { width:auto; min-height:42px; padding:8px 12px; }
+#triage-notes button:disabled { opacity:.55; cursor:default; }
+#triage-notes h3 { margin:20px 0 4px; font-size:15px; }
+#triage-notes article { padding:12px 0; border-top:1px solid var(--triage-line); }
 @media(max-width:760px) {
  .triage-read-tracking { grid-template-columns:minmax(0,1fr); padding:10px; gap:8px; }
  .triage-read-filter-head { flex-wrap:wrap; gap:4px; }
@@ -43,6 +65,7 @@
 }
 .triage-workspace { --triage-line: rgba(221,229,223,.12); --triage-muted: #aebbb5; color-scheme:dark; background: #0b100e; font-family:system-ui,sans-serif; }
 .triage-workspace .email-triage-content { padding: 22px 24px 90px; gap: 16px; }
+@media (min-width:1021px) { .triage-workspace .email-triage-content > .header-pills { margin-bottom:16px; } }
 .triage-workspace .ebay-conversation-section { padding: 0; border: 0; background: transparent; box-shadow: none; gap: 12px; }
 .triage-workspace .ebay-conversation-head { display:flex; flex-direction:row; flex-wrap:nowrap; align-items:center; justify-content:space-between; padding:0 0 8px; border:0; background:none; box-shadow:none; text-align:left; }
 .triage-workspace .ebay-conversation-head h2 { font: 400 32px/1.15 'DM Serif Display',Georgia,serif; margin:4px 0 6px; }
@@ -172,7 +195,7 @@
   .triage-workspace .sidebar { display:none; }
   .triage-workspace .mobile-header { display:flex; position:fixed; top:0; left:0; width:100%; height:calc(64px + env(safe-area-inset-top)); padding:8px 16px; padding-top:calc(8px + env(safe-area-inset-top)); background:#0b120ef5; z-index:100; }
   .triage-workspace .main { margin:0!important; padding-top:calc(64px + env(safe-area-inset-top))!important; width:100%; }
-  .triage-workspace .email-triage-content { padding:18px 12px 100px; }
+  .triage-workspace .email-triage-content { padding:18px 12px 100px; gap:10px; }
   .triage-workspace .ebay-conversation-head { align-items:center; padding:0; margin:0 2px 4px; }
   .triage-workspace .ebay-conversation-head h2 { font-size:29px; }
   .triage-workspace .ebay-conversation-head .section-sub { display:none; }

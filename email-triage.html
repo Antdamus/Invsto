@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#070708" />
-  <meta name="email-triage-asset-version" content="reply-template-20261210" />
+  <meta name="email-triage-asset-version" content="chat-notes-20261218" />
   <title>OG Jewelry - eBay Messaging</title>
 
   <link href="https://unpkg.com/@tabler/core@latest/dist/css/tabler.min.css" rel="stylesheet" />
@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <script src="https://unpkg.com/lucide@latest"></script>
   <link rel="stylesheet" href="task-request.css?v=20261007-intent-2" />
-  <link rel="stylesheet" href="email-triage.workspace.css?v=reply-template-20261210" />
+  <link rel="stylesheet" href="email-triage.workspace.css?v=chat-notes-20261218" />
   <link rel="stylesheet" href="email-triage.order-chat.css?v=order-chat-20261009" />
 <link rel="stylesheet" href="customer-followups.css?v=20261108-history">
 </head>
@@ -55,7 +55,7 @@
       </header>
 
       <main class="content email-triage-content">
-        <nav class="header-pills" aria-label="Messaging marketplace" style="margin-bottom:16px"><a class="pill" href="email-triage.html" aria-current="page">eBay messages</a><a class="pill" href="tiktok-messages.html">TikTok messages ↗</a></nav>
+        <nav class="header-pills" aria-label="Messaging marketplace"><a class="pill" href="email-triage.html" aria-current="page">eBay messages</a><a class="pill" href="tiktok-messages.html">TikTok messages ↗</a></nav>
         <section id="order-chat-entry" class="order-chat-entry" aria-label="Order chat" hidden></section>
 
         <section class="ebay-conversation-section" data-mobile-view="inbox" aria-label="eBay Conversations">
@@ -269,6 +269,23 @@
   <div id="triage-task-audit-root"></div>
   <div id="triage-task-composer-root"></div>
   <div id="triage-read-history-root"></div>
+  <dialog id="triage-notes" aria-labelledby="triage-notes-title" aria-describedby="triage-notes-privacy">
+    <div class="triage-notes-heading">
+      <h2 id="triage-notes-title">Team notes</h2>
+      <button class="secondary-btn" type="button" data-notes-close>Close</button>
+    </div>
+    <strong data-notes-chat></strong>
+    <p id="triage-notes-privacy">Only staff with Email Triage access can see these notes. Nothing is sent to the buyer.</p>
+    <form>
+      <label for="triage-note-text">Add a team note</label>
+      <textarea id="triage-note-text" rows="4" maxlength="4000" required placeholder="What should the team know about this chat?"></textarea>
+      <div class="triage-notes-save">
+        <span role="alert"></span>
+        <button class="primary-btn" type="submit" disabled>Save note</button>
+      </div>
+    </form>
+    <section aria-label="Note history" data-notes-history></section>
+  </dialog>
   <script src="task-workflow.js?v=20261010-employee-tasks"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
   <script src="initSupabase.js?v=5f6p2b-20260608"></script>
@@ -282,9 +299,10 @@
   <script src="email-triage.operations.js?v=5f6p2b-20260608"></script>
   <script src="email-triage.workspace.js?v=read-tracking-20261013"></script>
   <script src="email-triage.read-tracking.js?v=date-filter-20261013"></script>
+  <script src="email-triage.notes.js?v=chat-notes-20261218"></script>
   <script src="email-triage.order-chat.js?v=issue-chat-20261010"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="customer-followups.js?v=20261108-history"></script>
-<script src="email-triage.js?v=reply-template-20261210"></script>
+<script src="email-triage.js?v=chat-notes-20261218"></script>
 </body>
 </html>

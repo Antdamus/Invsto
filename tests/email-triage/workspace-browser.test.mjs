@@ -25,9 +25,11 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
  const errors=[];page.on('pageerror',e=>errors.push(e.message));t.after(()=>assert.deepEqual(errors,[]));
  await page.goto(`${origin}/email-triage.html${sourceEntry?'?ebayConversationDbId=chat-0&ebayMessageDbId=message-chat-0':orderEntry?'?orderLineId=11111111-1111-4111-8111-111111111111&from=pending':''}`);
  for(const file of ['task-workflow.js','email-triage.api.js','email-triage.state.js','email-triage.render-utils.js','email-triage.classifications.js','email-triage.diagnostics.js','email-triage.operations.js','email-triage.workspace.js','email-triage.read-tracking.js'])await page.addScriptTag({url:origin+'/'+file});
+ await page.addScriptTag({url:origin+'/email-triage.notes.js'});
  await page.evaluate(({linked,orderChoices,orderEntry,sendReply,improveFailure,watchContext,photoReply})=>{
   window.fixtureWrites=[];window.fixtureReads=[];window.fixtureTasks=[];window.fixtureFailSave=false;window.fixtureDelaySave=false;
   window.fixtureReadReceipts={};window.fixtureReadEvents=[];window.fixtureReadFail=false;
+  window.fixtureNotes=[];
   const now=new Date().toISOString();
   window.fixtureConversations=Array.from({length:32},(_,i)=>({id:`chat-${i}`,ebay_conversation_id:`ebay-${i}`,conversation_type:'FROM_MEMBERS',other_party_username:i===0?'jewelrybuyer':`buyer_${i}`,conversation_title:'Shipping update',latest_message_preview:'Could you check the certificate and let me know when my order will ship?',latest_message_created_at:now,unread_count:1,summary:{order_numbers:['12-34567-89012']}}));
   const session={access_token:'fixture-only',user:{id:'me',email:'manager@example.test'}};
@@ -35,6 +37,13 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
   const teamStatus=id=>{const messageIds=[`message-${id}`,...(id==='chat-0'?(window.fixtureExtraMessages||[]).filter(m=>m.direction!=='outbound').map(m=>m.id):[])];const message_states=messageIds.map(message_id=>({message_id,...(fixtureReadReceipts[message_id]||{is_read:false})}));const last=message_states.find(m=>m.read_at);return {conversation_id:id,is_read:message_states.every(m=>m.is_read),read_by:last?.read_by||null,read_at:last?.read_at||null,message_states};};
   const channel={on:(_kind,filter,callback)=>{fixtureRealtime[filter.table]=callback;return channel;},subscribe:callback=>{window.fixtureSubscribe=callback;callback('SUBSCRIBED');return channel;}};
   const client={channel:()=>channel,removeChannel:()=>{},auth:{getSession:async()=>({data:{session}})},rpc:async(name,args)=>{
+   if(name==='add_ebay_conversation_note'){
+    fixtureWrites.push({name,args});
+    const data=fixtureNotes.find(n=>n.id===args._request_id)||{id:args._request_id,conversation_id:args._conversation_id,body:args._body,author_name:'Jose',created_at:now};
+    if(!fixtureNotes.includes(data))fixtureNotes.unshift(data);
+    if(window.fixtureLostNote){window.fixtureLostNote=false;return {error:{message:'Response interrupted'}};}
+    return {data};
+   }
    if(name==='list_team_task_assignees')return {data:[{user_id:'me',display_name:'Jose',email:'manager@example.test'}]};
    if(name==='get_ebay_team_read_status')return {data:args._conversation_ids.map(teamStatus)};
    if(name==='get_ebay_daily_read_activity'){
@@ -59,6 +68,15 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    fixtureTasks=[{task_id:'new-task',conversation_id:args._details._conversation_id,message_id:args._details._message_id,title:args._details._title,status:'assigned',source:args._source==='message'?'team':'order',metadata:{request_kind:args._request_kind},next_actor_label:`${args._request_kind==='decision'?'Decision':'Next'}: Sandra`,created_at:now,events:[]}];
    return {data:{id:'new-task'},error:null};
   }};
+  client.from=table=>({
+   select(){return this;},order(){return this;},
+   eq(field,id){this.id=id;this.rows=fixtureNotes.filter(n=>n[field]===id);return this;},
+   async range(start,end){
+    if(table!=='ebay_conversation_notes'||window.fixtureNoteReadError)return {error:{message:'Read failed'}};
+    if(window.fixtureDelayedNotes===this.id)await new Promise(r=>window.finishNotes=r);
+    return {data:this.rows.slice(start,end+1),count:this.rows.length};
+   },
+  });
   const api=window.EmailTriageApi;
   fixtureConversations.forEach(c=>c.last_detail_synced_at=now);
   api.requireAdmin=async()=>({client,session});
@@ -166,6 +184,79 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
  return page;
 }
 const noOverflow=async page=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+for(const width of [390,1366])test(`Team notes stay in the correct chat and out of the buyer reply at ${width}px`,async t=>{
+ const page=await open(t,width);
+ const select=async index=>{
+  if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+  await page.locator('.ebay-conversation-row').nth(index).click();
+ };
+ if(width<1021)await page.locator('.ebay-conversation-row').first().click();
+ const reply=page.locator('[name="draftText"]'),dialog=page.locator('#triage-notes');
+ const preview=page.locator('[data-notes-preview]'),input=dialog.locator('textarea'),save=dialog.getByRole('button',{name:'Save note'});
+ await reply.fill('Hi, I’ll check.');
+ await page.locator('[data-notes-add]').click();
+ await expect(dialog).toContainText('jewelrybuyer');
+ await expect(input).toBeFocused();
+ await input.fill('   ');
+ await expect(save).toBeDisabled();
+ const note='Check this first\n<img src=x onerror="alert(1)"> & confirm.';
+ await input.fill(note);
+ await page.evaluate(()=>window.fixtureLostNote=true);
+ await save.click();
+ await expect(dialog.getByRole('alert')).toContainText('Try again');
+ await expect(input).toHaveValue(note);
+ await save.click();
+ await expect(dialog).toBeHidden();
+ await expect(preview).toContainText('Team notes (1)');
+ await expect(preview).toContainText('Jose');
+ await expect(preview.locator('p')).toHaveText(note);
+ await expect(preview.locator('img')).toHaveCount(0);
+ await expect(reply).toHaveValue('Hi, I’ll check.');
+ await select(1);
+ await expect(preview).toBeHidden();
+ await select(0);
+ await expect(preview.locator('p')).toHaveText(note);
+ await page.locator('[data-notes-view]').click();
+ await input.fill('Unsaved team note');
+ await page.evaluate(()=>{
+  const row={id:'other',conversation_id:'chat-0',author_name:'Sandra',body:'I checked.',created_at:new Date().toISOString()};
+  fixtureNotes.unshift(row);
+  fixtureRealtime.ebay_conversation_notes({new:row});
+ });
+ await expect(dialog.locator('article')).toHaveCount(2);
+ await expect(dialog.locator('article').first()).toContainText('Sandra');
+ await expect(input).toHaveValue('Unsaved team note');
+ await page.locator('[data-notes-close]').click();
+ await expect(preview).toContainText('I checked.');
+ const writes=await page.evaluate(()=>fixtureWrites);
+ assert.deepEqual(writes.map(w=>w.name),['add_ebay_conversation_note','add_ebay_conversation_note']);
+ assert.equal(writes[0].args._request_id,writes[1].args._request_id);
+ assert.equal(writes[0].args._conversation_id,'chat-0');
+ await noOverflow(page);
+});
+
+test('Team notes handle late reads, retry and older history without mixing conversations',async t=>{
+ const page=await open(t,1366);
+ await page.evaluate(()=>{
+  window.fixtureDelayedNotes='chat-1';
+  fixtureNotes=[{id:'old',conversation_id:'chat-1',body:'Wrong chat',author_name:'Jose',created_at:new Date().toISOString()},
+   ...Array.from({length:21},(_,i)=>({id:String(i),conversation_id:'chat-2',body:'Note '+i,author_name:'Sandra',created_at:new Date().toISOString()}))];
+ });
+ const rows=page.locator('.ebay-conversation-row'),preview=page.locator('[data-notes-preview]');
+ await rows.nth(1).click();
+ await page.waitForFunction(()=>!!window.finishNotes);
+ await page.evaluate(()=>window.fixtureNoteReadError=true);
+ await rows.nth(2).click();
+ await expect(preview).toContainText('Retry');
+ await page.evaluate(()=>{window.fixtureNoteReadError=false;finishNotes();});
+ await preview.getByRole('button',{name:'Retry'}).click();
+ await expect(preview).toContainText('Team notes (21)');
+ await preview.getByRole('button',{name:'View notes'}).click();
+ await page.getByRole('button',{name:'Show older notes'}).click();
+ await expect(page.locator('#triage-notes article')).toHaveCount(21);
+ await expect(page.locator('#triage-notes article').last()).toContainText('Note 20');
+ await expect(page.locator('#triage-notes')).not.toContainText('Wrong chat');
+});
 for(const width of [390,1366])test(`Reply template ${width}px creates an editable draft without sending and keeps it with its buyer`,async t=>{
  const page=await open(t,width);
  if(width<1021)await page.locator('.ebay-conversation-row').first().click();
