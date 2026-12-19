@@ -31,8 +31,10 @@ function pendingOrder(order: Row, seller: string) {
     if (!Number.isSafeInteger(quantity) || quantity < 1) throw Error("Invalid eBay quantity.");
     const itemNumber = text(t.Item?.ItemID);
     const transactionId = text(t.TransactionID);
+    const sold = timestamp(t.CreatedDate);
     return {
       itemNumber, transactionId,
+      soldAt: Number.isFinite(sold) ? new Date(sold).toISOString() : null,
       ref: /^\d{6,20}$/.test(itemNumber) && /^\d{1,20}$/.test(transactionId) ? itemNumber + "-" + transactionId : "",
       title: text(t.Item?.Title) || text(t.Variation?.VariationTitle) || "eBay item",
       sku: text(t.Variation?.SKU) || text(t.Item?.SKU),

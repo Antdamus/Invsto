@@ -9,20 +9,20 @@ window.PendingPayments = (() => {
   const amount = order => Number.isFinite(order.total) && /^[A-Z]{3}$/.test(order.currency)
     ? new Intl.NumberFormat("en-US", {style:"currency", currency:order.currency}).format(order.total) : "";
   const extensions = {"image/png":"png","image/jpeg":"jpg","image/webp":"webp","video/mp4":"mp4","video/quicktime":"mov","video/webm":"webm"};
-  const videoUrl = r => r.event_id && /^[\w-]+$/.test(r.event_id)
-    ? `https://www.ebay.com/ebaylive/events/${r.event_id}/stream?playback=true&selectedItemId=${r.item_number}&itemIds=${r.item_number}`
-    : r.entries.find(e => e.receipt_url)?.receipt_url || "";
+  const receipt = r => itemReplay(r, r.entries.map(e => normalizeVideoReceiptUrlForLine(e.receipt_url,r)).find(Boolean));
 
   function controls(r) {
     if (!r) return "";
     const notes = r.entries.filter(e => e.note);
     const receipts = r.entries.length - notes.length;
+    const video = receipt(r);
     return `<div class="payment-actions" data-ref="${esc(r.ref)}">
         <button type="button" class="secondary-btn" data-action="notes">Notes (${notes.length})</button>
-        <button type="button" class="secondary-btn" data-action="open">Video receipt</button>
+        <button type="button" class="secondary-btn" data-action="open">${video.byTime ? "Try video replay ↗" : "Video receipt"}</button>
         <button type="button" class="secondary-btn" data-action="receipts">${receipts ? `Receipts (${receipts})` : "Upload receipt"}</button>
         <button type="button" class="secondary-btn" data-action="tag" aria-pressed="${r.tagged}">${r.tagged ? "✓ In PDF" : "Include in PDF"}</button>
       </div>
+      ${replayHint(video)}
       ${notes.length ? `<div class="payment-last-note">${esc(notes.at(-1).note)}</div>` : ""}`;
   }
 
@@ -31,6 +31,7 @@ window.PendingPayments = (() => {
     const items = order.items.map(item => `<li>
       <span class="payment-qty">${esc(item.quantity)} ×</span>
       <div><strong>${esc(item.title)}</strong>
+        ${item.soldAt && item.soldAt !== order.soldAt ? `<small>Item sold ${dateText(item.soldAt)}</small>` : ""}
         <small>${[item.itemNumber && "Item " + item.itemNumber, item.sku && "SKU " + item.sku].filter(Boolean).map(esc).join(" · ")}</small>
         ${controls(reviews.get(item.ref))}
       </div>
@@ -79,7 +80,7 @@ window.PendingPayments = (() => {
         const key = r.unpaid_order + "/" + number;
         if (!groups.has(key)) groups.set(key, {number, buyer:r.buyer, soldAt:r.sold_at, paidAt:r.paid_at,
           total:r.amount, currency:r.currency, status, items:[]});
-        groups.get(key).items.push({ref:r.ref, itemNumber:r.item_number, title:r.title, sku:r.sku, quantity:r.quantity});
+        groups.get(key).items.push({ref:r.ref, itemNumber:r.item_number, title:r.title, sku:r.sku, quantity:r.quantity, soldAt:r.sold_at});
       }
       return [...groups.values()];
     }
@@ -129,6 +130,7 @@ window.PendingPayments = (() => {
       const refs = rows.flatMap(o => o.items.map(i => i.ref).filter(Boolean));
       const {data,error} = await client.rpc("payment_reviews", {_refs:refs});
       if (error || !Array.isArray(data)) throw Error("Could not load notes and receipts. Refresh to try again.");
+      await loadReceiptShows(client,data,true);
       return new Map(data.map(r => [r.ref,r]));
     }
 
@@ -233,7 +235,8 @@ window.PendingPayments = (() => {
             const {error} = await bucket().upload(path,blob,{contentType:blob.type,upsert:false});
             if (error) throw Error("Receipt upload failed. Please retry.");
             params._media_path = path;
-            params._receipt_url = url || videoUrl(r) || null;
+            const replay = receipt(r);
+            params._receipt_url = url || (!replay.byTime && replay.url) || null;
           }
         }
         const {error} = await client.rpc("save_payment_review",params);
@@ -269,7 +272,7 @@ window.PendingPayments = (() => {
         case "receipts": edit(r,!r.entries.some(e => e.media_path)); break;
         case "open":
           window.OGVideoReceipts.open(event, {orderNumber:r.paid_order || r.unpaid_order, itemNumber:r.item_number,
-            itemTitle:r.title, transactionId:r.ref.split("-")[1], url:videoUrl(r),
+            itemTitle:r.title, transactionId:r.ref.split("-")[1], ...receipt(r),
             onUploadScreenshot:r.paid_order ? null : () => edit(r,true)});
       }
     });

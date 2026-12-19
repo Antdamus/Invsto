@@ -189,6 +189,33 @@ test('phone queue immediately offers a native eBay order link without requesting
   await p.screenshot({path: `test-results/video-receipt-${process.env.INVSTO_RECEIPT_BROWSER || 'chromium'}.png`});
 });
 
+test('time-matched auction opens at the right item and a current same-line screenshot takes priority',async t=>{
+  const p=await open(t,{desktop:true});
+  await p.evaluate(async()=>{
+    supabase.rpc=async(name,args)=>({data:name==='pending_receipt_shows'&&args._line_ids[0]==='line-one'?[{
+      ref:'line-one',item_number:'123456789012',event_id:'Show-A',basis:'time'
+    }]:[]});
+    await loadReceiptShows(supabase,state.orders);
+    renderOrders();
+  });
+  assert.match(await trigger(p).innerText(),/Try video replay/);
+  const [popup]=await Promise.all([p.waitForEvent('popup'),trigger(p).click()]);
+  await popup.waitForLoadState();
+  assert.equal(popup.url(),'https://www.ebay.com/ebaylive/events/Show-A/stream?playback=true&selectedItemId=123456789012&itemIds=123456789012#og-time-match');
+  assert.deepEqual(await p.evaluate(()=>extensionRequests),[]);
+  const lookups=await p.evaluate(url=>{
+    const key=fixtureLine.id;
+    const photo={path:'video-receipts/test.png',label:'Video receipt - 123456789012',metadata:{orderLineId:'unrelated',videoReceiptUrl:url}};
+    state.videoReceiptEvidenceByLineId.set(key,photo);
+    const other=getOrderVideoReceiptLink(fixtureLine).byTime;
+    photo.metadata.orderLineId=key;
+    const saved=getOrderVideoReceiptLink(fixtureLine).url;
+    state.videoReceiptEvidenceByLineId.delete(key);
+    return [other,saved,getOrderVideoReceiptLink(fixtureLine).byTime,getOrderVideoReceiptUrl(fixtureLine)];
+  },receiptUrl);
+  assert.deepEqual(lookups,[true,receiptUrl,true,'']);
+});
+
 test('a saved receipt opens directly through native navigation from the actual queue anchor', async t => {
   const p = await open(t, {saved: receiptUrl});
   const [popup] = await Promise.all([p.waitForEvent('popup'), trigger(p).click()]);
@@ -484,6 +511,7 @@ test('ordinary item videos keep their existing media picker and are not classifi
   const p = await screenshotPage(t);
   await chooseScreenshot(p);
   await p.locator('#cancel-manual-video-receipt').click();
+  await p.locator('[data-line-id="line-one"] .buyer-item-tools > summary').click();
   const [picker] = await Promise.all([p.waitForEvent('filechooser'), p.getByRole('button', {name: 'Add item video', exact: true}).click()]);
   assert.equal(await p.locator('#manual-video-receipt-file').getAttribute('accept'), 'image/*,video/*');
   await picker.setFiles({name: 'evidence.png', mimeType: 'image/png', buffer: Buffer.from(await p.evaluate(() => testScreenshot.split(',')[1]), 'base64')});
@@ -544,6 +572,9 @@ test('order history large ledger preserves totals, buyer search, tasks, and rece
       ebay_orders:{id:'order-'+i,order_number:'11-22222-'+String(10000+i),buyer_username:'test-buyer-'+Math.floor(i/6),
         label_metadata:{trackingNumbers:['9400111899560000000000']}}
     }));
+    state.historyFinancials=new Map(rows.map(line=>[line.ebay_orders.order_number,{
+      line_ids:[line.id],sales_complete:true,net_sales:25,original:25,cancelled:0,refunded:0
+    }]));
     state.relatedOrderTasks=rows.flatMap((line,i)=>[
       {id:'task-'+i,order_line_ids:[line.id],title:'Check packing '+i,status:'open'},
       {id:'receipt-'+i,order_line_ids:[line.id],title:'Video receipt screenshot captured',status:'resolved'},
@@ -907,10 +938,8 @@ for(const desktop of [true,false])test(`found items turn green and the persisten
   assert.equal(await p.locator('#jump-latest-found').isDisabled(),true);
   const normalColor=await p.locator('[data-line-id="item-18"]').evaluate(row=>getComputedStyle(row).backgroundImage);
   await p.evaluate(()=>window.unchangedItemRow=document.querySelector('[data-line-id="item-1"]'));
-  if(!desktop)await p.locator('[data-line-id="item-72"] .phone-line-actions button').last().click();
   await p.locator('[data-item-found="item-72"]').click();
   await p.waitForFunction(()=>isItemFound(state.orders[71])&&!itemSearchBusy.size);
-  if(!desktop)await p.locator('[data-line-id="item-18"] .phone-line-actions button').last().click();
   await p.locator('[data-item-found="item-18"]').click();
   await p.waitForFunction(()=>isItemFound(state.orders[17])&&!itemSearchBusy.size);
   assert.deepEqual(await p.evaluate(()=>itemFoundWrites),[
@@ -937,7 +966,6 @@ for(const desktop of [true,false])test(`found items turn green and the persisten
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await mkdir(new URL('test-results/',root),{recursive:true});
   await p.screenshot({path:`test-results/item-found-${desktop?'desktop':'phone'}.png`});
-  if(!desktop)await p.locator('[data-line-id="item-18"] .phone-line-actions button').last().click();
   await p.locator('[data-item-search="item-18"]').click();
   await p.waitForFunction(()=>state.orders[17].item_search.is_missing&&!itemSearchBusy.size);
   assert.equal(await p.locator('[data-line-id="item-18"]').evaluate(row=>row.classList.contains('is-item-found')),false);

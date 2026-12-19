@@ -41,7 +41,7 @@ async function open(t, {width = 390, admin = false} = {}) {
     isAdminUser = () => admin;
     state.stores = [{id: 'main', name: 'Main Store'}]; state.checkoutStoreId = 'main';
     window.databaseWrites = [];
-    window.supabase = {rpc: (name, args) => {if (name === 'payment_reviews') return {data:[]}; if (name === 'list_pending_customer_task_notes') return {range: async () => ({data: []})}; databaseWrites.push({name, args}); throw Error('Unexpected write');}};
+    window.supabase = {rpc: (name, args) => {if (name === 'payment_reviews' || name === 'pending_receipt_shows') return {data:[]}; if (name === 'list_pending_customer_task_notes') return {range: async () => ({data: []})}; databaseWrites.push({name, args}); throw Error('Unexpected write');}};
     const note = 'Missing the silver bracelet.\nThe gold chain is ready in tray 4. Check the clasp before packing.';
     state.orders = Array.from({length: 8}, (_, i) => ({
       id: `line-${i}`, order_id: `order-${i}`, item_title: i === 0 ? 'Sterling silver bracelet with a heart charm' : 'Gold chain, 18 inch',
@@ -365,6 +365,50 @@ test('pending payment sorts displayed prices both ways after searches and refres
   assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
 });
 
+test('unpaid receipt finds the likely eBay show by sale time and prefers a saved screenshot link',async t=>{
+  const page=await open(t);
+  await page.evaluate(()=>{
+    const item={ref:'123456789012-345',itemNumber:'123456789012',title:'#002 - WATCH AUCTION AS SEEN ON SCREEN',quantity:1};
+    const order={number:item.ref,buyer:'Buyer',soldAt:'2026-12-18T05:30:15Z',total:2800,currency:'USD',items:[item]};
+    supabase.functions={invoke:async()=>({data:{orders:[order],checkedAt:new Date().toISOString()}})};
+    window.OGVideoReceipts={open:(_,options)=>window.replay=options};
+    window.saved=[];
+    const other=supabase.rpc;
+    supabase.rpc=(name,args)=>{
+      if(name==='payment_reviews')return {data:[{ref:item.ref,unpaid_order:item.ref,item_number:item.itemNumber,title:item.title,entries:saved}]};
+      if(name==='pending_receipt_shows'){
+        window.showInput=args;
+        if(window.noMatch)return {error:'Unavailable'};
+        return {data:[{ref:item.ref,item_number:item.itemNumber,event_id:'Show01',basis:'time'}]};
+      }
+      return other(name,args);
+    };
+  });
+  await page.locator('#payment-tab').click();
+  const button=page.locator('[data-action=open]');
+  await expect(button).toContainText('Try video replay');
+  await expect(page.locator('.payment-order .receipt-match-hint')).toBeVisible();
+  await button.click();
+  assert.deepEqual(await page.evaluate(()=>showInput),{_line_ids:[],_refs:['123456789012-345']});
+  assert.equal(await page.evaluate(()=>replay.url),'https://www.ebay.com/ebaylive/events/Show01/stream?playback=true&selectedItemId=123456789012&itemIds=123456789012#og-time-match');
+  for (const width of [320,390,1440]){
+    await page.setViewportSize({width,height:915});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.locator('.payment-order').screenshot({path:`test-results/replay-payment-${width}.png`});
+  }
+  await page.evaluate(()=>saved.push({receipt_url:'https://www.ebay.com/ebaylive/events/Saved/stream?selectedItemId=123456789012'}));
+  await page.locator('#payment-refresh').click();
+  await expect(button).toHaveText('Video receipt');
+  await button.click();
+  assert.match(await page.evaluate(()=>replay.url),/events\/Saved\//);
+  await page.evaluate(()=>{saved.length=0;window.noMatch=true});
+  await page.locator('#payment-refresh').click();
+  await expect(page.locator('[data-action=receipts]')).toHaveText('Upload receipt');
+  await button.click();
+  assert.equal(await page.evaluate(()=>replay.url),'');
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
 test('unpaid overnight sales, team notes, receipt capture and tagged PDF on phone and desktop', async t => {
   const page = await open(t);
   await page.clock.setFixedTime(new Date("2026-12-19T20:30:00Z"));
@@ -389,6 +433,7 @@ test('unpaid overnight sales, team notes, receipt capture and tagged PDF on phon
     const other = supabase.rpc;
     supabase.rpc = (name,args) => {
       if(name==="payment_reviews") return {data:structuredClone(records.filter(r=>r.tagged||args._refs.includes(r.ref)))};
+      if(name==="pending_receipt_shows") return {data:records.map(r=>({ref:r.ref,item_number:r.item_number,basis:"listing",event_id:r.event_id}))};
       if(name!=="save_payment_review") return other(name,args);
       const r = records.find(r=>r.ref===args._ref);
       if("_tagged" in args) r.tagged=args._tagged;

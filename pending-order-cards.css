@@ -1,5 +1,9 @@
 /* eBay queue cards: buyer context, shipping/packing, then optional tools. */
 #packing-dispute-alert:empty { display:none; }
+.receipt-match-hint {
+  display:block; flex-basis:100%; margin:4px 0; color:#ffda93;
+  font-size:13px; line-height:1.4; font-weight:600; overflow-wrap:anywhere;
+}
 .dispute-jump[hidden] { display:none; }
 .dispute-jump { min-height:44px; padding:8px 14px; margin-bottom:12px; color:#ffdcd8; background:#4b2023; border:1px solid #ed877e; border-radius:10px; font-weight:800; cursor:pointer; }
 .open-dispute:focus { outline:3px solid #ffcab9; outline-offset:3px; }

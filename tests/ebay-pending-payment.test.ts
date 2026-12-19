@@ -32,6 +32,15 @@ Deno.test("requests only seller commitments and reads every page, preserving tra
   check(line.itemNumber==="001234567890" && line.quantity===2 && line.sku==="0023" && line.title==="Ring & pendant");
 });
 
+Deno.test("a combined unpaid checkout retains each auction's own replay time",async () => {
+  const combined=order("123456789012-123").replace("<Transaction>","<Transaction><CreatedDate>2026-12-01T11:40:30Z</CreatedDate>")
+    .replace("</TransactionArray>",`<Transaction><TransactionID>123</TransactionID><QuantityPurchased>1</QuantityPurchased>
+      <Item><ItemID>123456789012</ItemID></Item><CreatedDate>2026-12-02T06:58:41Z</CreatedDate></Transaction></TransactionArray>`);
+  const [result]=await loadPendingOrders(async()=>page([combined]),"seller");
+  check(result.items[0].soldAt==="2026-12-01T11:40:30.000Z" && result.items[1].soldAt==="2026-12-02T06:58:41.000Z");
+  check(result.soldAt==="2026-12-02T07:00:00.000Z");
+});
+
 Deno.test("only an exact transaction on one completed seller order can carry evidence", () => {
   const refs=["001234567890-98765432101"];
   check(paidRequest(refs,"").includes("<OrderID>001234567890-98765432101</OrderID>"));

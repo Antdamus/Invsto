@@ -82,7 +82,7 @@ async function refresh() {
     loadPendingOrders(page => read(activeRequest(page, now, credentials)), seller));
   const items = orders.flatMap(o => o.items.filter(i => i.ref).map(i => ({
     ref:i.ref, unpaid_order:o.number, buyer:o.buyer, title:i.title, sku:i.sku, quantity:i.quantity,
-    sold_at:o.soldAt, amount:o.total, currency:o.currency, last_seen:checkedAt
+    sold_at:i.soldAt ?? o.soldAt, amount:o.total, currency:o.currency, last_seen:checkedAt
   })));
   if (items.length) {
     const {error} = await db.from("ebay_payment_review_items").upsert(items, {onConflict:"ref"});

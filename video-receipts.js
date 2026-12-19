@@ -100,7 +100,9 @@
     // while touch-only phones retain native links and screenshot upload.
     const desktop = window.matchMedia?.("(any-hover: hover) and (any-pointer: fine)").matches === true;
     const modifiedClick = event?.metaKey || event?.ctrlKey || event?.shiftKey || event?.altKey;
-    if (direct && (!desktop || modifiedClick)) {
+    // Suggested shows are visibly labeled in the queue. Open the replay
+    // without caching it as a saved receipt or trying a different order.
+    if (direct && (receipt.byTime || !desktop || modifiedClick)) {
       navigate(direct, event);
       return {ok: true, direct: true};
     }

@@ -1870,6 +1870,7 @@ function normalizeVideoReceiptUrlForLine(url = "", line = {}) {
 function getOrderVideoReceiptUrl(line = {}) {
   const order = line.order || {};
   return [
+    ...getMetadataVideoReceiptUrls(line.raw_payload),
     ...getMetadataVideoReceiptUrls(line.label_metadata),
     ...getMetadataVideoReceiptUrls(order.label_metadata),
     state.orderVideoReceipts.get(line.order_id),
@@ -1877,6 +1878,57 @@ function getOrderVideoReceiptUrl(line = {}) {
     state.orderVideoReceipts.get(order.order_number),
     line.videoReceiptUrl,
   ].map((url) => normalizeVideoReceiptUrlForLine(url, line)).find(Boolean) || "";
+}
+
+// A screenshot can carry the original item link even when the shipping label
+// doesn't. Read the current attachments at click time so removal is respected.
+function capturedReceiptUrl(line) {
+  if (!line.id || !line.item_number) return "";
+  for (const photo of getVideoReceiptEvidencePhotosForLine(line)) {
+    if (photo.metadata?.orderLineId && photo.metadata.orderLineId !== line.id) continue;
+    if (photo.receiptOrderId && photo.receiptOrderId !== line.order_id) continue;
+    const url = [...getMetadataVideoReceiptUrls(photo.metadata), photo.source_path]
+      .map(value => normalizeVideoReceiptUrlForLine(value,line)).find(Boolean);
+    if (url) return url;
+  }
+  return "";
+}
+
+// Batch by final line ID or Trading reference. Never use a buyer's other
+// receipt URL, which can include different selected items or tracking fields.
+async function loadReceiptShows(client, rows, unpaid = false) {
+  const targets = new Map(rows.filter(row => /^\d{6,20}$/.test(row.item_number))
+    .map(row => [unpaid ? row.ref : row.id,row]).filter(([key]) => key));
+  const keys = [...targets.keys()];
+  for (let i = 0; i < keys.length; i += 500) {
+    const batch = keys.slice(i,i+500);
+    try {
+      const {data,error} = await client.rpc("pending_receipt_shows", {
+        _line_ids:unpaid ? [] : batch, _refs:unpaid ? batch : []
+      });
+      if (error || !Array.isArray(data)) throw Error("Receipt lookup unavailable");
+      for (const match of data) {
+        const row = targets.get(match.ref);
+        if (!row || row.item_number !== match.item_number || !/^[\w-]+$/.test(match.event_id || "")
+          || !["time","listing"].includes(match.basis)) continue;
+        row.receiptShow = match;
+      }
+    } catch {
+      console.warn("Show lookup unavailable. Original video receipt options are still available.");
+    }
+  }
+}
+
+function itemReplay(row, savedUrl) {
+  const show = row.receiptShow;
+  if (savedUrl || !show || show.item_number !== row.item_number) return {url:savedUrl || "", byTime:false};
+  const byTime = show.basis === "time";
+  const url = `https://www.ebay.com/ebaylive/events/${show.event_id}/stream?playback=true&selectedItemId=${row.item_number}&itemIds=${row.item_number}`;
+  return {url:url + (byTime ? "#og-time-match" : ""), byTime};
+}
+
+function replayHint(replay) {
+  return replay.byTime ? '<span class="receipt-match-hint">Matched by sale time. Check the item and winner.</span>' : "";
 }
 
 function rememberOrderVideoReceipt(order = {}, url = "") {
@@ -1897,9 +1949,9 @@ function buildEbayOrderDetailsUrl(orderNumber = "") {
 
 function getOrderVideoReceiptLink(line = {}) {
   const order = line.order || {};
-  const directUrl = getOrderVideoReceiptUrl(line);
+  const replay = itemReplay(line, getOrderVideoReceiptUrl(line) || capturedReceiptUrl(line));
   return {
-    url: directUrl,
+    ...replay,
     orderId: line.order_id || order.id || "",
     onUploadScreenshot: line.id ? () => openManualVideoReceiptModal(line.id, { mode: "screenshot" }) : null,
     orderNumber: order.order_number || "",
@@ -1908,9 +1960,9 @@ function getOrderVideoReceiptLink(line = {}) {
     transactionId: line.transaction_id || "",
     itemTitle: line.item_title || "",
     itemUrl: line.item_number ? `https://www.ebay.com/itm/${encodeURIComponent(line.item_number)}` : "",
-    direct: Boolean(directUrl),
-    title: directUrl
-      ? "Open the captured eBay Live video receipt"
+    direct: Boolean(replay.url),
+    title: replay.byTime ? "Likely show based on nearby sales. Verify the item and winner on eBay."
+      : replay.url ? "Open this item's eBay Live video receipt"
       : "View receipt options and open the order on eBay",
   };
 }
@@ -3386,6 +3438,7 @@ function hydratePendingOrderExtrasInBackground(lines = []) {
     window.OGOrderWatches?.load(lines),
     window.OGPendingWork?.load(lines),
     hydrateOrderVideoReceipts(snapshot),
+    loadReceiptShows(supabase, snapshot.filter(isOpenOrderLine)),
     hydrateOrderTaskAssignments(snapshot),
     hydrateQueueVideoReceiptCoverage(snapshot),
   ]).then((results) => {
@@ -3396,6 +3449,8 @@ function hydratePendingOrderExtrasInBackground(lines = []) {
     });
     if (state.orders !== lines) return;
     renderOrders();
+    const selected = lines.find(l => l.id === state.selectedLine?.id);
+    if (selected) renderSelectedVideoReceipt(selected);
     renderSelectedOrderTaskAssignment();
     logPendingOrderPerf("hydratePendingOrderExtrasInBackground", startedAt, { rows: lines.length });
   });
@@ -5454,7 +5509,8 @@ function renderOrders(options = {}) {
             <span class="card-action-label">Receipt capture</span>
             <div class="queue-video-receipt-evidence" data-queue-video-evidence="${escapeHtml(line.id)}"><span class="queue-video-receipt-empty">Checking saved video receipt screenshot...</span></div>
             <div class="buyer-line-receipt-actions">
-              ${receiptLink.url || receiptLink.orderNumber ? `<a class="buyer-line-receipt" href="${escapeHtml(receiptLink.url || "#")}" target="_blank" rel="noopener" title="${escapeHtml(receiptLink.title)}">Open video receipt</a>` : ""}
+              ${replayHint(receiptLink)}
+              ${receiptLink.url || receiptLink.orderNumber ? `<a class="buyer-line-receipt" href="${escapeHtml(receiptLink.url || "#")}" target="_blank" rel="noopener" title="${escapeHtml(receiptLink.title)}">${receiptLink.byTime ? "Try video replay ↗" : "Open video receipt"}</a>` : ""}
               <button type="button" class="receipt-screenshot-upload" data-upload-receipt-screenshot="${escapeHtml(line.id)}">Upload screenshot</button>
             </div>
           </div>
@@ -5507,7 +5563,7 @@ function renderOrders(options = {}) {
           link.classList.add("is-opening");
           link.textContent = "Opening...";
           try {
-            await openVideoReceiptLink(event, receiptLink);
+            await openVideoReceiptLink(event, getOrderVideoReceiptLink(line));
           } finally {
             link.classList.remove("is-opening");
             link.textContent = originalText || "Open video receipt";
@@ -5872,7 +5928,8 @@ function renderSelectedVideoReceipt(line = state.selectedLine) {
   panel.classList.toggle("hidden", !(receiptLink.url || receiptLink.orderNumber));
   panel.innerHTML = receiptLink.url || receiptLink.orderNumber
     ? `
-      <a href="${escapeHtml(receiptLink.url || "#")}" target="_blank" rel="noopener" title="${escapeHtml(receiptLink.title)}">Video receipt</a>
+      ${replayHint(receiptLink)}
+      <a href="${escapeHtml(receiptLink.url || "#")}" target="_blank" rel="noopener" title="${escapeHtml(receiptLink.title)}">${receiptLink.byTime ? "Try video replay ↗" : "Video receipt"}</a>
       <button type="button" class="receipt-screenshot-upload" data-upload-receipt-screenshot="${escapeHtml(line.id)}">Upload receipt screenshot</button>
     `
     : "";
@@ -5883,7 +5940,7 @@ function renderSelectedVideoReceipt(line = state.selectedLine) {
     link.classList.add("is-opening");
     link.textContent = "Opening...";
     try {
-      await openVideoReceiptLink(event, receiptLink);
+      await openVideoReceiptLink(event, getOrderVideoReceiptLink(line));
     } finally {
       link.classList.remove("is-opening");
       link.textContent = originalText || "Video receipt";
@@ -10592,7 +10649,8 @@ function renderWorkerNoInventoryList() {
           ${window.OGPendingShipments?.lineMarkup(line) || ""}
           ${window.OGPendingWork?.missingWatch?.(line.id) ? '<p class="missing-watch-badge">Watch missing · leave unchecked to ship the other items</p>' : ''}
           <small>Qty ${Number(getRemainingLineQuantity(line) || line?.quantity || 1).toLocaleString()} - ${escapeHtml(storeName)} - ${escapeHtml(window.PendingInventory?.summary(line.id) || "No saved inventory attachment")}</small>
-          ${receiptLink.url || receiptLink.orderNumber ? `<button type="button" class="buyer-line-receipt no-inventory-video-receipt" title="${escapeHtml(receiptLink.title)}">View video receipt</button>` : ""}
+          ${replayHint(receiptLink)}
+          ${receiptLink.url || receiptLink.orderNumber ? `<button type="button" class="buyer-line-receipt no-inventory-video-receipt" title="${escapeHtml(receiptLink.title)}">${receiptLink.byTime ? "Try video replay ↗" : "View video receipt"}</button>` : ""}
           <button type="button" class="receipt-screenshot-upload" data-upload-receipt-screenshot="${escapeHtml(line.id)}">Upload receipt screenshot</button>
           <div class="no-inventory-video-receipt-evidence" data-no-inventory-video-evidence="${escapeHtml(line.id)}">
           ${receiptEvidence?.thumbnailUrl || receiptEvidence?.previewUrl ? `
