@@ -40,6 +40,10 @@
 .queue-view-options label, .queue-finance-body label { display: grid; gap: 4px; margin: 0; color: #cbc8bf; font: 700 .78rem/1.4 Manrope, system-ui, sans-serif; }
 .queue-view-options select, .queue-view-options #order-created-date-filter { width: 100%; min-height: 42px; min-width: 0; border-radius: 9px; }
 .queue-view-options select { padding: 8px 30px 8px 10px; color-scheme: dark; background-color: #1d2020; color: #fff9eb; }
+#orders-list .buyer-card-meta .buyer-item-price { display:inline-flex; }
+#orders-list .buyer-card-meta .buyer-item-price,
+#order-sort:has(option[value^="price_"]:checked),
+#payment-view #payment-sort:has(option[value^="price_"]:checked) { color:#ffe09f; border-color:#dab76f; background:#3e3524; }
 .queue-purchase { align-items: end; }
 .queue-view-options .buyer-due-filter-help { display: none; flex-basis: 100%; margin: 0; }
 .queue-view-options:has(#order-created-date-filter:focus, #order-created-date-filter.is-active) .buyer-due-filter-help { display: block; }
@@ -107,6 +111,7 @@ details[open] > summary .queue-chevron { transform: translateY(2px) rotate(225de
   .orders-panel:not(.phone-filters-open) .queue-view-options { display: none; }
   .phone-filters-open .queue-view-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); margin-top: 8px; }
   .queue-view-options label { min-width: 0; }
+  .queue-view-options label:has(#order-sort) { grid-column:1/-1; }
   .queue-view-options #queue-purchase-help { grid-column: 1/-1; }
   .queue-work .pending-work-filters button { min-height: 44px; }
   .queue-work .pending-watch-filters { display: grid; grid-template-columns: 1fr 1fr; }

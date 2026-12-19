@@ -101,6 +101,9 @@ window.PendingPayments = (() => {
       };
       const matches = (showTagged ? selected : orders || []).filter(filter);
       if (sort.value === "newest") matches.reverse();
+      else if (sort.value.startsWith("price_")) {
+        matches.sort((a,b) => compareQueuePrices(a.total,b.total,sort.value));
+      }
       report = showTagged ? matches : selected;
       download.disabled = exporting || !report.length;
       el("payment-scope").textContent = showTagged ? "Showing tagged items, including paid orders. PDF uses these results."

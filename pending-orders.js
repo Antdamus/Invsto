@@ -1465,6 +1465,8 @@ function setupOrderSortOptions() {
   const options = [
     ["created_asc", "Sale date oldest first"],
     ["created_desc", "Sale date newest first"],
+    ["price_desc", "Item price high to low"],
+    ["price_asc", "Item price low to high"],
     ["urgency_asc", "Urgency highest first"],
     ["urgency_desc", "Urgency lowest first"],
     ["due_asc", "Due date soonest"],
@@ -4428,9 +4430,38 @@ function buyerInsightCurrentItemsAttribute(lines = []) {
   return escapeHtml(JSON.stringify(buildBuyerInsightCurrentItems(lines)));
 }
 
+function compareQueuePrices(a, b, sort) {
+  // Keep missing prices last in both directions, while preserving genuine zeroes.
+  if (!Number.isFinite(a)) return Number.isFinite(b) ? 1 : 0;
+  if (!Number.isFinite(b)) return -1;
+  return sort === "price_desc" ? b - a : a - b;
+}
+
+function queueItemPrice(line) {
+  const quantity = Math.max(1, Number(line.quantity) || 1);
+  const {gross} = getPendingOrderLineAmounts(line);
+  if (gross != null) return Math.round(gross / quantity) / 100;
+  // Some older imports and compact queue responses have only the saved prices.
+  for (const [value, divisor] of [[line.sold_for, 1], [line.total_price, quantity]]) {
+    if (value != null && String(value).trim() && Number.isFinite(Number(value)) && Number(value) >= 0) {
+      return Math.round(Number(value) * 100 / divisor) / 100;
+    }
+  }
+  return null;
+}
+
 function sortBuyerGroups(groups) {
   const sort = $("order-sort")?.value || state.orderSort || "created_asc";
   state.orderSort = sort;
+  const byPrice = sort === "price_desc" || sort === "price_asc";
+  if (byPrice) {
+    for (const group of groups) {
+      // Sort only the visible lines. The first priced item ranks the whole buyer.
+      group.itemPrices = new Map(group.lines.map(line => [line, queueItemPrice(line)]));
+      group.lines.sort((a,b) => compareQueuePrices(group.itemPrices.get(a), group.itemPrices.get(b), sort));
+      group.firstPrice = group.itemPrices.get(group.lines[0]);
+    }
+  }
 
   const byBuyer = (a, b) => a.buyer.localeCompare(b.buyer, undefined, { sensitivity: "base" });
   const byDue = (a, b) => getShipTimestamp(a.nextShipBy) - getShipTimestamp(b.nextShipBy);
@@ -4439,6 +4470,7 @@ function sortBuyerGroups(groups) {
   const byUrgency = (a, b) => getEbayPriorityRank(a.nextShipBy, getGroupShipByOrder(a)) - getEbayPriorityRank(b.nextShipBy, getGroupShipByOrder(b));
 
   return groups.sort((a, b) => {
+    if (byPrice) return compareQueuePrices(a.firstPrice, b.firstPrice, sort) || byCreated(a, b) || byBuyer(a, b);
     if (sort === "refund_history") return (window.OGPendingBuyerRefunds?.compare?.(a, b) || 0) || byDue(a, b) || byBuyer(a, b);
     if (sort === "created_asc") return byCreated(a, b) || byDue(a, b) || byBuyer(a, b);
     if (sort === "created_desc") return byCreated(b, a) || byDue(a, b) || byBuyer(a, b);
@@ -4866,7 +4898,7 @@ function bindCardToolDisclosures(container) {
 function renderSalePreview(group, buyerLines, expanded) {
   const other = buyerLines.filter(isOpenOrderLine).length - group.pendingCount;
   const items = expanded ? "" : `<ul class="buyer-sale-preview" aria-label="Items to pull">${group.lines.map(line =>
-    `<li><strong>${getRemainingLineQuantity(line)} ×</strong> ${escapeHtml(line.item_title || line.item_number || "Order item")}</li>`
+    `<li><strong>${getRemainingLineQuantity(line)} ×</strong> ${escapeHtml(line.item_title || line.item_number || "Order item")}${group.itemPrices?.get(line) != null ? ` · ${formatMoney(group.itemPrices.get(line))} each` : ""}</li>`
   ).join("")}</ul>`;
   return items + (other > 0 ? `<small class="buyer-sale-other">${other} other pending ${other === 1 ? "line" : "lines"} outside this view</small>` : "");
 }
@@ -5035,6 +5067,8 @@ function renderOrders(options = {}) {
         ${renderQueueCompletionPhotoMarker(attachmentGroups.get(group.key))}
         ${renderQueueShippingLabelMarker(attachmentGroups.get(group.key))}
         <span class="buyer-card-meta-pill buyer-card-receipt-pill ${receiptCoverageClass}" title="${escapeHtml(receiptCoverageTitle)}">${escapeHtml(receiptCoverageLabel)}</span>
+        ${group.itemPrices ? `<span class="buyer-card-meta-pill buyer-item-price">${group.firstPrice == null
+          ? "Item price unavailable" : `${state.orderSort === "price_desc" ? "Highest" : "Lowest"} item ${formatMoney(group.firstPrice)}`}</span>` : ""}
         <span class="buyer-card-meta-pill buyer-card-date">Placed ${escapeHtml(formatGroupOrderDate(group, "sale_date"))}</span>
         ${group.orderNumbers.size === 1 && group.lines[0]?.order?.paid_on_date
           ? `<span class="buyer-card-meta-pill buyer-card-date">Paid ${escapeHtml(formatOrderDate(group.lines[0].order,"paid_on_date"))}</span>` : ""}
@@ -5257,6 +5291,10 @@ function renderOrders(options = {}) {
           ? `Due ${formatOrderDate(order, "ship_by_date")}`
           : "No ship-by date";
       const lineCreatedLabel = orderTimeline(line);
+      const itemPrice = group.itemPrices?.get(line);
+      const linePrice = line.total_price || line.sold_for || 0;
+      const showUnitPrice = itemPrice != null && (Number(line.quantity) > 1 || itemPrice !== Number(linePrice));
+      const linePriceLabel = group.itemPrices && itemPrice == null ? "—" : formatMoney(linePrice);
       const lineCustomerName = getOrderCustomerName(order);
       const lineBuyerUsername = String(order.buyer_username || "").trim();
       const assignedLineTask = getVisibleOrderTaskForLine(line);
@@ -5289,7 +5327,7 @@ function renderOrders(options = {}) {
           <div class="buyer-line-copy">
             <div class="buyer-line-heading">${adminSelect}${orderNumberMarkup}<span class="buyer-line-status">${escapeHtml(line.line_status || "pending")}</span></div>
             <strong>${escapeHtml(line.item_title || "Untitled eBay item")}</strong>
-            <span class="buyer-line-order-details"><small class="buyer-line-item-meta">Item ${escapeHtml(line.item_number || "No item #")} · Qty ${Number(line.quantity || 1)}</small><small class="buyer-line-price">${formatMoney(line.total_price || line.sold_for || 0)}</small></span>
+            <span class="buyer-line-order-details"><small class="buyer-line-item-meta">Item ${escapeHtml(line.item_number || "No item #")} · Qty ${Number(line.quantity || 1)}${showUnitPrice ? ` · ${formatMoney(itemPrice)} each` : ""}</small><small class="buyer-line-price">${linePriceLabel}</small></span>
             <span class="buyer-line-customer">
               <span><small>Customer</small><strong>${escapeHtml(lineCustomerName || "Name not saved")}</strong></span>
               <span><small>eBay username</small><strong>${escapeHtml(lineBuyerUsername || "Username not saved")}</strong></span>

@@ -28,7 +28,7 @@
   <link rel="stylesheet" href="pending-order-cards.css?v=20261030-group-selection">
   <link rel="stylesheet" href="pending-buyer-refunds.css?v=20261029-timing">
   <link rel="stylesheet" href="ebay-hold-details.css?v=20261101s">
-  <link rel="stylesheet" href="pending-queue-layout.css?v=20261219-sale-dates" />
+  <link rel="stylesheet" href="pending-queue-layout.css?v=20261219-prices" />
   <link rel="stylesheet" href="pending-payment.css?v=20261219-review" />
   <script src="order-certificates.js?v=20261011-work" defer></script>
 <link rel="stylesheet" href="shipping-label-scan.css?v=20261127">
@@ -183,6 +183,8 @@
               <select id="payment-sort">
                 <option value="oldest">Oldest first</option>
                 <option value="newest">Newest first</option>
+                <option value="price_desc">Price high to low</option>
+                <option value="price_asc">Price low to high</option>
               </select>
             </label>
           </div>
@@ -468,6 +470,8 @@
                 <select id="order-sort" aria-label="Order queue sort">
                   <option value="created_asc">Sale date oldest first</option>
                   <option value="created_desc">Sale date newest first</option>
+                  <option value="price_desc">Item price high to low</option>
+                  <option value="price_asc">Item price low to high</option>
                   <option value="urgency_asc">Urgency highest first</option>
                   <option value="urgency_desc">Urgency lowest first</option>
                   <option value="due_asc">Due date soonest</option>
@@ -1531,8 +1535,8 @@
   <script src="ebay-hold-details.js?v=20261101u"></script>
   <script src="bulk-order-cancellation.js?v=20261203"></script>
   <script src="pending-payment-report.js?v=20261219-review"></script>
-  <script src="pending-payment.js?v=20261219-review"></script>
-  <script src="pending-orders.js?v=20261219-review"></script>
+  <script src="pending-payment.js?v=20261219-prices"></script>
+  <script src="pending-orders.js?v=20261219-prices"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>

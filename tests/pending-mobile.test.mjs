@@ -219,6 +219,91 @@ test('filters work, navigation opens, and desktop restores the original tools', 
   await expect(page.locator('#phone-checkout-dock')).toBeHidden();
 });
 
+test('item price orders buyers and their visible lines independently of order totals and payment date', async t => {
+  const page = await open(t);
+  await page.clock.setFixedTime(new Date('2026-12-19T19:00:00Z'));
+  await page.evaluate(() => {
+    setupOrderSortOptions();
+    state.orders.forEach((line,i) => {
+      const price = [10,90,95,70,0,null,72,50][i];
+      line.sold_for = price;
+      line.total_price = price;
+      line.order.paid_on_date = i===2 ? '2026-12-18T19:00:00Z' : '2026-12-19T07:25:00Z';
+    });
+    Object.assign(state.orders[3],{quantity:3,total_price:210});
+    Object.assign(state.orders[6],{quantity:2,total_price:144,raw_payload:{
+      source:'ebay_fulfillment_api',line:{lineItemCost:{currency:'USD',value:'120.00'}}}});
+    applyOrderFilters();
+  });
+  const cards=page.locator('.buyer-order-card'), sort=page.locator('#order-sort');
+  const buyers=()=>cards.evaluateAll(rows=>rows.map(row=>row.dataset.buyerUsername));
+  const lines=()=>page.locator('[data-buyer-username="jewelrylover_28"] [data-line-id]').evaluateAll(rows=>rows.map(row=>row.dataset.lineId));
+  await page.locator('#phone-order-filters').click();
+  await sort.selectOption({label:'Item price high to low'});
+  await expect(cards).toHaveCount(7);
+  assert.deepEqual(await buyers(),['buyer_2','jewelrylover_28','buyer_3','buyer_6','buyer_7','buyer_4','buyer_5']);
+  await expect(cards.nth(1).locator('.buyer-item-price')).toHaveText('Highest item $90.00');
+  await expect(cards.nth(1).locator('.buyer-item-price')).toBeVisible();
+  await expect(cards.nth(3).locator('.buyer-item-price')).toHaveText('Highest item $60.00');
+  await expect(cards.last().locator('.buyer-item-price')).toHaveText('Item price unavailable');
+  await page.locator('#queue-view-options').screenshot({path:'test-results/price-filters.png'});
+  await cards.nth(1).locator('[data-buyer-expand-key]').click();
+  assert.deepEqual(await lines(),['line-1','line-0']);
+  await sort.selectOption('price_asc');
+  assert.deepEqual(await buyers(),['buyer_4','jewelrylover_28','buyer_7','buyer_6','buyer_3','buyer_2','buyer_5']);
+  assert.deepEqual(await lines(),['line-0','line-1']);
+  await sort.selectOption('total_desc');
+  await expect(cards.first()).toHaveAttribute('data-buyer-username','buyer_3');
+  await expect(page.locator('.buyer-item-price')).toHaveCount(0);
+  await page.locator('#order-date-basis').selectOption('paid_on_date');
+  await page.locator('#orders-since-last-night').click();
+  await sort.selectOption('price_desc');
+  await expect(cards).toHaveCount(6);
+  await expect(cards.first()).toHaveAttribute('data-buyer-username','jewelrylover_28');
+  await expect(cards.first()).toContainText('Paid Dec 19, 2:25:00 AM EST');
+  await cards.first().locator('[data-buyer-expand-key]').click();
+  await expect(cards.first().locator('.buyer-sale-preview')).toContainText('$90.00 each');
+  for (const width of [320,390,1440]) {
+    await page.setViewportSize({width,height:900});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await expect(cards.first().locator('.buyer-item-price')).toBeVisible();
+    if (width!==320) {
+      await cards.first().evaluate(node=>node.scrollIntoView({block:'center'}));
+      await cards.first().screenshot({path:`test-results/price-card-${width}.png`});
+    }
+  }
+  await page.locator('#all-sale-dates').click();
+  await expect(cards.first()).toHaveAttribute('data-buyer-username','buyer_2');
+  await sort.selectOption('created_asc');
+  await expect(cards.first()).toHaveAttribute('data-buyer-username','jewelrylover_28');
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
+test('pending payment sorts displayed prices both ways after searches and refreshes', async t => {
+  const page = await open(t,{width:320});
+  await page.evaluate(()=>{
+    const orders=[null,20,0,109.95,20].map((total,i)=>({total,currency:'USD',number:String(i),buyer:'client-'+i,
+      soldAt:`2026-12-0${i+1}T20:00:00Z`,items:[{title:i===3?'Gold watch':'Ring',quantity:1}]}));
+    supabase.functions={invoke:async()=>({data:{orders,checkedAt:new Date().toISOString()}})};
+  });
+  await page.locator('#payment-tab').click();
+  const sorted=()=>page.locator('.payment-buyer strong').allTextContents();
+  const sort=page.locator('#payment-sort');
+  await expect(page.locator('.payment-order')).toHaveCount(5);
+  await sort.selectOption({label:'Price high to low'});
+  assert.deepEqual(await sorted(),['client-3','client-1','client-4','client-2','client-0']);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.locator('#payment-search').fill('Ring');
+  await sort.selectOption('price_asc');
+  await page.locator('#payment-refresh').click();
+  await expect(page.locator('#payment-refresh')).toBeEnabled();
+  assert.deepEqual(await sorted(),['client-2','client-1','client-4','client-0']);
+  await page.locator('#payment-search').fill('');
+  await sort.selectOption('oldest');
+  assert.deepEqual(await sorted(),['client-0','client-1','client-2','client-3','client-4']);
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
 test('unpaid overnight sales, team notes, receipt capture and tagged PDF on phone and desktop', async t => {
   const page = await open(t);
   await page.clock.setFixedTime(new Date("2026-12-19T20:30:00Z"));
