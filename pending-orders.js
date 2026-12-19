@@ -459,8 +459,12 @@ function startOrderDeadlineUpdates() {
 
 function setStatus(message = "", type = "info") {
   if ($("piece-status")) {
-    $("piece-status").textContent = inPieceMode() ? message : "";
+    const waiting = state.pieceScans.length - 1;
+    const hint = waiting > 0 && type === "error" ? ` Press Clear to continue with ${waiting} waiting.` : "";
+    $("piece-status").textContent = inPieceMode() ? message + hint : "";
     $("piece-status").classList.toggle("is-error", type === "error");
+    $("piece-status").classList.toggle("is-success", type === "success");
+    $("piece-clear-scan")?.classList.toggle("has-queue", waiting > 0);
   }
   const el = $("fulfill-status");
   if (!el) return;
@@ -7997,8 +8001,9 @@ async function searchInventoryItems(queuedTerm = "", { preview = false } = {}) {
     }
     // A keyword lookup is editable, even after Find or Enter. Keep a submitted
     // scan in front only if more scans arrived while we waited for its result.
-    if (!preview && state.pieceScans.length === 1 && !$("item-scan").value) {
+    if (!preview && state.pieceScans.length === 1) {
       state.pieceScans.shift();
+      if ($("item-scan").value.trim()) return scheduleItemSearch();
       $("item-scan").value = term;
       if (document.activeElement === $("item-scan")) $("item-scan").select();
     }
@@ -8067,6 +8072,7 @@ async function loadStockRowsForItem(itemId, { barcode = false } = {}) {
   if (error) {
     state.stockRows = [];
     renderLocationResults([], "Could not verify available stock. Try scanning again.");
+    if (inPieceMode()) return reportPieceStockFailure(error.message || "Could not verify available stock.");
     return setStatus(error.message || "Could not load source locations.", "error");
   }
   state.stockRows = (data || [])
@@ -8078,9 +8084,14 @@ async function loadStockRowsForItem(itemId, { barcode = false } = {}) {
       return { ...row, quantity: getSourceQuantityForStaging(row, lineId) - (scanned?.qty || 0) };
     })
     .filter(row => row.quantity > 0);
-  const noStock = `No available stock at ${storeName}. ` + (inPieceMode() ? "Clear this scan and check the source." : "Check the source or use Stage Without Inventory.");
-  renderLocationResults(state.stockRows, noStock);
-  if (!state.stockRows.length) return setStatus(noStock, "error");
+  const noStock = `No available stock at ${storeName}.`;
+  if (!state.stockRows.length && inPieceMode()) {
+    renderLocationResults([], "");
+    return reportPieceStockFailure(noStock);
+  }
+  const stockMessage = `${noStock} Check the source or use Stage Without Inventory.`;
+  renderLocationResults(state.stockRows, stockMessage);
+  if (!state.stockRows.length) return setStatus(stockMessage, "error");
   if (state.stockRows.length === 1) return selectStockRow(state.stockRows[0], { automatic: true });
   if (inPieceMode() && barcode) {
     const packed = (state.stagedFulfillments.get(lineId)?.pieces || []).filter(piece => piece.item.id === itemId);
@@ -8089,6 +8100,16 @@ async function loadStockRowsForItem(itemId, { barcode = false } = {}) {
   }
   setStatus(`${state.stockRows.length} sources in ${storeName}. Scan the location or bag label, or choose one.`, "info");
   setTimeout(() => { if (generation === state.inventoryLookupGeneration) $("location-scan")?.focus(); }, 80);
+}
+
+function reportPieceStockFailure(message) {
+  // Keep the failed item visible and block review until it is cleared or
+  // replaced. A later submitted barcode must wait for explicit acknowledgement.
+  if (state.pieceScans.length > 1) return setStatus(`${message} Nothing added.`, "error");
+  state.pieceScans.shift();
+  if ($("item-scan").value.trim()) return scheduleItemSearch();
+  setStatus(`${message} Nothing added. Scan or search again.`, "error");
+  if (!isMobilePendingOrderLayout()) $("item-scan").focus({preventScroll:true});
 }
 
 function invalidateInventoryLookup({ keepScans = false } = {}) {
@@ -8249,7 +8270,7 @@ function addScannedPiece(row) {
   if (qty > available) return setStatus(`Only ${available} available at that source. Clear this scan or choose another source.`, "error");
   const next = {item, row, qty};
   savePieces(previous ? pieces.map(p => p === previous ? next : p) : [...pieces, next]);
-  setStatus(`${item.title} · Qty ${qty} at ${row.location_name || row.location_code || "selected source"}.`);
+  setStatus(`✓ Added ${item.title || item.barcode || "item"} · Qty ${qty} at ${row.location_name || row.location_code || "selected source"}.`, "success");
   clearPieceScan({ added: true });
   const list = $("piece-list");
   const changed = list.children[previous ? pieces.indexOf(previous) : pieces.length];

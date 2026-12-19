@@ -158,6 +158,67 @@ test('repeat scans reuse a chosen source on this line and stay within available 
  assert.equal(await p.locator('#piece-source-slot #checkout-source').count(),0);
 });
 
+for (const failure of ['out of stock','stock request failed']) test(`multi-item recovery after ${failure} accepts keywords and another scan without Clear`,async t=>{
+  const p=await open(t,{width:390});
+  p.setDefaultTimeout(4000);
+  await p.locator('#multi-item-mode').click();
+  await scan(p);
+  await p.locator('.piece-row').waitFor();
+  await p.evaluate(failure=>{
+    if(failure==='out of stock')rows[0].quantity=1;
+    else sourceError=true;
+  },failure);
+  await scan(p);
+  await p.locator('#piece-status.is-error').waitFor();
+  assert.equal(await p.locator('#piece-count').innerText(),'1 piece');
+  assert.match(await p.locator('#piece-status').innerText(),/Nothing added/);
+  await p.locator('#piece-done').click();
+  assert.equal(await p.evaluate(()=>state.selectedLine.id),'line-a');
+  assert.match(await p.locator('#piece-status').innerText(),/clear this scan/);
+  await p.evaluate(()=>{sourceError=false;rows[0].quantity=5;exact=false;});
+  await p.locator('#item-scan').fill('watch');
+  await p.locator('.piece-add').waitFor();
+  await p.locator('.piece-add').click();
+  await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='2 pieces');
+  await p.evaluate(()=>exact=true);
+  await scan(p);
+  await p.waitForFunction(()=>document.querySelector('#piece-count').textContent==='3 pieces');
+  assert.match(await p.locator('#piece-status').innerText(),/Added.*Qty 3/);
+  assert.equal(await p.evaluate(()=>stockQuantity),5);
+});
+
+test('multi-item recovery searches text typed during a failed stock check',async t=>{
+  const p=await open(t);
+  p.setDefaultTimeout(6000);
+  await p.locator('#multi-item-mode').click();
+  await p.evaluate(()=>{rows=[];sourceDelay=500;});
+  await scan(p);
+  await p.waitForFunction(()=>calls.some(c=>c.name==='get_pending_checkout_stock'));
+  await p.evaluate(()=>exact=false);
+  await p.locator('#item-scan').fill('watch');
+  await p.locator('.piece-add').waitFor();
+  assert.equal(await p.locator('#item-scan').inputValue(),'watch');
+  assert.equal(await p.locator('.piece-row').count(),0);
+});
+
+test('multi-item recovery keeps the next submitted scan and exposes Clear after a missed match',async t=>{
+  const p=await open(t);
+  p.setDefaultTimeout(4000);
+  await p.locator('#multi-item-mode').click();
+  await p.evaluate(()=>{lookupDelay=650;matches=[];});
+  await scan(p,'MISS');
+  await p.waitForFunction(()=>calls.some(c=>c.args?._term==='MISS'));
+  await p.evaluate(()=>matches=[item]);
+  await scan(p);
+  await p.locator('#piece-status.is-error').waitFor();
+  assert.match(await p.locator('#piece-status').innerText(),/Clear.*1 waiting/);
+  assert.equal(await p.locator('#piece-clear-scan').isVisible(),true);
+  await p.locator('#piece-clear-scan').click();
+  await p.locator('.piece-row').waitFor();
+  assert.equal(await p.locator('#piece-count').innerText(),'1 piece');
+  assert.equal(await p.evaluate(()=>state.pieceScans.length),0);
+});
+
 test('typing past a slow keyword search and clearing a failed lookup never stages an item',async t=>{
  const p=await open(t);
  p.setDefaultTimeout(6000);
