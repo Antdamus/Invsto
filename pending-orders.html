@@ -29,7 +29,7 @@
   <link rel="stylesheet" href="pending-buyer-refunds.css?v=20261029-timing">
   <link rel="stylesheet" href="ebay-hold-details.css?v=20261101s">
   <link rel="stylesheet" href="pending-queue-layout.css?v=20261219-sale-dates" />
-  <link rel="stylesheet" href="pending-payment.css?v=20261219-payment" />
+  <link rel="stylesheet" href="pending-payment.css?v=20261219-review" />
   <script src="order-certificates.js?v=20261011-work" defer></script>
 <link rel="stylesheet" href="shipping-label-scan.css?v=20261127">
 <script src="shipping-label-scan.js?v=20261127" defer></script>
@@ -174,7 +174,7 @@
         </div>
         <section id="payment-view" role="tabpanel" aria-labelledby="payment-tab" hidden>
           <div class="payment-heading">
-            <div><h1>Pending payment</h1><p>Review only. Confirm the order on eBay before releasing an item.</p></div>
+            <div><h1>Pending payment</h1><p>Notes and receipts follow each item when payment clears. Confirm on eBay before releasing stock.</p></div>
             <button id="payment-refresh" type="button" class="secondary-btn">Refresh</button>
           </div>
           <div class="payment-tools">
@@ -186,8 +186,37 @@
               </select>
             </label>
           </div>
+          <div class="payment-dates" role="group" aria-label="Filter unpaid orders by sale date">
+            <label for="payment-date" id="payment-date-label">Sale date · ET</label>
+            <input type="date" id="payment-date" placeholder="YYYY-MM-DD" autocomplete="off" />
+            <button type="button" id="payment-night" class="secondary-btn" aria-pressed="false"><span>Since last night</span><small>6 PM – 8 AM ET</small></button>
+            <button type="button" id="payment-clear" class="secondary-btn" aria-pressed="true">All dates</button>
+          </div>
+          <div id="payment-range" role="status"></div>
+          <div class="payment-report-tools">
+            <button type="button" id="payment-tagged" class="secondary-btn" aria-pressed="false">Tagged for PDF (0)</button>
+            <button type="button" id="payment-export" class="secondary-btn" disabled>Download PDF</button>
+            <small id="payment-scope"></small>
+          </div>
           <div class="payment-summary" role="status"><strong id="payment-count"></strong><span id="payment-status"></span></div>
+          <div id="payment-action-status" role="status"></div>
           <div id="payment-orders"></div>
+          <dialog id="payment-editor" aria-labelledby="payment-editor-title">
+            <div class="payment-heading"><h2 id="payment-editor-title">Notes &amp; receipts</h2><button type="button" class="secondary-btn" id="payment-close">Close</button></div>
+            <p id="payment-editor-item"></p>
+            <div id="payment-history"></div>
+            <form id="payment-form">
+              <label for="payment-note">Shared team note</label>
+              <textarea id="payment-note" maxlength="4000" rows="3" placeholder="Add a note or paste a receipt screenshot"></textarea>
+              <div class="payment-actions">
+                <button type="submit" id="payment-save" class="primary-btn">Save note</button>
+                <button type="button" id="payment-upload" class="secondary-btn">Upload receipt</button>
+                <input type="file" id="payment-file" accept="image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm" hidden />
+              </div>
+              <small>PNG, JPG, WebP, MP4, MOV or WebM · up to 500 MB</small>
+            </form>
+            <p id="payment-feedback" role="status"></p>
+          </dialog>
         </section>
         <section class="phone-queue-overview phone-only" aria-label="Queue overview">
           <div class="phone-queue-heading"><div><span class="eyebrow">Your queue</span><h1>Let’s get packing.</h1></div><button id="phone-packing-store" type="button"><i data-lucide="map-pin"></i><span>Select store</span><i data-lucide="chevron-down"></i></button></div>
@@ -404,7 +433,11 @@
               <output id="buyer-remaining-count" class="count-pill" aria-live="polite" aria-atomic="true">Loading...</output>
               <button id="phone-order-filters" type="button" class="phone-only secondary-btn" aria-expanded="false" aria-controls="queue-view-options"><i data-lucide="list-filter"></i><span>Filters</span></button>
             </div>
-            <div class="queue-sale-filters" role="group" aria-label="Filter by sale date">
+            <div class="queue-sale-filters" role="group" aria-label="Filter by sale date or payment date">
+              <select id="order-date-basis" aria-label="Filter orders by">
+                <option value="sale_date">Sold</option>
+                <option value="paid_on_date">Paid</option>
+              </select>
               <label for="order-sale-date-filter"><span id="sale-date-label">Sale date</span> · Eastern time</label>
               <input id="order-sale-date-filter" type="date" placeholder="YYYY-MM-DD" autocomplete="off" aria-describedby="queue-sale-filter-summary" />
               <button id="orders-since-last-night" type="button" class="secondary-btn" aria-pressed="false" aria-labelledby="overnight-label" aria-describedby="overnight-hours">
@@ -1497,8 +1530,9 @@
   <script src="pending-shipment-evidence.js?v=20261030-verified-completion"></script>
   <script src="ebay-hold-details.js?v=20261101u"></script>
   <script src="bulk-order-cancellation.js?v=20261203"></script>
-  <script src="pending-payment.js?v=20261219-payment"></script>
-  <script src="pending-orders.js?v=20261219-payment"></script>
+  <script src="pending-payment-report.js?v=20261219-review"></script>
+  <script src="pending-payment.js?v=20261219-review"></script>
+  <script src="pending-orders.js?v=20261219-review"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>

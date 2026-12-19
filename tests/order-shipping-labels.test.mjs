@@ -925,6 +925,14 @@ test('since last night spans only 6 PM to 8 AM Eastern across DST and rolls at E
   await expect(night).toHaveAttribute('aria-pressed','true');
   await expect(page.locator('#queue-sale-filter-summary')).toContainText('Mar 7, 6 PM – Mar 8, 8 AM ET');
   assert.deepEqual(await visibleIds(page),['cutoff','late','midnight','now']);
+  await page.locator('#order-date-basis').selectOption('paid_on_date');
+  await expect(page.locator('#queue-sale-filter-summary')).toContainText('Paid · Mar 7');
+  assert.deepEqual(await visibleIds(page),['paid','old-sale']);
+  assert.match(await page.evaluate(()=>orderTimeline(state.orders.find(l=>l.id==='old-sale'))),/Paid Mar 8.*1:00:00 AM EST/);
+  await page.setViewportSize({width:390,height:900});
+  await page.locator('.queue-sale-filters').screenshot({path:'test-results/review-paid-dates.png'});
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('#order-date-basis').selectOption('sale_date');
   await page.clock.setFixedTime(new Date('2026-03-09T02:00:00Z')); // March 8, 10 PM EDT
   await page.evaluate(()=>applyOrderFilters());
   assert.deepEqual(await visibleIds(page),['cutoff','late','midnight','now','last']);

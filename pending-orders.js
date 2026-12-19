@@ -244,7 +244,14 @@ function formatOrderDate(order, field) {
     return day + (field === "sale_date" || field === "paid_on_date" ? " · time not provided" : "");
   }
   return date.toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
-    ...(field === "ship_by_date" ? {timeZone: "America/Los_Angeles"} : {})});
+    ...(field === "ship_by_date" ? {timeZone: "America/Los_Angeles"} :
+      field === "paid_on_date" ? {timeZone: "America/New_York", second: "2-digit"} : {})});
+}
+
+function orderTimeline(line) {
+  const order = line.order || getOrderFromLine(line);
+  const created = `${getOrderCreatedLabel(line)} ${formatOrderCreatedDate(line)}`;
+  return order?.sale_date && order.paid_on_date ? `${created} · Paid ${formatOrderDate(order,"paid_on_date")}` : created;
 }
 
 function getGroupShipByOrder(group) {
@@ -3385,22 +3392,24 @@ function getOvernightSaleWindow(saleDate, now = new Date()) {
   return {startDay, endDay, now, label};
 }
 
-function filterPendingSales(lines, saleDate, overnight) {
+function matchesQueueDate(value, saleDate, overnight, dayOnly = false) {
+  if (!value) return false;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return false;
+  // A date-only CSV import has no reliable time for an overnight match.
+  if (dayOnly) return !overnight && date.toISOString().slice(0, 10) === saleDate;
+  const day = getEbayShippingDay(date, saleTimeZone);
+  if (!overnight) return day === saleDate;
+  if (date > overnight.now || (day !== overnight.startDay && day !== overnight.endDay)) return false;
+  const hour = Number(saleHour.format(date));
+  return day === overnight.startDay ? hour >= 18 : hour < 8;
+}
+
+function filterPendingSales(lines, saleDate, overnight, field = "sale_date") {
   return lines.filter(line => {
     if (!isOpenOrderLine(line)) return false;
     const order = line.order || getOrderFromLine(line);
-    if (!order?.sale_date) return false;
-    const sold = new Date(order.sale_date);
-    if (Number.isNaN(sold.getTime())) return false;
-    // A date-only CSV import has no reliable time for an overnight match.
-    if (getOrderDatePrecision(order, "sale_date") === "day") {
-      return !overnight && sold.toISOString().slice(0, 10) === saleDate;
-    }
-    const day = getEbayShippingDay(sold, saleTimeZone);
-    if (!overnight) return day === saleDate;
-    if (sold > overnight.now || (day !== overnight.startDay && day !== overnight.endDay)) return false;
-    const hour = Number(saleHour.format(sold));
-    return day === overnight.startDay ? hour >= 18 : hour < 8;
+    return order?.[field] && matchesQueueDate(order[field], saleDate, overnight, getOrderDatePrecision(order, field) === "day");
   });
 }
 
@@ -3427,14 +3436,17 @@ function renderSaleFilters(saleDate, overnight, createdDate, fulfilled) {
   if (!input) return;
   const night = $("orders-since-last-night");
   const all = $("all-sale-dates");
-  input.disabled = night.disabled = all.disabled = fulfilled;
+  const basis = $("order-date-basis");
+  const paid = basis.value === "paid_on_date";
+  basis.disabled = input.disabled = night.disabled = all.disabled = fulfilled;
   input.classList.toggle("is-active", Boolean(saleDate));
-  $("sale-date-label").textContent = overnight ? "Ending date" : "Sale date";
+  $("sale-date-label").textContent = overnight ? "Ending date" : paid ? "Payment date" : "Sale date";
   $("overnight-label").textContent = saleDate ? "Overnight" : "Since last night";
   night.title = saleDate ? "From 6 PM the previous evening to 8 AM on the selected date" : "From 6 PM yesterday to 8 AM today";
   night.setAttribute("aria-pressed", String(Boolean(overnight)));
   all.setAttribute("aria-pressed", String(!saleDate && !overnight && !createdDate));
-  const range = overnight?.label || (saleDate ? `Full day · ${saleDayLabel.format(new Date(saleDate))}, ${saleDate.slice(0,4)} ET` : "");
+  const period = overnight?.label || (saleDate ? `Full day · ${saleDayLabel.format(new Date(saleDate))}, ${saleDate.slice(0,4)} ET` : "");
+  const range = paid && period ? `Paid · ${period}` : period;
   const label = range || (createdDate ? `Earliest pending purchase · ${createdDate}` : "");
   $("queue-sale-filter-summary").textContent = label ? `Active · ${label}` : "";
   $("sale-results").hidden = !range;
@@ -3458,7 +3470,7 @@ function applyOrderFilters() {
   // Determine each customer's oldest pending purchase before other filters can narrow the group.
   if (createdDate) filtered = filterBuyersByEarliestPendingPurchase(filtered, createdDate);
   // Narrow the actual sales first so buyer searches and shipping filters cannot bring older items back.
-  if (saleDate || overnight) filtered = filterPendingSales(filtered, saleDate, overnight);
+  if (saleDate || overnight) filtered = filterPendingSales(filtered, saleDate, overnight, $("order-date-basis")?.value);
 
   if (isCancellationReviewMode(statusMode)) {
     filtered = keepBuyerGroups ? filterBuyerBundles(filtered, isActiveCancellationReviewLine) : filtered.filter(isActiveCancellationReviewLine);
@@ -5024,6 +5036,8 @@ function renderOrders(options = {}) {
         ${renderQueueShippingLabelMarker(attachmentGroups.get(group.key))}
         <span class="buyer-card-meta-pill buyer-card-receipt-pill ${receiptCoverageClass}" title="${escapeHtml(receiptCoverageTitle)}">${escapeHtml(receiptCoverageLabel)}</span>
         <span class="buyer-card-meta-pill buyer-card-date">Placed ${escapeHtml(formatGroupOrderDate(group, "sale_date"))}</span>
+        ${group.orderNumbers.size === 1 && group.lines[0]?.order?.paid_on_date
+          ? `<span class="buyer-card-meta-pill buyer-card-date">Paid ${escapeHtml(formatOrderDate(group.lines[0].order,"paid_on_date"))}</span>` : ""}
         <span class="buyer-card-meta-pill buyer-card-date">Ship by ${escapeHtml(formatGroupOrderDate(group, "ship_by_date"))}</span>
       </div>
       ${renderGroupHoldReasons(group.lines)}
@@ -5242,7 +5256,7 @@ function renderOrders(options = {}) {
         : order.ship_by_date
           ? `Due ${formatOrderDate(order, "ship_by_date")}`
           : "No ship-by date";
-      const lineCreatedLabel = `${getOrderCreatedLabel(line)} ${formatOrderCreatedDate(line)}`;
+      const lineCreatedLabel = orderTimeline(line);
       const lineCustomerName = getOrderCustomerName(order);
       const lineBuyerUsername = String(order.buyer_username || "").trim();
       const assignedLineTask = getVisibleOrderTaskForLine(line);
@@ -5706,7 +5720,7 @@ function renderSelectedOrder() {
   const buyerClause = customerName
     ? `Buyer: ${order.buyer_username || "unknown"} - Customer: ${customerName}`
     : `Buyer: ${order.buyer_username || "unknown"}`;
-  $("selected-order-subtitle").textContent = `${line.item_title || "Untitled item"} - ${buyerClause} - ${getOrderCreatedLabel(line)} ${formatOrderCreatedDate(line)} - Remaining: ${getRemainingLineQuantity(line)} of ${Number(line.quantity || 0)} - Ship by ${formatOrderDate(order, "ship_by_date")}`;
+  $("selected-order-subtitle").textContent = `${line.item_title || "Untitled item"} - ${buyerClause} - ${orderTimeline(line)} - Remaining: ${getRemainingLineQuantity(line)} of ${Number(line.quantity || 0)} - Ship by ${formatOrderDate(order, "ship_by_date")}`;
   $("selected-order-status").textContent = line.line_status || "pending";
   renderSelectedOrderTaskAssignment();
   $("cancel-pending-order")?.toggleAttribute("disabled", !isOpenOrderLine(line));
@@ -13164,6 +13178,8 @@ async function saveLineNote() {
 }
 
 async function attachVideoReceiptPhotoToPendingLine(payload = {}) {
+  const review = await window.PendingPayments?.capture?.(payload);
+  if (review) return review;
   const startedAt = nowMs();
   const metadata = payload.metadata || {};
   const screenshot = payload.screenshot || {};
@@ -13808,6 +13824,7 @@ function setupListeners() {
     input?.addEventListener(input.type === "text" ? "input" : "change", changeSaleFilter);
   }
   $("orders-since-last-night")?.addEventListener("click", changeSaleFilter);
+  $("order-date-basis")?.addEventListener("change", changeSaleFilter);
   $("all-sale-dates")?.addEventListener("click", () => clearOrderCreatedDateFilter());
   $("clear-sale-results")?.addEventListener("click", () => clearOrderCreatedDateFilter());
   $("clear-order-created-date-filter")?.addEventListener("click", () => clearOrderCreatedDateFilter());

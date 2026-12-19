@@ -32,6 +32,7 @@ async function open(t, {width = 390, admin = false} = {}) {
   const errors = []; page.on('pageerror', e => errors.push(e.message)); t.after(() => assert.deepEqual(errors, []));
   await page.goto(origin + '/pending-orders.html');
   await page.addScriptTag({url: origin + '/live-sales-report-finances.js'});
+  await page.addScriptTag({url: origin + '/pending-payment-report.js'});
   await page.addScriptTag({url: origin + '/pending-payment.js'});
   await page.addScriptTag({url: origin + '/pending-orders.js'});
   await page.evaluate(admin => {
@@ -40,7 +41,7 @@ async function open(t, {width = 390, admin = false} = {}) {
     isAdminUser = () => admin;
     state.stores = [{id: 'main', name: 'Main Store'}]; state.checkoutStoreId = 'main';
     window.databaseWrites = [];
-    window.supabase = {rpc: (name, args) => {if (name === 'list_pending_customer_task_notes') return {range: async () => ({data: []})}; databaseWrites.push({name, args}); throw Error('Unexpected write');}};
+    window.supabase = {rpc: (name, args) => {if (name === 'payment_reviews') return {data:[]}; if (name === 'list_pending_customer_task_notes') return {range: async () => ({data: []})}; databaseWrites.push({name, args}); throw Error('Unexpected write');}};
     const note = 'Missing the silver bracelet.\nThe gold chain is ready in tray 4. Check the clasp before packing.';
     state.orders = Array.from({length: 8}, (_, i) => ({
       id: `line-${i}`, order_id: `order-${i}`, item_title: i === 0 ? 'Sterling silver bracelet with a heart charm' : 'Gold chain, 18 inch',
@@ -216,6 +217,106 @@ test('filters work, navigation opens, and desktop restores the original tools', 
   await expect(page.locator('.phone-orders-header')).toBeHidden();
   await expect(page.locator('.buyer-card-note-details')).toBeHidden();
   await expect(page.locator('#phone-checkout-dock')).toBeHidden();
+});
+
+test('unpaid overnight sales, team notes, receipt capture and tagged PDF on phone and desktop', async t => {
+  const page = await open(t);
+  await page.clock.setFixedTime(new Date("2026-12-19T20:30:00Z"));
+  await page.evaluate(() => {
+    const times = ["2026-12-18T22:59:59Z","2026-12-18T23:00:00Z","2026-12-19T12:59:59Z","2026-12-19T13:00:00Z"];
+    const orders = times.map((soldAt,i) => ({
+      buyer:"Repeat buyer", number:"123456789012-1234567890123"+i, soldAt, total:80, currency:"USD",
+      items:[{ref:"123456789012-1234567890123"+i,itemNumber:"123456789012",transactionId:"1234567890123"+i,
+        title:"007 · Gold watch — as seen on screen "+i,quantity:1,sku:"TAG-"+i}]
+    }));
+    window.records = orders.map(o => ({ref:o.number,unpaid_order:o.number,buyer:o.buyer,sold_at:o.soldAt,
+      amount:o.total,currency:o.currency,quantity:1,title:o.items[0].title,sku:o.items[0].sku,
+      item_number:o.items[0].itemNumber,event_id:"123",tagged:false,entries:[]}));
+    window.OGVideoReceipts = {open:(_,options) => window.video=options};
+    supabase.functions = {invoke:async () => ({data:{orders:orders.filter((_,i)=>!records[i].paid_order),checkedAt:new Date().toISOString()}})};
+    const files = new Map();
+    supabase.storage = {from:() => ({
+      upload:async (path,blob) => {files.set(path,blob);return {};},
+      createSignedUrl:async path=>({data:{signedUrl:URL.createObjectURL(files.get(path))}}),
+      download:async path => ({data:files.get(path)})
+    })};
+    const other = supabase.rpc;
+    supabase.rpc = (name,args) => {
+      if(name==="payment_reviews") return {data:structuredClone(records.filter(r=>r.tagged||args._refs.includes(r.ref)))};
+      if(name!=="save_payment_review") return other(name,args);
+      const r = records.find(r=>r.ref===args._ref);
+      if("_tagged" in args) r.tagged=args._tagged;
+      else r.entries.push({note:args._note,media_path:args._media_path,mime:args._media_path?"image/png":null,
+        email:"worker@example.test",created_at:new Date().toISOString()});
+      return {};
+    };
+  });
+  await page.locator("#payment-tab").click();
+  const orders=page.locator(".payment-order");
+  await expect(orders).toHaveCount(4);
+  await page.locator("#payment-night").click();
+  await expect(page.locator("#payment-range")).toContainText("Dec 18, 6 PM – Dec 19, 8 AM ET");
+  await expect(orders).toHaveCount(2);
+  await expect(orders.first()).toContainText("TAG-1");
+  await expect(orders.last()).toContainText("TAG-2");
+  await page.locator("#payment-date").fill("2026-12-18");
+  await expect(orders).toHaveCount(0);
+  await page.locator("#payment-date").fill("2026-12-19");
+  await orders.first().locator('[data-action=open]').click();
+  assert.equal(await page.evaluate(()=>video.transactionId),"12345678901231");
+  assert.match(await page.evaluate(()=>video.url),/selectedItemId=123456789012/);
+  await orders.first().locator('[data-action=notes]').click();
+  await page.locator("#payment-note").fill("Check tray 4 · Pérez <b>watch</b>");
+  await page.locator("#payment-save").click();
+  await expect(page.locator("#payment-history")).toContainText("<b>watch</b>");
+  await page.locator("#payment-close").click();
+  await orders.first().locator('[data-action=tag]').click();
+  await expect(page.locator("#payment-tagged")).toHaveText("Tagged for PDF (1)");
+  await page.evaluate(async () => {
+    const c=document.createElement('canvas'); c.width=360; c.height=160;
+    const g=c.getContext("2d"); g.fillStyle="#f4d18d"; g.fillRect(0,0,360,160); g.fillStyle="#202521"; g.font="22px Arial"; g.fillText("Video receipt · watch",50,80);
+    const payload={metadata:{itemNumber:"123456789012"}, screenshot:{dataUrl:c.toDataURL()}};
+    let rejected=false;
+    try {await attachVideoReceiptPhotoToPendingLine(payload);} catch { rejected=true; }
+    if (!rejected) throw Error("Ambiguous receipt accepted");
+    payload.metadata.orderNumber=video.orderNumber;
+    await attachVideoReceiptPhotoToPendingLine(payload);
+  });
+  await page.locator("#payment-refresh").click();
+  await expect(orders.first()).toContainText("Receipts (1)");
+  await expect(orders.last()).toContainText("Notes (0)");
+  for (const width of [1440,768,320,390]) {
+    await page.setViewportSize({width,height:1000});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await page.screenshot({path:`test-results/review-${width}.png`});
+  }
+  await orders.first().locator('[data-action=receipts]').click();
+  await expect(page.locator("#payment-history img")).toBeVisible();
+  await page.locator("#payment-editor").screenshot({path:'test-results/review-dialog.png'});
+  await page.locator("#payment-close").click();
+  await page.evaluate(()=>{
+    Object.assign(records[1],{paid_order:"16-15429-83826",paid_at:"2026-12-19T10:04:23Z"});
+    records[1].entries.push({...records[1].entries[0],note:"✓ Checked\n"+"test ".repeat(770)});
+  });
+  await page.locator("#payment-refresh").click();
+  await expect(orders).toHaveCount(1);
+  await page.locator("#payment-tagged").click();
+  await expect(orders.first()).toContainText("16-15429-83826");
+  await expect(orders.first()).toContainText("5:04:23 AM ET");
+  const downloading=page.waitForEvent("download",{timeout:10000});
+  await page.locator("#payment-export").click();
+  const pdf=await downloading;
+  assert.match(pdf.suggestedFilename(),/ebay-payment-review-2026-12-19.pdf/);
+  const path="test-results/payment-review.pdf";
+  await pdf.saveAs(path);
+  const bytes=await readFile(path);
+  assert.equal(bytes.toString("ascii",0,5),"%PDF-");
+  assert.ok(await page.evaluate(async data=>(await PDFLib.PDFDocument.load(new Uint8Array(data))).getPageCount(),[...bytes])>1);
+  await orders.first().locator('[data-action=tag]').click();
+  await expect(orders).toHaveCount(0);
+  await expect(page.locator("#payment-export")).toBeDisabled();
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
 });
 
 test('Pending payment loads only on selection, stays separate from All open and clears stale results', async t => {

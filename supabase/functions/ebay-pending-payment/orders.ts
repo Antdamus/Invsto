@@ -29,8 +29,11 @@ function pendingOrder(order: Row, seller: string) {
   const items = transactions.map(t => {
     const quantity = Number(t.QuantityPurchased);
     if (!Number.isSafeInteger(quantity) || quantity < 1) throw Error("Invalid eBay quantity.");
+    const itemNumber = text(t.Item?.ItemID);
+    const transactionId = text(t.TransactionID);
     return {
-      itemNumber: text(t.Item?.ItemID),
+      itemNumber, transactionId,
+      ref: /^\d{6,20}$/.test(itemNumber) && /^\d{1,20}$/.test(transactionId) ? itemNumber + "-" + transactionId : "",
       title: text(t.Item?.Title) || text(t.Variation?.VariationTitle) || "eBay item",
       sku: text(t.Variation?.SKU) || text(t.Item?.SKU),
       quantity
@@ -46,18 +49,52 @@ function pendingOrder(order: Row, seller: string) {
   };
 }
 
+function response(xml: string) {
+  if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) throw Error("Invalid eBay response.");
+  const result = parser.parse(xml).GetOrdersResponse;
+  if (!["Success","Warning"].includes(result?.Ack)) {
+    const code = text(array(result?.Errors)[0]?.ErrorCode);
+    throw Error(/^\d{1,10}$/.test(code) ? `Trading ${code}` : "eBay order lookup failed.");
+  }
+  return result;
+}
+
+export function paidRequest(refs: string[], credentials: string) {
+  if (!refs.length || refs.length > 20 || refs.some(ref => !/^\d{6,20}-\d{1,20}$/.test(ref))) throw Error("Invalid order reference.");
+  return `<GetOrdersRequest xmlns="urn:ebay:apis:eBLBaseComponents">${credentials}
+    <OrderIDArray>${refs.map(ref => `<OrderID>${ref}</OrderID>`).join("")}</OrderIDArray>
+    <OrderRole>Seller</OrderRole><DetailLevel>ReturnAll</DetailLevel></GetOrdersRequest>`;
+}
+
+// Fulfillment lineItemId differs from Trading TransactionID. Resolve the
+// original transaction through eBay before looking up a local paid line.
+export function paidMatches(xml: string, refs: string[], seller: string) {
+  const matches: {ref:string, number:string, paidAt:string|null}[] = [];
+  for (const order of array(response(xml).OrderArray?.Order)) {
+    if (text(order.SellerUserID).toLowerCase() !== seller.toLowerCase()) throw Error("Unexpected eBay seller.");
+    const number = text(order.OrderID);
+    if (!/^\d{2}-\d{5}-\d{5}$/.test(number) || order.OrderStatus !== "Completed"
+      || !["","NotApplicable","None"].includes(text(order.CancelStatus)) || order.RefundArray?.Refund) continue;
+    const lines = array(order.TransactionArray?.Transaction);
+    for (const line of lines) {
+      const item = text(line.Item?.ItemID);
+      const ref = item + "-" + text(line.TransactionID);
+      if (!refs.includes(ref) || (line.OrderLineItemID && text(line.OrderLineItemID) !== ref)
+        || !["","NotApplicable","None"].includes(text(line.Status?.CancelStatus))
+        || lines.filter(l => text(l.Item?.ItemID) === item).length !== 1) continue;
+      const paid = Date.parse(order.PaidTime);
+      matches.push({ref, number, paidAt:Number.isFinite(paid) ? new Date(paid).toISOString() : null});
+    }
+  }
+  return matches.filter(m => matches.filter(other => m.ref === other.ref).length === 1);
+}
+
 export async function loadPendingOrders(read: (page: number) => Promise<string>, seller: string) {
   const orders = [];
   const seen = new Set<string>();
   let expected = -1;
   for (let page = 1; page <= 50; page++) {
-    const xml = await read(page);
-    if (/<!DOCTYPE/i.test(xml) || XMLValidator.validate(xml) !== true) throw Error("Invalid eBay response.");
-    const result = parser.parse(xml).GetOrdersResponse;
-    if (!["Success","Warning"].includes(result?.Ack)) {
-      const code = text(array(result?.Errors)[0]?.ErrorCode);
-      throw Error(/^\d{1,10}$/.test(code) ? `Trading ${code}` : "eBay order lookup failed.");
-    }
+    const result = response(await read(page));
     const rows = array(result.OrderArray?.Order);
     const total = Number(result.PaginationResult?.TotalNumberOfEntries);
     if (!Number.isSafeInteger(total) || total < 0 || (page > 1 && expected !== total)) break;

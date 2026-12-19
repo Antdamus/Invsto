@@ -1,0 +1,83 @@
+import {PGlite} from '@electric-sql/pglite';
+import {readFile} from 'node:fs/promises';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+
+test('private unpaid notes and receipt follow one confirmed line once and remain tagged for the report', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const query = async sql => (await db.query(sql)).rows;
+  const value = async sql => (await query('select ' + sql + ' as value'))[0].value;
+  const ref = '001234567890-98765432101';
+  const actor = '10000000-0000-0000-0000-000000000001';
+  const receipt = '20000000-0000-0000-0000-000000000002';
+  const path = `payment-reviews/${ref}/${actor}/${receipt}.png`;
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role;
+    create schema auth; create schema storage; create schema net;
+    create function auth.uid() returns uuid language sql as $$select '${actor}'::uuid$$;
+    create function auth.jwt() returns jsonb language sql as $$select '{"email":"packing@test.example"}'::jsonb$$;
+    create function public.can_manage_inventory() returns boolean language sql as $$select current_setting('test.staff')='yes'$$;
+    create function net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds int) returns int language sql as $$select 1$$;
+    create table storage.objects(bucket_id text,name text,owner_id text,metadata jsonb);
+    create table ebay_live_attempts(listing_id text,event_id text);
+    create table ebay_orders(id uuid default gen_random_uuid(),order_number text,raw_payload jsonb,status text,paid_on_date timestamptz);
+    create table ebay_order_lines(id uuid primary key default gen_random_uuid(),order_id uuid,item_number text,item_title text,quantity int,line_status text);
+    create table ebay_order_tasks(id uuid default gen_random_uuid(), order_id uuid, order_line_ids uuid[],task_type text,title text,question text,status text,priority text,latest_note text,
+      latest_photo_count int,resolved_at timestamptz,resolved_by uuid,resolved_by_email text,created_by uuid,created_by_email text,metadata jsonb,created_at timestamptz,updated_at timestamptz);
+    create table ebay_order_task_events(task_id uuid,order_id uuid,action text,old_status text,new_status text,notes text,photo_attachments jsonb,
+      signed_by uuid,signed_by_email text,created_at timestamptz,payload jsonb);
+    set test.staff='no';
+  `);
+  const migration = await readFile(new URL('../supabase/migrations/20261219023000_pending_payment_reviews.sql', import.meta.url),'utf8');
+  await db.exec(migration.replace(/^select cron.schedule.*$/m,''));
+  await db.exec(`insert into ebay_payment_review_items(ref,unpaid_order,buyer,title,quantity,sold_at,last_seen)
+    values ('${ref}','original','buyer','Watch',2,now(),now());
+    insert into storage.objects values('order-evidence-photos','${path}','${actor}','{"mimetype":"image/png"}');
+    set role authenticated;`);
+  const read = `payment_reviews(array['${ref}'])`;
+  const save = `save_payment_review('${ref}',_id=>'${receipt}',_media_path=>'${path}')`;
+  await assert.rejects(value(read),/Inventory staff only/);
+  await assert.rejects(value(save),/Inventory staff only/);
+  await db.exec("set test.staff='yes'");
+  await assert.rejects(query('select * from ebay_payment_review_items'),/permission denied/);
+  await assert.rejects(value('dispatch_payment_reviews()'),/permission denied/);
+  await assert.rejects(value(save.replace('.png','.jpg')),/missing/);
+  await value(save);
+  await value(save);
+  await value(`save_payment_review('${ref}',_id=>gen_random_uuid(),_note=>'Keep in tray 2')`);
+  await value(`save_payment_review('${ref}',true)`);
+  assert.equal((await value(read))[0].entries.length,2);
+  await db.exec('reset role');
+  const order = '16-15429-83826';
+  const link = `link_paid_payment_review('${ref}','${order}','2026-12-04T12:59:23Z')`;
+  assert.equal(await value(link),false);
+  await db.exec(`insert into ebay_orders(order_number,raw_payload,status) values('${order}','{"orderPaymentStatus":"PENDING"}','pending');
+    insert into ebay_order_lines(order_id,item_number,item_title,quantity,line_status)
+      select id,'001234567890','Watch',2,'pending' from ebay_orders;`);
+  assert.equal(await value(link),false);
+  await db.exec(`update ebay_orders set raw_payload='{"orderPaymentStatus":"PAID"}';
+    insert into ebay_order_lines(order_id,item_number,item_title,quantity,line_status) select id,'001234567890','Ring',1,'pending' from ebay_orders;`);
+  assert.equal(await value(link),false);
+  await db.exec(`update ebay_order_lines set item_number='987654321000' where item_title='Ring'; select dispatch_payment_reviews();`);
+  const [{ticket}] = await query('select ticket from ebay_payment_review_items');
+  assert.ok(ticket);
+  assert.deepEqual(await query(`select claim_payment_reviews('${ticket}') as ref`),[{ref}]);
+  assert.deepEqual(await query(`select claim_payment_reviews('${ticket}')`),[]);
+  assert.equal(await value(link),true);
+  assert.equal(await value(link),false);
+  assert.equal((await query("select * from ebay_order_tasks where status='resolved' and metadata->>'hidden_from_task_board'='true'")).length,1);
+  const events = await query("select * from ebay_order_task_events");
+  assert.equal(events.length,2);
+  const [photo] = events.find(e=>e.photo_attachments.length).photo_attachments;
+  assert.equal(photo.path,path);
+  assert.equal(photo.metadata.source,'manual_video_receipt_screenshot');
+  assert.equal(events.find(e=>!e.photo_attachments.length).notes,'Keep in tray 2');
+  const [paid] = await value("payment_reviews('{}')");
+  assert.equal(paid.paid_order,order);
+  assert.equal(paid.paid_line_id,photo.order_line_ids[0]);
+  assert.equal(new Date(paid.paid_at).toISOString(),'2026-12-04T12:59:23.000Z');
+  assert.ok(paid.entries.every(e=>e.transferred_at));
+  await value(`save_payment_review('${ref}',false)`);
+  assert.deepEqual(await value("payment_reviews('{}')"),[]);
+});
