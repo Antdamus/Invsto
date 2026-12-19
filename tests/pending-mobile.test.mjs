@@ -217,6 +217,65 @@ test('filters work, navigation opens, and desktop restores the original tools', 
   await expect(page.locator('#phone-checkout-dock')).toBeHidden();
 });
 
+test('sale date and overnight filters stay visible and show the active range on phones and desktop', async t => {
+  const page = await open(t);
+  await page.clock.setFixedTime(new Date('2026-10-01T16:00:00Z'));
+  await page.evaluate(() => {
+    state.orders[0].order.sale_date = '2026-10-01T01:30:00Z';
+    state.orders[0].quantity = 3;
+    state.orders[0].fulfilled_quantity = 1;
+    applyOrderFilters();
+  });
+  const controls = page.locator('.queue-sale-filters');
+  const date = page.locator('#order-sale-date-filter');
+  const night = controls.locator('#orders-since-last-night');
+  const all = controls.getByRole('button', {name:'All dates'});
+  const status = controls.getByRole('status');
+  await expect(page.locator('#queue-view-options')).toBeHidden();
+  await expect(date).toBeVisible();
+  await expect(date).toHaveAccessibleName('Sale date · Eastern time');
+  await night.click();
+  await expect(night).toHaveAttribute('aria-pressed','true');
+  await expect(date).toHaveAccessibleName('Ending date · Eastern time');
+  await expect(status).toHaveText('Active · Sep 30, 6 PM – Oct 1, 8 AM ET');
+  await expect(page.locator('.buyer-order-card')).toHaveCount(1);
+  await expect(page.locator('.buyer-sale-preview')).toHaveText('2 × Sterling silver bracelet with a heart charm');
+  for (const width of [320, 390, 768, 1366, 1440]) {
+    await page.setViewportSize({width, height:900});
+    await expect(status).toBeVisible();
+    const boxes = await controls.locator('button,input').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    assert.ok(boxes.every(b => b.x >= 0 && b.right <= width && b.height >= 44), JSON.stringify(boxes));
+    assert.equal(await controls.evaluate(el => el.scrollWidth > el.clientWidth), false);
+    if ([320,390,1440].includes(width)) {
+      await controls.evaluate(el => el.scrollIntoView({block:'center'}));
+      await page.locator('.queue-controls').screenshot({path:`test-results/pending-sale-filters-${width}.png`});
+      await page.locator('#sale-results').evaluate(el => el.scrollIntoView({block:'center'}));
+      await page.locator('#sale-results').screenshot({path:`test-results/pending-sale-results-${width}.png`});
+    }
+  }
+  await expect(page.locator('#sale-results-count')).toHaveText('Sep 30, 6 PM – Oct 1, 8 AM ET · 2 items');
+  await page.locator('#refresh-orders').click();
+  await expect(night).toHaveAttribute('aria-pressed','true');
+  await date.fill('2026-09-30');
+  await expect(night).toHaveAccessibleName('Overnight');
+  await expect(status).toHaveText('Active · Sep 29, 6 PM – Sep 30, 8 AM ET');
+  await expect(page.locator('.buyer-order-card')).toHaveCount(0);
+  await page.locator('#clear-sale-results').click();
+  await expect(page.locator('#sale-results')).toBeHidden();
+  await date.fill('2026-10-01');
+  await expect(night).toHaveAttribute('aria-pressed','false');
+  await expect(status).toHaveText('Active · Full day · Oct 1, 2026 ET');
+  await expect(page.locator('.buyer-order-card')).toHaveCount(6);
+  await page.setViewportSize({width:390,height:900});
+  await controls.evaluate(el => el.scrollIntoView({block:'center'}));
+  await controls.screenshot({path:'test-results/pending-sale-date-phone.png'});
+  await all.click();
+  await expect(status).toBeHidden();
+  await expect(date).toHaveValue('');
+  await expect(page.locator('.buyer-order-card')).toHaveCount(7);
+  assert.deepEqual(await page.evaluate(() => databaseWrites), []);
+});
+
 test('packing queue keeps scanners inline, discloses financial filters and surfaces actions for selected lines', async t => {
   const page = await open(t, {width: 1440, admin: true});
   await page.addScriptTag({url: origin + '/barcode-scanner.js'});

@@ -812,7 +812,7 @@ test('CSV dates never display placeholder sale or due times, including opposite 
     const page=await open(t,db,false,zone);
     await page.evaluate(()=>{state.expandedBuyerKeys.add(getBuyerKey(lines[0]));renderOrders();});
     await expect(page.locator('.buyer-card-meta')).toContainText('Placed Oct 1 · time not provided');
-    await expect(page.locator('.buyer-card-meta')).toContainText('Ship Oct 5');
+    await expect(page.locator('.buyer-card-meta')).toContainText('Ship by Oct 5');
     await expect(page.locator('[data-line-id="line-a"]')).toContainText('Sale date Oct 1 · time not provided');
     assert.doesNotMatch(await page.locator('.buyer-card-meta').innerText(),/\d:\d{2}/);
     assert.doesNotMatch(await page.locator('[data-line-id="line-a"]').innerText(),/8:00|1:00/);
@@ -867,6 +867,90 @@ async function prepareDueGroups(page){
 }
 const aLines=['a-old','a-today','a-tomorrow','a-later','a-no-date'];
 const visibleIds=page=>page.evaluate(()=>state.filteredOrders.map(line=>line.id));
+
+test('sale date shows only matching pending sales, including new purchases from repeat buyers',async t=>{
+  const page=await open(t,database(),false,'America/Los_Angeles');
+  await prepareDueGroups(page);
+  const date=page.locator('#order-sale-date-filter'), earliest=page.locator('#order-created-date-filter');
+  await earliest.fill('2026-10-01');
+  await date.fill('2026-10-02');
+  await expect(earliest).toHaveValue('');
+  assert.deepEqual(await visibleIds(page),['a-today','a-tomorrow','b-later','c-later','d-tomorrow','unknown-later']);
+  await expect(page.locator('[data-buyer-key="client-a"] [data-line-id]')).toHaveCount(2);
+  await expect(page.locator('[data-buyer-key="client-b"] .buyer-sale-preview')).toHaveText('1 × Later watch');
+  await expect(page.locator('[data-buyer-key="client-b"] .buyer-sale-other')).toHaveText('1 other pending line outside this view');
+  await page.locator('#order-search').fill('today chain');
+  assert.deepEqual(await visibleIds(page),['a-today','a-tomorrow']);
+  await page.locator('[data-order-due-filter="today"]').last().click();
+  assert.deepEqual(await visibleIds(page),['a-today','a-tomorrow']);
+  await page.locator('#all-sale-dates').click();
+  assert.deepEqual(await visibleIds(page),aLines);
+  await expect(date).toHaveValue('');
+  await expect(page.locator('[data-order-due-filter="today"]').last()).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.buyer-sale-preview')).toHaveCount(0);
+  await date.fill('2026-10-02');
+  await earliest.fill('2026-10-01');
+  await expect(date).toHaveValue('');
+  assert.deepEqual(await visibleIds(page),aLines);
+});
+
+test('since last night spans only 6 PM to 8 AM Eastern across DST and rolls at Eastern midnight',async t=>{
+  const page=await open(t,database(),false,'America/Los_Angeles');
+  await page.clock.setFixedTime(new Date('2026-03-08T10:00:00Z')); // March 8, 6 AM EDT
+  await page.evaluate(()=>{
+    const sales=[
+      ['early','2026-03-07T22:59:59Z'], ['cutoff','2026-03-07T23:00:00Z'], // March 7, 6 PM EST
+      ['late','2026-03-08T04:59:59Z'], ['midnight','2026-03-08T05:00:00Z'],
+      ['today','2026-03-08T12:00:00Z','day'], ['yesterday','2026-03-07T12:00:00Z','day'],
+      ['paid',null,null,'2026-03-08T06:00:00Z'], ['import-only',null],
+      ['old-sale','2026-03-07T18:00:00Z',null,'2026-03-08T06:00:00Z'],
+      ['now','2026-03-08T10:00:00Z'], ['last','2026-03-08T11:59:59Z'], ['end','2026-03-08T12:00:00Z'],
+      ['lunch','2026-03-08T16:30:00Z'], ['evening','2026-03-08T22:00:00Z'],
+      ['cancelled','2026-03-08T07:00:00Z'], ['fulfilled','2026-03-08T07:00:00Z'],
+    ];
+    state.orders=sales.map(([id,sale_date,precision,paid_on_date])=>normalizeLine({
+      id,order_id:id,item_title:id,quantity:1,line_status:['cancelled','fulfilled'].includes(id)?id:'pending',
+      order:{id,order_number:id,buyer_username:'repeat',sale_date,paid_on_date,imported_at:'2026-03-08T06:00:00Z',
+        raw_payload:{date_precision:{sale_date:precision}}}
+    }));
+    state.selectedLine=null;applyOrderFilters();
+  });
+  const night=page.locator('#orders-since-last-night'), date=page.locator('#order-sale-date-filter');
+  await date.fill('2026-03-07');
+  assert.deepEqual(await visibleIds(page),['early','cutoff','late','yesterday','old-sale']);
+  await page.locator('#all-sale-dates').click();
+  await expect(night).toHaveAccessibleName('Since last night');
+  await night.click();
+  await expect(date).toHaveValue('');
+  await expect(night).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#queue-sale-filter-summary')).toContainText('Mar 7, 6 PM – Mar 8, 8 AM ET');
+  assert.deepEqual(await visibleIds(page),['cutoff','late','midnight','now']);
+  await page.clock.setFixedTime(new Date('2026-03-09T02:00:00Z')); // March 8, 10 PM EDT
+  await page.evaluate(()=>applyOrderFilters());
+  assert.deepEqual(await visibleIds(page),['cutoff','late','midnight','now','last']);
+  await page.clock.setFixedTime(new Date('2026-03-09T04:00:00Z'));
+  await page.evaluate(()=>refreshOrderDeadlines());
+  assert.deepEqual(await visibleIds(page),['evening']);
+  await night.click();
+  await expect(page.locator('#all-sale-dates')).toHaveAttribute('aria-pressed','true');
+  assert.equal((await visibleIds(page)).length,16);
+  await date.fill('2026-03-08');
+  await expect(night).toHaveAccessibleName('Overnight');
+  await night.click();
+  assert.deepEqual(await visibleIds(page),['cutoff','late','midnight','now','last']);
+  await expect(date).toHaveValue('2026-03-08');
+  await expect(page.locator('#sale-results-count')).toHaveText('Mar 7, 6 PM – Mar 8, 8 AM ET · 5 items');
+  await date.fill('2026-03-09');
+  assert.deepEqual(await visibleIds(page),['evening']);
+  await date.fill('2026-03-08');
+  await night.click();
+  assert.deepEqual(await visibleIds(page),['midnight','today','now','last','end','lunch','evening']);
+  await night.click();
+  await page.evaluate(()=>{$('order-status-filter').value='fulfilled';applyOrderFilters();});
+  await expect(night).toHaveAttribute('aria-pressed','false');
+  await expect(night).toBeDisabled();
+  await expect(date).toBeDisabled();
+});
 
 test('due filters match any pending item and retain every order for the same customer',async t=>{
   const page=await open(t,database());await prepareDueGroups(page);
@@ -925,9 +1009,9 @@ test('search and sale dates keep matching buyer bundles intact; finishing the ma
   assert.deepEqual(await visibleIds(page),aLines);
   await expect(page.locator('#buyer-remaining-count')).toHaveText('1 customer remaining');
   await page.setViewportSize({width:390,height:900});
-  assert.equal(await page.locator('.buyer-due-filters').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  assert.equal(await page.locator('.phone-queue-counts').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
-  await page.locator('.buyer-due-filters').screenshot({path:'test-results/pending-due-filters-phone.png'});
+  await page.locator('.phone-queue-counts').screenshot({path:'test-results/pending-due-filters-phone.png'});
   await page.setViewportSize({width:1440,height:950});
   await page.locator('.buyer-due-filters').screenshot({path:'test-results/pending-due-filters-desktop.png'});
 });
@@ -942,11 +1026,12 @@ test('earliest pending purchase dates retain whole customer groups and move forw
   await page.evaluate(()=>applyOrderFilters());
   await expect(date).toHaveValue('2026-10-01');
   await page.setViewportSize({width:390,height:900});
-  assert.equal(await page.locator('.buyer-due-filters').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await expect(page.locator('#queue-sale-filter-summary')).toContainText('Earliest pending purchase');
+  assert.equal(await page.locator('.queue-controls').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
-  await page.locator('.buyer-due-filters').screenshot({path:'test-results/pending-purchase-date-phone.png'});
+  await page.locator('.queue-controls').screenshot({path:'test-results/pending-purchase-date-phone.png'});
   await page.setViewportSize({width:1440,height:950});
-  await page.locator('.buyer-due-filters').screenshot({path:'test-results/pending-purchase-date-desktop.png'});
+  await page.locator('.queue-controls').screenshot({path:'test-results/pending-purchase-date-desktop.png'});
 
   await date.fill('2026-10-02');
   assert.deepEqual(await visibleIds(page),['c-closed','c-later','d-tomorrow','unknown-later'],

@@ -19,7 +19,7 @@ function fixture({watch=true}={}){
  document:{getElementById:id=>elements[id],querySelector:()=>null,querySelectorAll:selector=>selector==='[data-work-view]'?workButtons:[],addEventListener:(event,fn)=>listeners[event]=fn},
  window:{OGOrderWatches:{marked:()=>watch},scrollBy(){},addEventListener(){},setInterval(){}}};
  vm.runInNewContext(source,context);const api=context.window.OGPendingWork;api.start();
- const click=(dataset,id)=>listeners.click({target:{closest:()=>({dataset,id,hasAttribute:()=>false})},preventDefault(){},stopPropagation(){}});
+ const click=(dataset,id)=>listeners.click({target:{closest:selector=>selector==='[data-watch-filter]'&&!dataset.watchFilter?null:{dataset,id,hasAttribute:()=>false}},preventDefault(){},stopPropagation(){}});
  const load=async(data=[])=>{const promise=api.load(rows,{paint:false});reads.at(-1)({data});await promise;};
  return{api,load,reads,rows,click,elements,state:context.state,counts:()=>Object.fromEntries(workButtons.map(b=>[b.dataset.workView,b.counter.textContent]))};
 }

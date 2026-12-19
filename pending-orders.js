@@ -27,6 +27,7 @@ const state = {
   adminCloseoutScope: "selected",
   orderSort: "created_asc",
   orderDueFilter: "all",
+  overnightSales: false,
   pendingItemCandidate: null,
   itemSearchTimer: null,
   locationSearchTimer: null,
@@ -440,7 +441,8 @@ function getOrderUrgency(value, order = null, now = new Date()) {
 let orderDeadlineSignature = "";
 let orderDeadlineTimer = null;
 function getOrderDeadlineSignature() {
-  return JSON.stringify(state.orders.filter(isOpenOrderLine).map(line =>
+  const saleDay = state.overnightSales && !$("order-sale-date-filter")?.value ? getEbayShippingDay(new Date(), saleTimeZone) : "";
+  return saleDay + JSON.stringify(state.orders.filter(isOpenOrderLine).map(line =>
     [line.id, getOrderUrgency(line.order?.ship_by_date, line.order)?.level || ""]));
 }
 
@@ -3315,9 +3317,11 @@ function clearOrderSearch({ apply = true } = {}) {
 }
 
 function clearOrderCreatedDateFilter({ apply = true } = {}) {
-  const input = $("order-created-date-filter");
-  if (!input || !input.value) return;
-  input.value = "";
+  for (const id of ["order-created-date-filter", "order-sale-date-filter"]) {
+    const input = $(id);
+    if (input) input.value = "";
+  }
+  state.overnightSales = false;
   if (apply) applyOrderFilters();
 }
 
@@ -3352,6 +3356,47 @@ function filterBuyersByEarliestPendingPurchase(lines, purchaseDate) {
   return lines.filter(line => earliestDates.get(getBuyerKey(line)) === purchaseDate);
 }
 
+const saleTimeZone = "America/New_York";
+const saleHour = new Intl.DateTimeFormat("en-US", {timeZone: saleTimeZone, hour: "2-digit", hourCycle: "h23"});
+const saleDayLabel = new Intl.DateTimeFormat("en-US", {timeZone: "UTC", month: "short", day: "numeric"});
+
+function readQueueDate(id) {
+  const value = $(id)?.value || "";
+  // Some browsers render a date field as ordinary text.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : "";
+}
+
+function getOvernightSaleWindow(saleDate, now = new Date()) {
+  const endDay = saleDate || getEbayShippingDay(now, saleTimeZone);
+  // Subtract a calendar day, not 24 hours from the current instant across DST.
+  const previous = new Date(`${endDay}T12:00:00Z`);
+  previous.setUTCDate(previous.getUTCDate() - 1);
+  const startDay = previous.toISOString().slice(0, 10);
+  const label = `${saleDayLabel.format(previous)}, 6 PM – ${saleDayLabel.format(new Date(endDay))}, 8 AM ET`;
+  return {startDay, endDay, now, label};
+}
+
+function filterPendingSales(lines, saleDate, overnight) {
+  return lines.filter(line => {
+    if (!isOpenOrderLine(line)) return false;
+    const order = line.order || getOrderFromLine(line);
+    if (!order?.sale_date) return false;
+    const sold = new Date(order.sale_date);
+    if (Number.isNaN(sold.getTime())) return false;
+    // A date-only CSV import has no reliable time for an overnight match.
+    if (getOrderDatePrecision(order, "sale_date") === "day") {
+      return !overnight && sold.toISOString().slice(0, 10) === saleDate;
+    }
+    const day = getEbayShippingDay(sold, saleTimeZone);
+    if (!overnight) return day === saleDate;
+    if (sold > overnight.now || (day !== overnight.startDay && day !== overnight.endDay)) return false;
+    const hour = Number(saleHour.format(sold));
+    return day === overnight.startDay ? hour >= 18 : hour < 8;
+  });
+}
+
 function renderOrderDueFilters() {
   const fulfilled = $("order-status-filter")?.value === "fulfilled";
   if (fulfilled) {
@@ -3370,17 +3415,43 @@ function renderOrderDueFilters() {
   });
 }
 
+function renderSaleFilters(saleDate, overnight, createdDate, fulfilled) {
+  const input = $("order-sale-date-filter");
+  if (!input) return;
+  const night = $("orders-since-last-night");
+  const all = $("all-sale-dates");
+  input.disabled = night.disabled = all.disabled = fulfilled;
+  input.classList.toggle("is-active", Boolean(saleDate));
+  $("sale-date-label").textContent = overnight ? "Ending date" : "Sale date";
+  $("overnight-label").textContent = saleDate ? "Overnight" : "Since last night";
+  night.title = saleDate ? "From 6 PM the previous evening to 8 AM on the selected date" : "From 6 PM yesterday to 8 AM today";
+  night.setAttribute("aria-pressed", String(Boolean(overnight)));
+  all.setAttribute("aria-pressed", String(!saleDate && !overnight && !createdDate));
+  const range = overnight?.label || (saleDate ? `Full day · ${saleDayLabel.format(new Date(saleDate))}, ${saleDate.slice(0,4)} ET` : "");
+  const label = range || (createdDate ? `Earliest pending purchase · ${createdDate}` : "");
+  $("queue-sale-filter-summary").textContent = label ? `Active · ${label}` : "";
+  $("sale-results").hidden = !range;
+  if (range) {
+    const count = state.filteredOrders.reduce((total, line) => total + getRemainingLineQuantity(line), 0);
+    $("sale-results-count").textContent = `${range} · ${count.toLocaleString()} ${count === 1 ? "item" : "items"}`;
+  }
+}
+
 function applyOrderFilters() {
   const term = String($("order-search")?.value || "").trim().toLowerCase();
   const statusMode = $("order-status-filter")?.value || "pending";
   renderOrderDueFilters();
-  const createdDate = $("order-created-date-filter")?.value || "";
+  const createdDate = readQueueDate("order-created-date-filter");
+  const saleDate = readQueueDate("order-sale-date-filter");
+  const overnight = state.overnightSales ? getOvernightSaleWindow(saleDate) : null;
   const filterByDue = ["overdue", "today", "tomorrow"].includes(state.orderDueFilter);
   const keepBuyerGroups = Boolean(createdDate) || filterByDue;
   let filtered = [...state.orders];
 
   // Determine each customer's oldest pending purchase before other filters can narrow the group.
   if (createdDate) filtered = filterBuyersByEarliestPendingPurchase(filtered, createdDate);
+  // Narrow the actual sales first so buyer searches and shipping filters cannot bring older items back.
+  if (saleDate || overnight) filtered = filterPendingSales(filtered, saleDate, overnight);
 
   if (isCancellationReviewMode(statusMode)) {
     filtered = keepBuyerGroups ? filterBuyerBundles(filtered, isActiveCancellationReviewLine) : filtered.filter(isActiveCancellationReviewLine);
@@ -3409,6 +3480,7 @@ function applyOrderFilters() {
   renderQueueFinanceFilterCount();
 
   state.filteredOrders = window.OGPendingWork?.filter(filtered) || filtered;
+  renderSaleFilters(saleDate, overnight, createdDate, statusMode === "fulfilled");
   renderSummaryStrip();
   renderCancellationReviewIndicator();
   renderAdminOrderActions();
@@ -4772,6 +4844,14 @@ function bindCardToolDisclosures(container) {
   });
 }
 
+function renderSalePreview(group, buyerLines, expanded) {
+  const other = buyerLines.filter(isOpenOrderLine).length - group.pendingCount;
+  const items = expanded ? "" : `<ul class="buyer-sale-preview" aria-label="Items to pull">${group.lines.map(line =>
+    `<li><strong>${getRemainingLineQuantity(line)} ×</strong> ${escapeHtml(line.item_title || line.item_number || "Order item")}</li>`
+  ).join("")}</ul>`;
+  return items + (other > 0 ? `<small class="buyer-sale-other">${other} other pending ${other === 1 ? "line" : "lines"} outside this view</small>` : "");
+}
+
 function renderOrders(options = {}) {
   const startedAt = nowMs();
   const list = $("orders-list");
@@ -4801,6 +4881,7 @@ function renderOrders(options = {}) {
   if (!partial) state.orderRenderRunId = renderRunId;
 
   const groups = groupLinesByBuyer(state.filteredOrders);
+  const previewSales = state.overnightSales || readQueueDate("order-sale-date-filter");
   const attachmentGroups = new Map(groups.map(group => [group.key, []]));
   state.orders.forEach(line => attachmentGroups.get(getBuyerKey(line))?.push(line));
   groups.forEach(group => {if (!attachmentGroups.get(group.key).length) attachmentGroups.set(group.key, group.lines);});
@@ -4920,6 +5001,7 @@ function renderOrders(options = {}) {
           </button>
         </div>
       </div>
+      ${previewSales ? renderSalePreview(group, attachmentGroups.get(group.key), isExpanded) : ""}
       <div class="buyer-card-alerts">
         ${window.OGPendingBuyerRefunds?.badge?.(group.buyer) || ""}
         ${renderIssueBadgeMarkup(postOrderIssueStatus, "post-order-issue-pill")}
@@ -13657,7 +13739,7 @@ function setupListeners() {
   $("refresh-orders")?.addEventListener("click", async () => {
     clearEbayLaunchFilter({ apply: false });
     clearOrderSearch({ apply: false });
-    clearOrderCreatedDateFilter({ apply: false });
+    if ($("order-created-date-filter")?.value) clearOrderCreatedDateFilter({ apply: false });
     await loadOrders();
   });
   $("close-mobile-order-detail")?.addEventListener("click", closeMobileOrderDetail);
@@ -13699,10 +13781,26 @@ function setupListeners() {
     clearEbayLaunchFilter({ apply: false });
     await loadOrders();
   });
-  $("order-created-date-filter")?.addEventListener("change", () => {
+  function changeSaleFilter(event) {
+    const input = event.currentTarget;
+    if (input.id === "order-created-date-filter") {
+      $("order-sale-date-filter").value = "";
+      state.overnightSales = false;
+    } else {
+      $("order-created-date-filter").value = "";
+      if (input.id === "orders-since-last-night") state.overnightSales = !state.overnightSales;
+      else if (!input.value) state.overnightSales = false;
+    }
     clearEbayLaunchFilter({ apply: false });
     applyOrderFilters();
-  });
+  }
+  for (const id of ["order-created-date-filter", "order-sale-date-filter"]) {
+    const input = $(id);
+    input?.addEventListener(input.type === "text" ? "input" : "change", changeSaleFilter);
+  }
+  $("orders-since-last-night")?.addEventListener("click", changeSaleFilter);
+  $("all-sale-dates")?.addEventListener("click", () => clearOrderCreatedDateFilter());
+  $("clear-sale-results")?.addEventListener("click", () => clearOrderCreatedDateFilter());
   $("clear-order-created-date-filter")?.addEventListener("click", () => clearOrderCreatedDateFilter());
   $("order-sort")?.addEventListener("change", (event) => {
     state.orderSort = event.target.value;
