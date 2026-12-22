@@ -1,7 +1,8 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { runServiceTriage } from "../_shared/ebay-service-triage.ts";
 
 type JsonRecord = Record<string, unknown>;
-type ServiceClient = ReturnType<typeof createClient>;
+type ServiceClient = ReturnType<typeof createClient<any>>;
 type PublicKeyCacheEntry = { key: CryptoKey | null; spkiBytes: Uint8Array; expiresAt: number };
 type P256Point = { x: bigint; y: bigint } | null;
 
@@ -352,7 +353,7 @@ async function verifyEbaySignature(signatureHeader: string | null, rawBody: stri
         verified = await crypto.subtle.verify(
           { name: "ECDSA", hash: "SHA-1" },
           publicKey.key,
-          signature,
+          new Uint8Array(signature),
           new TextEncoder().encode(rawBody),
         );
       } catch (error) {
@@ -446,7 +447,7 @@ async function insertNotification(options: {
   }
 
   console.warn("[ebay-message-notification] notification insert failed", error.message);
-  return data?.id || null;
+  return null;
 }
 
 async function updateNotification(options: {
@@ -547,10 +548,20 @@ async function requestTargetedSync(fields: {ebayConversationId: string | null; c
   return payload as JsonRecord;
 }
 
+function startServiceTriage(supabase: ServiceClient, conversationId: string | null = null) {
+  // Only verified provider events and the one-use recovery lease get here.
+  // No caller-supplied recipient, classification or text enters the worker.
+  const runtime = (globalThis as typeof globalThis & { EdgeRuntime?: { waitUntil(job: Promise<void>): void } }).EdgeRuntime;
+  const job = runServiceTriage(supabase, conversationId);
+  if (runtime) runtime.waitUntil(job);
+  return runtime ? Promise.resolve() : job;
+}
+
 async function runMessageRecovery(supabase: ServiceClient, token: string) {
   if (!/^[0-9a-f-]{36}$/i.test(token)) return json(403, {ok:false,error:"invalid_recovery_token"});
   const {data: work, error} = await supabase.rpc("claim_ebay_message_recovery", {_token:token});
   if (error || !work) return json(403, {ok:false,error:"invalid_recovery_token"});
+  await startServiceTriage(supabase);
   const started = Date.now();
   const failures: string[] = [];
   let discovery: JsonRecord | null = null;
@@ -685,6 +696,9 @@ Deno.serve(async (req) => {
   try {
     await updateNotification({ supabase, id: notificationId, status: "sync_requested" });
     const syncResponse = await requestTargetedSync(fields);
+    if (signature.verified && fields.conversationType !== "FROM_EBAY") {
+      await startServiceTriage(supabase, fields.ebayConversationId);
+    }
     await updateNotification({
       supabase,
       id: notificationId,
@@ -705,7 +719,9 @@ Deno.serve(async (req) => {
         signature_verified: signature.verified,
         sync_run_id: text(syncResponse?.runId) || null,
         sync_response: syncResponse || {},
+        service_triage_requested: signature.verified && fields.conversationType !== "FROM_EBAY",
         safety: {
+          scope: "notification_sync_only",
           ebay_mutation_performed: false,
           automatic_responses_sent: 0,
           sends_enabled: false,

@@ -20,7 +20,7 @@ function database(tables){
  return {from,rpc:async()=>({data:{},error:null}),writes,reads};
 }
 const conversation={id:'chat',seller_account_id:'seller',conversation_type:'FROM_MEMBERS',last_message_created_at:'2026-10-08T12:00:00Z'};
-const message={id:'msg',conversation_id:'chat',direction:'inbound',sender_username:'Buyer_One',recipient_username:'ogjewelers',message_body:'Please check my order'};
+const message={id:'msg',conversation_id:'chat',direction:'inbound',is_automated_ack:false,sender_username:'Buyer_One',recipient_username:'ogjewelers',message_body:'Please check my order'};
 const order={id:'order-1',order_number:'12-34567-89012',buyer_username:'buyer_one',sale_date:'2026-10-01T12:00:00Z',status:'pending'};
 function fixture(extra={}){return {ebay_conversations:[conversation],ebay_conversation_messages:[message],ebay_orders:[order],ebay_conversation_links:[],...extra};}
 test('buyer lookup is case-insensitive and treats username wildcards literally',async()=>{
@@ -183,4 +183,11 @@ for(const name of ['sync','draft','classify'])test(`deployed ${name} compatibili
  assert.deepEqual(await run(before,baseTables),await run(after,baseTables));
  baseTables.ebay_conversation_links.push({id:'manual',conversation_id:'chat',link_type:'ebay_order',ebay_order_id:'order-1',status:'confirmed',confidence:1,match_method:'operator_selected_order'});
  const result=await run(after,baseTables);assert.deepEqual(result.matched_orders.map(o=>o.id),['order-1']);
+});
+
+test('an after-hours receipt cannot become the last staff reply or the target in AI context',async()=>{
+ const c=runtime();
+ c.db=database(fixture({ebay_conversation_messages:[message,{...message,id:'receipt',direction:'outbound',is_automated_ack:true,message_body:'After-hours receipt'}]}));
+ const result=await vm.runInContext("buildEbayConversationContext(db,'chat')",c);
+ assert.deepEqual(Array.from(result.messages,m=>m.id),['msg']);
 });

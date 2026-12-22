@@ -1521,6 +1521,7 @@ async function loadCurrentLatestMessage(supabase: ServiceClient, conversationId:
     .from("ebay_conversation_messages")
     .select("id, ebay_message_id, direction, created_at_ebay, created_at")
     .eq("conversation_id", conversationId)
+    .eq("is_automated_ack", false)
     .order("created_at_ebay", { ascending: false, nullsFirst: false })
     .order("created_at", { ascending: false })
     .limit(1)

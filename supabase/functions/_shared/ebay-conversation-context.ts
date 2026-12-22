@@ -272,6 +272,7 @@ async function loadMessages(supabase: EbayConversationContextClient, conversatio
     .from("ebay_conversation_messages")
     .select("id, ebay_message_id, sender_username, recipient_username, direction, direction_confidence, subject, message_body, message_body_preview, read_status, is_read, message_status, created_at_ebay, has_media, media_count, message_media, raw_message_metadata")
     .eq("conversation_id", conversationId)
+    .eq("is_automated_ack", false)
     .order("created_at_ebay", { ascending: true, nullsFirst: false })
     .order("created_at", { ascending: true })
     .limit(MAX_MESSAGES);

@@ -13,10 +13,25 @@
 .triage-workspace .triage-read-date-controls { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; gap:8px; align-items:center; }
 .triage-workspace .triage-read-date-controls > .secondary-btn { width:100%; min-width:0; }
 .triage-read-date-controls input { width:100%; box-sizing:border-box; min-width:0; min-height:44px; padding:8px; font:500 16px system-ui; color:inherit; background:#0e1712; border:1px solid var(--triage-line); border-radius:9px; }
-.triage-read-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
-.triage-read-counts button { display:flex; justify-content:center; align-items:center; gap:8px; min-height:44px; min-width:0; padding:8px; color:inherit; background:#0e1712; border:1px solid var(--triage-line); border-radius:9px; cursor:pointer; font:inherit; }
+.triage-read-counts { display:grid; grid-template-columns:0.85fr 1fr 1.25fr 0.9fr; gap:6px; }
+.triage-read-counts button { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:3px 6px; min-height:44px; min-width:0; padding:6px 2px; color:inherit; background:#0e1712; border:1px solid var(--triage-line); border-radius:9px; cursor:pointer; font:inherit; }
 .triage-read-counts button[aria-pressed=true] { color:#f2d99e; border-color:#ddc184; background:#efd19612; }
-.triage-read-counts b { font-size:14px; font-variant-numeric:tabular-nums; }
+.triage-read-counts b { font-size:14px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.triage-priority, .triage-chat-tools [data-importance][aria-pressed=true] { color:#f1d399; }
+.triage-priority { font-size:12px; font-weight:650; }
+.triage-priority.is-urgent { color:#ffb49c; }
+.triage-ack { display:inline-flex; gap:5px; align-items:center; color:#abd3c1; font-size:12px; }
+.triage-ack svg { width:14px; height:14px; }
+.triage-service-summary { font-size:13px; line-height:1.5; color:var(--triage-muted); margin:0 0 12px; overflow-wrap:anywhere; }
+.triage-service-summary strong { color:#f0dbae; }
+.triage-history-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.triage-read-history-row { overflow-wrap:anywhere; }
+@media (min-width:761px) and (max-width:980px), (max-width:520px) {
+  .triage-read-counts button { flex-direction:column; font-size:12px; min-height:52px; }
+}
+@media (max-width:365px) {
+  .triage-read-counts button { font-size:11px; }
+}
 .triage-read-control small { font-size:11px; color:var(--triage-muted); line-height:1.4; }
 .triage-read-control { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; }
 .triage-read-control > button { min-height:44px !important; white-space:nowrap; }
@@ -185,9 +200,17 @@
 .triage-workspace .ebay-filter-modal input { font-size:16px; }
 .triage-workspace .ebay-filter-modal button { min-height:40px; }
 .triage-workspace .ebay-filter-modal label { font-size:13px; }
-@media (min-width:1021px) and (max-width:1599px) {
+/* The base stylesheet hides resize handles through 1180px. Keep the list
+   in its full grid track when those two columns disappear. */
+@media (min-width:1021px) and (max-width:1180px) {
+  .triage-workspace .ebay-conversation-shell { grid-template-columns:174px 286px minmax(0,1fr); }
+  .triage-workspace .ebay-conversation-shell.is-folders-collapsed { grid-template-columns:286px minmax(0,1fr); }
+}
+@media (min-width:1181px) and (max-width:1599px) {
   .triage-workspace .ebay-conversation-shell { grid-template-columns:174px 7px 310px 7px minmax(0,1fr); }
   .triage-workspace .ebay-conversation-shell.is-folders-collapsed { grid-template-columns:310px 7px minmax(0,1fr); }
+}
+@media (min-width:1021px) and (max-width:1599px) {
   .triage-workspace .ebay-context-resize-handle { display:none; }
   .triage-workspace .ebay-conversation-context-panel { position:fixed; right:20px; top:20px; bottom:20px; width:min(440px,calc(100vw - 40px)); background:#101a13; border:1px solid #d9bd7d50; border-radius:18px; box-shadow:0 0 0 100vmax #0008; z-index:90; }
 }

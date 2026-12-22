@@ -19,7 +19,61 @@
  }
  function conversationSummary(conversation){
   if(!context||!conversation)return '';
-  return `<div class="triage-read-summary">${control(conversation)}<button type="button" class="secondary-btn" data-read-history="${esc(conversation.id)}">Read history</button><span data-read-error="${esc(conversation.id)}" role="status"></span></div>`;
+  const important=conversation.triage?.important===true;
+  return `<div class="triage-read-summary">
+    ${control(conversation)}
+    <button type="button" class="secondary-btn" data-importance="${esc(conversation.id)}" aria-pressed="${important}" ${savingPriority.has(conversation.id)?'disabled':''}>
+      <span aria-hidden="true">${important?'★':'☆'}</span> ${important?'Unmark important':'Mark important'}
+    </button>
+    <button type="button" class="secondary-btn" data-read-history="${esc(conversation.id)}">Read history</button>
+    <button type="button" class="secondary-btn" data-triage-history="${esc(conversation.id)}">Triage history</button>
+    <span data-priority-error="${esc(conversation.id)}" role="status"></span>
+  </div>`;
+ }
+ const savingPriority=new Set();
+ async function setImportance(id,important){
+  if(savingPriority.has(id))return;
+  savingPriority.add(id);
+  onChange();
+  let failure='';
+  try{
+   await rpc('set_ebay_triage_importance',{_conversation_id:id,_important:important});
+   onRefresh();
+  }catch(e){
+   failure=e.message||'Could not save importance. Please retry.';
+  }finally{
+   savingPriority.delete(id);
+   onChange();
+   document.querySelectorAll('[data-priority-error]').forEach(el=>{if(el.dataset.priorityError===id)el.textContent=failure;});
+  }
+ }
+ async function triageHistory(id,offset=0){
+  const host=document.getElementById('triage-read-history-root');
+  const chat=view.ebayConversations?.find(c=>c.id===id);
+  host.innerHTML=`<div class="triage-read-history" role="dialog" aria-modal="true" aria-label="Triage history">
+    <div><div class="triage-history-actions"><button type="button" class="secondary-btn" data-read-history-close>Close history</button>
+    ${typeof chat?.triage?.manual==='boolean'?`<button type="button" class="secondary-btn" data-reset-importance="${esc(id)}">Restore automatic priority</button>`:''}
+    </div><h3>Triage history</h3><p data-triage-events role="status">Loading…</p></div></div>`;
+  host.querySelector('button').focus();
+  const body=host.querySelector('[data-triage-events]');
+  try{
+   const result=await context.client.from('ebay_triage_actions')
+    .select('id,action,detail,important,urgent,created_at,attempt,category,action_required')
+    .eq('conversation_id',id).order('id',{ascending:false}).range(offset,offset+49);
+   if(result.error)throw result.error;
+   const labels={manual:'Manual override',resolved:'Resolved',classified:'Classified',retry:'Retry',sending:'Sending',
+    skipped:'Skipped',failed:'Failed',uncertain:'Delivery unconfirmed',sent:'Sent',reconciled:'Confirmed'};
+   body.innerHTML=(result.data||[]).map(event=>{
+    const flags=[labels[event.action]||event.action,event.category?.replaceAll('_',' '),
+      event.urgent?'Urgent':'',event.important?'Important':'',event.action_required?'Action required':'',
+      event.attempt>1?'Attempt '+event.attempt:'',dateLabel(event.created_at)+' ET'].filter(Boolean);
+    return `<span class="triage-read-history-row">${esc(flags.join(' · '))}<small>${esc(event.detail)}</small></span>`;
+   }).join('')||'No triage actions yet.';
+   for(const [label,start] of [['Newer actions',offset-50],['Older actions',offset+50]]){
+    if(start<0||(start>offset&&result.data?.length!==50))continue;
+    body.insertAdjacentHTML('beforeend',`<button type="button" class="secondary-btn" data-triage-history="${esc(id)}" data-offset="${start}">${label}</button>`);
+   }
+  }catch{body.textContent='Could not load triage history. Close and try again.';}
  }
  async function observe(conversations=[]){
   if(!context)return;
@@ -56,6 +110,9 @@
   panel.querySelectorAll('[data-read-filter]').forEach(button=>{
    button.setAttribute('aria-pressed',String(readState===button.dataset.readFilter));
    button.querySelector('b').textContent=loading||view.ebayConversationError||!counts?'—':Number(counts[button.dataset.readFilter]||0).toLocaleString();
+   if(button.dataset.readFilter==='important'){
+    button.setAttribute('aria-label','Important · '+button.querySelector('b').textContent+' unread messages');
+   }
   });
   panel.setAttribute('aria-busy',String(!!loading));
   const notice=panel.querySelector('[data-read-results]');
@@ -84,6 +141,12 @@
   document.addEventListener('click',e=>{
    const button=e.target.closest('button');if(!button)return;
    if(button.hasAttribute('data-team-read')){e.preventDefault();e.stopPropagation();mark({id:button.dataset.readConversation,latest_message_id:button.dataset.readLatest},button.dataset.teamRead,button.dataset.readMessage);return;}
+   if(button.hasAttribute('data-importance')){setImportance(button.dataset.importance,button.getAttribute('aria-pressed')!=='true');return;}
+   if(button.hasAttribute('data-reset-importance')){
+    setImportance(button.dataset.resetImportance,null);
+    document.getElementById('triage-read-history-root').replaceChildren();return;
+   }
+   if(button.hasAttribute('data-triage-history')){triageHistory(button.dataset.triageHistory,Number(button.dataset.offset||0));return;}
    if(button.hasAttribute('data-read-history')){history(button.dataset.readHistory);return;}
    if(button.hasAttribute('data-history-page')){history(button.dataset.historyId,Number(button.dataset.historyPage));return;}
    if(button.hasAttribute('data-read-history-close')){document.getElementById('triage-read-history-root').replaceChildren();return;}

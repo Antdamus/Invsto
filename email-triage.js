@@ -4101,7 +4101,12 @@
       offset: Math.max(Number(options.offset || 0) || 0, 0),
       systemFilter: state.ebayConversationFilter || "all",
       searchTerms: search.terms,
-      structuredFilters: {...search.structured,activityDate:state.ebayConversationActivityDate || null,teamReadState:state.ebayConversationTeamReadState || 'all'},
+      structuredFilters: {
+        ...search.structured,
+        activityDate: state.ebayConversationActivityDate || null,
+        teamReadState: state.ebayConversationTeamReadState === "important" ? "all" : state.ebayConversationTeamReadState || "all",
+        importantOnly: state.ebayConversationTeamReadState === "important",
+      },
       classificationFilters: safeEbayClassificationFilters(state.ebayConversationClassificationFilters),
     };
   }
@@ -4193,6 +4198,9 @@
 
   function normalizeEbayMessagesForReadState(conversationId, messages = [], state = adminClassificationState) {
     const conversation = selectedEbayConversationById(conversationId, state);
+    // A provider summary can change after a receipt. Only explicit staff
+    // actions establish reads in the team inbox.
+    if (conversation?.team_read || window.EmailTriageReadTracking) return safeArray(messages);
     if (Number(conversation?.unread_count || 0) > 0) return safeArray(messages);
     return ebayMessagesMarkedRead(messages);
   }
@@ -5193,6 +5201,8 @@
     const row = conversation?.classification && typeof conversation.classification === "object" ? conversation.classification : null;
     if (!row?.id) return null;
     const override = row.operator_override_payload && typeof row.operator_override_payload === "object" ? row.operator_override_payload : {};
+    const waitingFromPriorSend = conversation.triage?.ack_pending &&
+      override.auto_response_source === "ebay_conversation_draft_send" && override.response_need === "waiting_on_buyer";
     const topicTags = safeArray(override.topic_tags || row.effective_topic_tags || row.topic_tags).map((item) => canonicalEbayLabelValue("topics", item)).filter(Boolean);
     const buyerFlags = safeArray(override.buyer_flags || row.effective_buyer_flags || row.buyer_flags).map((item) => canonicalEbayLabelValue("buyerFlags", item)).filter(Boolean);
     const riskFlags = safeArray(override.risk_flags || row.effective_risk_flags || row.risk_flags).map((item) => canonicalEbayLabelValue("riskFlags", item)).filter(Boolean);
@@ -5200,7 +5210,8 @@
       ...row,
       effective_conversation_source: ebayConversationSource(conversation),
       effective_priority: compactConversationText(override.priority || row.effective_priority || row.priority, "normal"),
-      effective_response_need: canonicalEbayLabelValue("responseNeeds", override.response_need || row.effective_response_need || row.response_need || "needs_reply"),
+      effective_response_need: waitingFromPriorSend ? "needs_reply" :
+        canonicalEbayLabelValue("responseNeeds", override.response_need || row.effective_response_need || row.response_need || "needs_reply"),
       effective_topic_tags: topicTags,
       effective_buyer_flags: buyerFlags,
       effective_risk_flags: riskFlags,
@@ -6290,11 +6301,12 @@
             <span class="ebay-conversation-party">
               <span class="ebay-conversation-avatar" aria-hidden="true">${escapeHtml(ebayConversationInitials(conversation))}</span>
               <span class="ebay-conversation-party-copy">
-                <strong>${escapeHtml(identity.displayName)}</strong>
+                <strong>${conversation.triage?.important ? '<span class="triage-priority" aria-label="Important">★ </span>' : ""}${escapeHtml(identity.displayName)}</strong>
                 ${compact ? "" : `<small>${escapeHtml(ebayIdentitySourceLabel(identity.source))}</small>`}
               </span>
             </span>
             <span class="ebay-conversation-row-tools">
+              ${conversation.triage?.urgent ? '<span class="triage-priority is-urgent">Urgent</span>' : ""}
               <time>${escapeHtml(formatCompactEmailAge(ebayConversationTime(conversation)))}</time>
 
               ${renderEbayConversationTaskStatusBadge(conversation, state)}
@@ -6897,6 +6909,7 @@
   }
 
   function ebayMessageRole(message, conversation = null) {
+    if (message?.is_automated_ack) return "Automated acknowledgment";
     const direction = ebayMessageDirection(message);
     const value = String(direction || "").toLowerCase();
     if (value === "inbound") return "Buyer";
@@ -6941,6 +6954,7 @@
   }
 
   function renderEbayOutboundReplyAudit(message, conversation = null) {
+    if (message?.is_automated_ack) return '<span class="triage-ack"><i data-lucide="clock"></i>After hours · Receipt only</span>';
     const audit = ebayOutboundReplyAudit(message, conversation);
     if (!audit) return "";
     const sentLabel = audit.sentAt ? formatContextDate(audit.sentAt) : "time unavailable";
@@ -8412,6 +8426,11 @@
         window.EmailTriageReadTracking?.scheduleRefresh();
       })
       .on("postgres_changes", {event:"*",schema:"public",table:"ebay_message_team_reads"}, () => window.EmailTriageReadTracking?.scheduleRefresh())
+      .on("postgres_changes", {event:"INSERT",schema:"public",table:"ebay_triage_actions"}, ({new: event}) => {
+        if (["manual", "classified", "resolved", "sent", "reconciled"].includes(event.action)) {
+          scheduleEbayConversationListReload(context, { delay: 350 });
+        }
+      })
       .on("postgres_changes", {event:"INSERT",schema:"public",table:"ebay_conversation_notes"}, ({new: note}) => window.EmailTriageNotes?.refresh(note.conversation_id))
       .on("postgres_changes", {
         event: "*",
@@ -9007,6 +9026,12 @@
         <button type="button" class="secondary-btn" data-notes-add aria-haspopup="dialog"><i data-lucide="sticky-note"></i>Add note</button>
         ${window.EmailTriageReadTracking?.conversationSummary(conversation) || ''}
       </div>
+      ${conversation.triage?.ack_pending || conversation.triage?.urgent || conversation.triage?.reason ? `
+        <div class="triage-service-summary">
+          ${conversation.triage.urgent ? '<strong class="triage-priority is-urgent">Urgent</strong> · ' : ""}
+          ${conversation.triage.ack_pending ? '<strong>Awaiting staff review</strong> · Receipt sent automatically. ' : ""}
+          ${escapeHtml(conversation.triage.reason || "")}
+        </div>` : ""}
       <div class="triage-note-preview" data-notes-preview aria-live="polite" hidden></div>
       ${renderEbayConversationTaskNotice(state)}
       ${renderEbayConversationOrderContextStrip(state, conversation)}

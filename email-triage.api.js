@@ -1048,6 +1048,7 @@
       id: row.id || null,
       activity_at: row.activity_at || null,
       team_read: row.team_read || null,
+      triage: row.triage || null,
       seller_account_id: row.seller_account_id || null,
       ebay_conversation_id: row.ebay_conversation_id || "",
       conversation_type: row.conversation_type || "",
@@ -1888,6 +1889,10 @@
       const payload = await fetchEbayCanonicalMailboxRpc(context, values);
       const scopedRead = Object.hasOwn(values.structuredFilters || {}, 'teamReadState');
       if (scopedRead && !payload.read_counts) throw new Error('Date filters are updating. Refresh the page and try again.');
+      if (values.structuredFilters?.importantOnly && (!Object.hasOwn(payload.read_counts || {}, "important") ||
+          payload.conversations.some(chat => !chat.triage?.important))) {
+        throw new Error("Important messages are unavailable. Refresh and try again.");
+      }
       if (ebayRpcPayloadNeedsClientFilteredFallback(payload, values)) {
         if (scopedRead) throw new Error('These filters could not be applied. Refresh and try again.');
         console.warn("[email-triage] Canonical mailbox RPC returned rows outside the active tag filter; applying client filtered mailbox sweep.");
@@ -1936,7 +1941,7 @@
       };
     }
 
-    const [linksResult, messagesResult, sellersResult, classificationsResult] = await Promise.all([
+    const [linksResult, messagesResult, sellersResult, classificationsResult, triageResult] = await Promise.all([
       context.client
         .from("ebay_conversation_links")
         .select("conversation_id, link_type, link_key, status, confidence, ebay_order_id, ebay_order_line_id, ebay_return_case_id, reference_id, reference_type, buyer_username, matched_value, metadata")
@@ -1961,6 +1966,10 @@
         .eq("conversation_id", conversation.id)
         .eq("is_current", true)
         .maybeSingle(),
+      context.client.from("ebay_triage_state")
+        .select("manual_important,auto_important,urgent,reason,classified_at,needs_review")
+        .eq("conversation_id", conversation.id)
+        .maybeSingle(),
     ]);
 
     throwSupabaseReadError(linksResult.error, "ebay_conversation_link_summary_failed");
@@ -1969,6 +1978,13 @@
     throwSupabaseReadError(classificationsResult.error, "ebay_conversation_classification_summary_failed");
 
     const linkedRows = await fetchEbayLinkedContextRows(context, linksResult.data || []);
+    throwSupabaseReadError(triageResult.error, "ebay_triage_state_failed");
+    const service = triageResult.data;
+    if (service) conversation.triage = {
+      important: service.manual_important ?? (service.auto_important || service.needs_review),
+      manual: service.manual_important, urgent: service.urgent,
+      reason: service.reason, classified_at: service.classified_at,
+    };
     const summaries = buildEbayConversationSummaries(
       [conversation],
       linksResult.data || [],
@@ -1999,7 +2015,7 @@
     for (let offset = 0; ; offset += 200) {
     const { data, error } = await context.client
       .from("ebay_conversation_messages")
-      .select("id, conversation_id, ebay_message_id, sender_username, recipient_username, direction, direction_confidence, subject, message_body, message_body_preview, read_status, is_read, message_status, created_at_ebay, has_media, media_count, message_media, raw_message_metadata, created_at")
+      .select("id, conversation_id, ebay_message_id, sender_username, recipient_username, direction, direction_confidence, is_automated_ack, subject, message_body, message_body_preview, read_status, is_read, message_status, created_at_ebay, has_media, media_count, message_media, raw_message_metadata, created_at")
       .eq("conversation_id", conversationId)
       .order("created_at_ebay", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true })

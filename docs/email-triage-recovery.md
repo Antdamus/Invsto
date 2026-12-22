@@ -1,5 +1,8 @@
 # Email Triage loading and recovery
 
+For the Important tab, business hours, automatic receipts, and deployment,
+see [After-hours customer service](email-triage/after-hours.md).
+
 ## AI connection and credit failures
 
 Email reply generation, Improve Text, and translation use the project's
@@ -62,9 +65,10 @@ Timeouts do not launch the heavier legacy mailbox scan.
 
 Incremental imports retain a fixed start/end window across pages, resume their
 offset, overlap the previous watermark by five minutes, and advance the
-watermark only after exhausting the provider result set. Order/finance sync and
-classification are outside the message-recovery path. Recovery does not send
-buyer replies or enqueue historical staff SMS notifications.
+watermark only after exhausting the provider result set. Message recovery skips
+order and finance sync, bulk classification and historical staff SMS. Its
+existing minute tick also starts a separate service worker for queued changes.
+Only the service worker can reserve an after-hours acknowledgment.
 
 ## Deployment and verification
 

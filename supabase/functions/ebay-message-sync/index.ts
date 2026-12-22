@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.203.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { linkEbayConversationContext } from "../_shared/ebay-conversation-context.ts";
+import { refreshMessageToken } from "../_shared/ebay-message-auth.ts";
 
 type ServiceClient = any;
 type JsonRecord = Record<string, unknown>;
@@ -167,7 +168,6 @@ type ConversationTypeSyncResult = {
   totalAvailable: number | null;
 };
 
-const DEFAULT_MESSAGE_SCOPE = "https://api.ebay.com/oauth/api_scope/commerce.message";
 const SUPPORTED_CONVERSATION_TYPES = ["FROM_MEMBERS", "FROM_EBAY"] as const;
 const DEFAULT_CONVERSATION_LIMIT = 25;
 const DEFAULT_MESSAGE_LIMIT = 25;
@@ -702,40 +702,14 @@ function ebayApiBase() {
 }
 
 async function refreshEbayToken(): Promise<string> {
-  const clientId = optionalEnv("EBAY_CLIENT_ID", "EBAY_APP_ID");
-  const clientSecret = optionalEnv("EBAY_CLIENT_SECRET", "EBAY_CERT_ID");
-  const refreshToken = optionalEnv("EBAY_REFRESH_TOKEN");
-  const scope = (Deno.env.get("EBAY_MESSAGE_SCOPE") || DEFAULT_MESSAGE_SCOPE).trim() || DEFAULT_MESSAGE_SCOPE;
-
-  if (!clientId || !clientSecret || !refreshToken) {
-    throw new SyncError("missing_ebay_oauth_secret", { status: 500, phase: "oauth" });
-  }
-
-  const res = await fetch(`${ebayApiBase()}/identity/v1/oauth2/token`, {
-    method: "POST",
-    headers: {
-      "Authorization": `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      scope,
-    }),
-  });
-
-  const payload = await parseResponse(res);
-  if (!res.ok) {
-    throw new SyncError("ebay_oauth_refresh_failed", {
-      status: 502,
-      phase: "oauth",
-      message: safeMessage(payload),
+  try {
+    return await refreshMessageToken();
+  } catch (error) {
+    const missing = error instanceof Error && error.message === "missing_ebay_oauth_secret";
+    throw new SyncError(missing ? "missing_ebay_oauth_secret" : "ebay_oauth_refresh_failed", {
+      status: missing ? 500 : 502, phase: "oauth",
     });
   }
-
-  const token = text((payload as JsonRecord).access_token);
-  if (!token) throw new SyncError("ebay_oauth_missing_access_token", { status: 502, phase: "oauth" });
-  return token;
 }
 
 async function ebayGet(token: string, path: string): Promise<JsonRecord> {
@@ -775,7 +749,7 @@ async function ebayGet(token: string, path: string): Promise<JsonRecord> {
 
 function otherPartyUsername(conversation: JsonRecord) {
   return firstText(
-    conversation.otherPartyUsername,
+    conversation.otherPartyUsername, conversation.otherPartyUserName,
     recordOrEmpty(conversation.otherParty).username,
     recordOrEmpty(conversation.participant).username,
   ) || null;
@@ -1200,8 +1174,8 @@ async function upsertMessages(options: {
     }
     const body = firstText(message.messageBody, message.body, message.text);
     const media = firstArray(message.messageMedia, message.media, message.attachments) || [];
-    const senderUsername = firstText(message.senderUsername, recordOrEmpty(message.sender).username) || null;
-    const recipientUsername = firstText(message.recipientUsername, recordOrEmpty(message.recipient).username) || null;
+    const senderUsername = firstText(message.senderUsername, message.senderUserName, recordOrEmpty(message.sender).username) || null;
+    const recipientUsername = firstText(message.recipientUsername, message.recipientUserName, recordOrEmpty(message.recipient).username) || null;
     const direction = inferDirection({
       conversationType: options.conversationType,
       senderUsername,
@@ -2210,7 +2184,8 @@ async function recoverConversationReference(options: {
   const seller = text(options.account.seller_username).toLowerCase();
   const participants = new Set<string>();
   for (const message of Array.isArray(detail.messages) ? detail.messages as JsonRecord[] : []) {
-    const sender = text(message.senderUsername), recipient = text(message.recipientUsername);
+    const sender = firstText(message.senderUsername, message.senderUserName);
+    const recipient = firstText(message.recipientUsername, message.recipientUserName);
     if (seller && sender.toLowerCase() === seller && recipient) participants.add(recipient.toLowerCase());
     if (seller && recipient.toLowerCase() === seller && sender) participants.add(sender.toLowerCase());
   }

@@ -30,6 +30,7 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
   window.fixtureWrites=[];window.fixtureReads=[];window.fixtureTasks=[];window.fixtureFailSave=false;window.fixtureDelaySave=false;
   window.fixtureReadReceipts={};window.fixtureReadEvents=[];window.fixtureReadFail=false;
   window.fixtureNotes=[];
+  window.fixtureTriageEvents=[];
   const now=new Date().toISOString();
   window.fixtureConversations=Array.from({length:32},(_,i)=>({id:`chat-${i}`,ebay_conversation_id:`ebay-${i}`,conversation_type:'FROM_MEMBERS',other_party_username:i===0?'jewelrybuyer':`buyer_${i}`,conversation_title:'Shipping update',latest_message_preview:'Could you check the certificate and let me know when my order will ship?',latest_message_created_at:now,unread_count:1,summary:{order_numbers:['12-34567-89012']}}));
   const session={access_token:'fixture-only',user:{id:'me',email:'manager@example.test'}};
@@ -37,6 +38,14 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
   const teamStatus=id=>{const messageIds=[`message-${id}`,...(id==='chat-0'?(window.fixtureExtraMessages||[]).filter(m=>m.direction!=='outbound').map(m=>m.id):[])];const message_states=messageIds.map(message_id=>({message_id,...(fixtureReadReceipts[message_id]||{is_read:false})}));const last=message_states.find(m=>m.read_at);return {conversation_id:id,is_read:message_states.every(m=>m.is_read),read_by:last?.read_by||null,read_at:last?.read_at||null,message_states};};
   const channel={on:(_kind,filter,callback)=>{fixtureRealtime[filter.table]=callback;return channel;},subscribe:callback=>{window.fixtureSubscribe=callback;callback('SUBSCRIBED');return channel;}};
   const client={channel:()=>channel,removeChannel:()=>{},auth:{getSession:async()=>({data:{session}})},rpc:async(name,args)=>{
+   if(name==='set_ebay_triage_importance'){
+    const c=fixtureConversations.find(c=>c.id===args._conversation_id);
+    if(window.fixtureTriageFail)return {error:{message:'Unable to save priority'}};
+    c.triage={...c.triage,important:args._important??false,manual:args._important};
+    fixtureTriageEvents.unshift({conversation_id:c.id,action:'manual',detail:args._important?'Marked important':'Removed importance',created_at:now});
+    fixtureWrites.push({name,args});
+    return {data:null};
+   }
    if(name==='add_ebay_conversation_note'){
     fixtureWrites.push({name,args});
     const data=fixtureNotes.find(n=>n.id===args._request_id)||{id:args._request_id,conversation_id:args._conversation_id,body:args._body,author_name:'Jose',created_at:now};
@@ -72,6 +81,7 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    select(){return this;},order(){return this;},
    eq(field,id){this.id=id;this.rows=fixtureNotes.filter(n=>n[field]===id);return this;},
    async range(start,end){
+    if(table==='ebay_triage_actions')return {data:fixtureTriageEvents.filter(e=>e.conversation_id===this.id).slice(start,end+1)};
     if(table!=='ebay_conversation_notes'||window.fixtureNoteReadError)return {error:{message:'Read failed'}};
     if(window.fixtureDelayedNotes===this.id)await new Promise(r=>window.finishNotes=r);
     return {data:this.rows.slice(start,end+1),count:this.rows.length};
@@ -88,10 +98,10 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    if(search==='slow')await new Promise(r=>window.finishSlowSearch=r);
    const date=request.structuredFilters?.activityDate,readState=request.structuredFilters?.teamReadState||'all';
    const matching=fixtureConversations.filter(c=>(!search||c.other_party_username.includes(search))&&(!date||new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(c.latest_message_created_at))===date));
-   const filtered=matching.filter(c=>readState==='all'||teamStatus(c.id).is_read===(readState==='read'));
+   const filtered=matching.filter(c=>(!request.structuredFilters?.importantOnly||c.triage?.important)&&(readState==='all'||teamStatus(c.id).is_read===(readState==='read')));
    const start=request.offset||0,size=request.limit||100;
    const conversations=filtered.slice(start,start+size).map(c=>({...c,team_read:teamStatus(c.id)}));
-   return {conversations,canonical_total:fixtureConversations.length,matching_total:filtered.length,read_counts:{all:matching.length,read:matching.filter(c=>teamStatus(c.id).is_read).length,unread:matching.filter(c=>!teamStatus(c.id).is_read).length},loaded_at:now,mailbox_mode:'rpc',rpc_version:'v2',has_more:start+size<filtered.length,page_size:size,next_offset:start+size<filtered.length?start+size:null,smart_folder_counts:{all:32,unread:28,needs_reply_today:8,pending_tasks:3}};
+   return {conversations,canonical_total:fixtureConversations.length,matching_total:filtered.length,read_counts:{all:matching.length,important:matching.filter(c=>c.triage?.important&&!teamStatus(c.id).is_read).length,read:matching.filter(c=>teamStatus(c.id).is_read).length,unread:matching.filter(c=>!teamStatus(c.id).is_read).length},loaded_at:now,mailbox_mode:'rpc',rpc_version:'v2',has_more:start+size<filtered.length,page_size:size,next_offset:start+size<filtered.length?start+size:null,smart_folder_counts:{all:32,unread:28,needs_reply_today:8,pending_tasks:3}};
   };
   api.fetchEbayConversationSavedViews=async()=>({views:[]});
   api.fetchEbayConversationById=async(_ctx,id)=>({conversation:fixtureConversations.find(c=>c.id===id)});
@@ -371,6 +381,46 @@ for(const width of [390,1366])test(`Reply read receipts ${width}px refresh after
  await expect(page.locator('.triage-read-summary')).toContainText('Read by Sandra');
  await expect(page.locator('[data-read-filter="read"]')).toHaveText('Read 1');
  assert.equal((await page.evaluate(()=>fixtureWrites)).filter(w=>w.name==='set_ebay_team_read_state').length,0,'the browser uses the persisted server receipt');
+});
+for(const width of [320,1366])test(`Important tab, manual priority and automated receipt at ${width}px`,async t=>{
+ const page=await open(t,width);
+ const tab=page.locator('[data-read-filter="important"]');
+ await expect(tab).toBeVisible();
+ await expect(tab).toHaveText('Important 0');
+ assert.equal(await tab.evaluate(el=>el.previousElementSibling.dataset.readFilter),'unread');
+ assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth));
+ await page.locator('.ebay-conversation-row').first().click();
+ const control=page.locator('[data-importance="chat-0"]');
+ await page.evaluate(()=>{fixtureTriageFail=true;});
+ await control.click();await expect(page.locator('[data-priority-error]')).toHaveText('Unable to save priority');
+ await page.evaluate(()=>{fixtureTriageFail=false;});
+ await control.click();
+ await expect(control).toHaveText(/Unmark important/);
+ await page.getByRole('button',{name:'Triage history'}).click();
+ await expect(page.getByRole('dialog')).toContainText('Marked important');
+ await page.getByRole('button',{name:'Close history'}).click();
+ await page.evaluate(()=>{
+  fixtureConversations[0].triage.ack_pending=true;
+  const ack={id:'receipt',ebay_message_id:'ack1',conversation_id:'chat-0',direction:'outbound',sender_username:'ogjewelers',recipient_username:'jewelrybuyer',
+   message_body:'Thank you for reaching out to OG Jewelers!',is_automated_ack:true,created_at:new Date(Date.now()+2000).toISOString()};
+  window.fixtureExtraMessages=[ack];fixtureRealtime.ebay_conversation_messages({new:ack});
+ });
+ await expect(page.locator('#ebay-message-receipt')).toContainText('Automated acknowledgment');
+ await expect(page.locator('#ebay-message-receipt')).not.toContainText('Replied by');
+ await expect(page.locator('.triage-service-summary')).toContainText('Awaiting staff review');
+ await expect(page.locator('.triage-read-summary [data-team-read]')).toHaveText('Mark read');
+ if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+ await expect(tab).toHaveText('Important 1');
+ await page.locator('[data-read-filter="unread"]').click();
+ await expect(page.locator('[data-ebay-conversation-id="chat-0"].ebay-conversation-row')).toBeVisible();
+ await tab.click();await expect(page.locator('.ebay-conversation-row')).toHaveCount(1);
+ await page.locator('.ebay-conversation-row').first().click();
+ await page.locator('.triage-read-summary [data-team-read]').click();
+ await expect(tab).toHaveText('Important 0');
+ await expect(page.locator('.ebay-conversation-row')).toHaveCount(1);
+ await control.click();
+ await expect(page.locator('.ebay-conversation-row')).toHaveCount(0);
+ assert.deepEqual(await page.evaluate(()=>fixtureWrites.filter(r=>r.name==='set_ebay_triage_importance').map(r=>r.args._important)),[true,false]);
 });
 for(const width of [390,1366])test(`Team read tracking ${width}px requires an explicit click and supports dates, read filters and history`,async t=>{
  const page=await open(t,width);

@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.203.0/http/server.ts";
+import { extractOutputText, messageTopicHints, modelName, requestClassification } from "../_shared/ebay-classification-model.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   buildEbayConversationContext,
@@ -6,7 +7,7 @@ import {
   resolveEbayConversation,
 } from "../_shared/ebay-conversation-context.ts";
 
-type ServiceClient = ReturnType<typeof createClient>;
+type ServiceClient = ReturnType<typeof createClient<any>>;
 type Mode = "taxonomy_audit" | "classify_conversation" | "classify_recent" | "review_override";
 
 type Input = {
@@ -348,12 +349,6 @@ function promptVersion() {
     PROMPT_VERSION_DEFAULT;
 }
 
-function modelName() {
-  return Deno.env.get("OPENAI_EBAY_CONVERSATION_CLASSIFIER_MODEL")?.trim() ||
-    Deno.env.get("OPENAI_EMAIL_CLASSIFIER_MODEL")?.trim() ||
-    "gpt-4.1-mini";
-}
-
 function latestMessage(messages: Array<Record<string, any>>) {
   return messages[messages.length - 1] || null;
 }
@@ -585,49 +580,14 @@ function jsonSchema() {
   };
 }
 
-function extractOutputText(payload: any): string {
-  if (typeof payload?.output_text === "string") return payload.output_text;
-  const chunks = payload?.output
-    ?.flatMap((entry: any) => entry?.content || [])
-    ?.map((content: any) => content?.text || "")
-    ?.filter(Boolean);
-  return Array.isArray(chunks) ? chunks.join("\n").trim() : "";
-}
-
 async function callOpenAI(input: Record<string, unknown>, prompt: string, model: string) {
   const apiKey = requiredEnv("OPENAI_API_KEY");
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), OPENAI_TIMEOUT_MS);
   try {
-    const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        input: [
-          {
-            role: "system",
-            content: [{ type: "input_text", text: prompt }],
-          },
-          {
-            role: "user",
-            content: [{ type: "input_text", text: stableStringify(input) }],
-          },
-        ],
-        text: {
-          format: {
-            type: "json_schema",
-            name: "ebay_conversation_classification",
-            strict: true,
-            schema: jsonSchema(),
-          },
-        },
-      }),
+    const response = await requestClassification({
+      apiKey, model, prompt, input: stableStringify(input), signal: controller.signal,
+      name: "ebay_conversation_classification", schema: jsonSchema(),
     });
 
     if (!response.ok) {
@@ -668,24 +628,8 @@ function keywordRiskFlags(input: Record<string, any>) {
 }
 
 function keywordTopicTags(input: Record<string, any>) {
-  const haystack = stableStringify(input).toLowerCase();
-  const tags = new Set<string>();
-  if (/\b(return|send it back|returned item)\b/.test(haystack)) tags.add("return_request");
-  if (/\b(cancel|cancellation)\b/.test(haystack)) tags.add("cancellation_request");
-  if (/\b(where is|where's|tracking|track(ing)? number|when will it arrive|delivery status|shipping status)\b/.test(haystack)) tags.add("shipping_status_tracking");
-  if (/\b(delivered but|marked delivered|never arrived|not received|lost package|late delivery|delivery exception|wrong address|carrier problem)\b/.test(haystack)) tags.add("shipping_problem");
-  if (/\b(payment|paid|paying|card|paypal|chargeback|payment dispute)\b/.test(haystack)) tags.add("payment_issue");
-  if (/\b(fake|authentic|authenticity|condition|real|genuine)\b/.test(haystack)) tags.add("condition_authenticity_question");
-  if (/\b(missing item|missing from|not in the box|empty box)\b/.test(haystack)) tags.add("missing_item");
-  if (/\b(wrong item|different item|not what i ordered)\b/.test(haystack)) tags.add("wrong_item_received");
-  if (/\b(not as described|doesn't match|does not match|description was wrong)\b/.test(haystack)) tags.add("not_as_described");
-  if (/\b(damaged|broken|cracked|arrived damaged|shattered)\b/.test(haystack)) tags.add("damage_claim");
-  if (/\b(refund|money back|reimburse|credit)\b/.test(haystack)) tags.add("refund_request");
-  if (/\b(complaint|unhappy|upset|unacceptable|terrible)\b/.test(haystack)) tags.add("buyer_complaint");
-  if (/\b(feedback|review|rating)\b/.test(haystack)) tags.add("feedback_issue");
-  if (/\b(custom order|customize|personalized|special order)\b/.test(haystack)) tags.add("custom_order_question");
-  if (/\b(question|can you tell me|do you know|item detail|measurements?|size|color)\b/.test(haystack)) tags.add("item_question");
-  return [...tags].filter((tag) => TOPIC_TAGS.includes(tag as typeof TOPIC_TAGS[number]));
+  return messageTopicHints(stableStringify(input).toLowerCase())
+    .filter(tag => TOPIC_TAGS.includes(tag as typeof TOPIC_TAGS[number]));
 }
 
 function keywordResponseNeeds(topics: string[], riskFlags: Set<string>) {
