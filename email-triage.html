@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <script src="https://unpkg.com/lucide@latest"></script>
   <link rel="stylesheet" href="task-request.css?v=20261007-intent-2" />
-  <link rel="stylesheet" href="email-triage.workspace.css?v=service-20261221" />
+  <link rel="stylesheet" href="email-triage.workspace.css?v=note-files-20261222" />
   <link rel="stylesheet" href="email-triage.order-chat.css?v=order-chat-20261009" />
 <link rel="stylesheet" href="customer-followups.css?v=20261108-history">
 </head>
@@ -280,16 +280,35 @@
       <button class="secondary-btn" type="button" data-notes-close>Close</button>
     </div>
     <strong data-notes-chat></strong>
-    <p id="triage-notes-privacy">Only staff with Email Triage access can see these notes. Nothing is sent to the buyer.</p>
+    <p id="triage-notes-privacy">Only staff with Email Triage access can see notes and files. Nothing is sent to the buyer.</p>
     <form>
       <label for="triage-note-text">Add a team note</label>
-      <textarea id="triage-note-text" rows="4" maxlength="4000" required placeholder="What should the team know about this chat?"></textarea>
+      <textarea id="triage-note-text" rows="3" maxlength="4000" placeholder="What should the team know? Text is optional with files."></textarea>
+      <input type="file" data-notes-files hidden multiple>
+      <button type="button" class="triage-note-picker" data-notes-attach aria-describedby="triage-note-limits">
+        <i data-lucide="paperclip" aria-hidden="true"></i> Attach photos or documents
+      </button>
+      <small id="triage-note-limits">Drop files or paste a screenshot. Up to 10 files, 15 MB each.</small>
+      <div data-notes-selected aria-live="polite"></div>
       <div class="triage-notes-save">
         <span role="alert"></span>
         <button class="primary-btn" type="submit" disabled>Save note</button>
       </div>
     </form>
     <section aria-label="Note history" data-notes-history></section>
+  </dialog>
+  <dialog id="triage-note-viewer" aria-labelledby="triage-file-title">
+    <div class="triage-notes-heading">
+      <h2 id="triage-file-title"></h2>
+      <button class="secondary-btn" type="button" data-file-close autofocus>Close</button>
+    </div>
+    <div role="status"></div>
+    <div data-file-preview></div>
+    <div class="triage-file-actions">
+      <button class="secondary-btn" type="button" data-file-retry hidden>Try again</button>
+      <a class="secondary-btn" data-file-tab target="_blank" rel="noopener noreferrer" hidden>Open in new tab</a>
+      <a class="secondary-btn" data-file-download hidden>Download</a>
+    </div>
   </dialog>
   <script src="task-workflow.js?v=20261010-employee-tasks"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
@@ -304,7 +323,7 @@
   <script src="email-triage.operations.js?v=5f6p2b-20260608"></script>
   <script src="email-triage.workspace.js?v=read-tracking-20261013"></script>
   <script src="email-triage.read-tracking.js?v=service-20261221"></script>
-  <script src="email-triage.notes.js?v=chat-notes-20261218"></script>
+  <script src="email-triage.notes.js?v=note-files-20261222"></script>
   <script src="email-triage.order-chat.js?v=issue-chat-20261010"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="customer-followups.js?v=20261108-history"></script>

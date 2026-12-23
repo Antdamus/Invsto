@@ -5,6 +5,7 @@ import {test,before,after} from 'node:test';
 import {chromium,webkit,expect} from '@playwright/test';
 let server,browser,origin;
 const root=new URL('../../',import.meta.url);
+const notePdf = {name:'Delivery confirmation.pdf',mimeType:'application/pdf',buffer:await readFile(new URL('tests/fixtures/shipping-pdf/letter-cropped.pdf',root))};
 before(async()=>{
  server=createServer(async(req,res)=>{
   const name=new URL(req.url,'http://localhost').pathname.slice(1);
@@ -20,7 +21,10 @@ before(async()=>{
 after(async()=>{await browser?.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});});
 async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false,sendReply=false,sourceEntry=false,improveFailure=false,watchContext=false,photoReply=false}={}){
  const context=await browser.newContext({viewport:{width,height:844},hasTouch:width<1021});t.after(()=>context.close());
- await context.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
+ await context.route('**/*',route=>{
+  const url=route.request().url();
+  return url.startsWith(origin)||url.startsWith('blob:'+origin+'/')?route.continue():route.abort();
+ });
  const page=await context.newPage();page.setDefaultTimeout(6500);
  const errors=[];page.on('pageerror',e=>errors.push(e.message));t.after(()=>assert.deepEqual(errors,[]));
  await page.goto(`${origin}/email-triage.html${sourceEntry?'?ebayConversationDbId=chat-0&ebayMessageDbId=message-chat-0':orderEntry?'?orderLineId=11111111-1111-4111-8111-111111111111&from=pending':''}`);
@@ -30,6 +34,9 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
   window.fixtureWrites=[];window.fixtureReads=[];window.fixtureTasks=[];window.fixtureFailSave=false;window.fixtureDelaySave=false;
   window.fixtureReadReceipts={};window.fixtureReadEvents=[];window.fixtureReadFail=false;
   window.fixtureNotes=[];
+  window.noteStorage=new Map();
+  window.noteUploads=[];
+  window.noteDownloads=[];
   window.fixtureTriageEvents=[];
   const now=new Date().toISOString();
   window.fixtureConversations=Array.from({length:32},(_,i)=>({id:`chat-${i}`,ebay_conversation_id:`ebay-${i}`,conversation_type:'FROM_MEMBERS',other_party_username:i===0?'jewelrybuyer':`buyer_${i}`,conversation_title:'Shipping update',latest_message_preview:'Could you check the certificate and let me know when my order will ship?',latest_message_created_at:now,unread_count:1,summary:{order_numbers:['12-34567-89012']}}));
@@ -48,7 +55,11 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    }
    if(name==='add_ebay_conversation_note'){
     fixtureWrites.push({name,args});
-    const data=fixtureNotes.find(n=>n.id===args._request_id)||{id:args._request_id,conversation_id:args._conversation_id,body:args._body,author_name:'Jose',created_at:now};
+    const attachments=(args._files||[]).map(({id,name,size})=>{
+     const path=['me',args._conversation_id,args._request_id,id].join('/');
+     return {path,name,size,type:noteStorage.get(path).type};
+    });
+    const data=fixtureNotes.find(n=>n.id===args._request_id)||{id:args._request_id,conversation_id:args._conversation_id,body:args._body,attachments,author_name:'Jose',created_at:now};
     if(!fixtureNotes.includes(data))fixtureNotes.unshift(data);
     if(window.fixtureLostNote){window.fixtureLostNote=false;return {error:{message:'Response interrupted'}};}
     return {data};
@@ -76,6 +87,27 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    if(fixtureFailSave)return {data:null,error:{code:'fixture_save_failed',message:'Network unavailable — try again'}};
    fixtureTasks=[{task_id:'new-task',conversation_id:args._details._conversation_id,message_id:args._details._message_id,title:args._details._title,status:'assigned',source:args._source==='message'?'team':'order',metadata:{request_kind:args._request_kind},next_actor_label:`${args._request_kind==='decision'?'Decision':'Next'}: Sandra`,created_at:now,events:[]}];
    return {data:{id:'new-task'},error:null};
+  }};
+  client.storage={from(bucket){
+   if(bucket!=='triage-note-files')throw Error('Unexpected storage bucket');
+   return {
+    async upload(path,file,options){
+     noteUploads.push({path,options});
+     if(window.failNoteUpload===noteUploads.length)return {error:{message:'Upload failed'}};
+     if(noteStorage.has(path))return {error:{statusCode:'409',message:'Already exists'}};
+     noteStorage.set(path,new Blob([await file.arrayBuffer()],{type:file.type}));
+     if(window.loseNoteUpload===noteUploads.length)return {error:{message:'Network failure'}};
+     return {data:{path}};
+    },
+    async download(path){
+     noteDownloads.push(path);
+     return window.failNoteDownload?{error:{message:'Offline'}}:{data:noteStorage.get(path)};
+    },
+    async remove(paths){
+     for(const path of paths)if(!fixtureNotes.some(n=>n.attachments?.some(a=>a.path===path)))noteStorage.delete(path);
+     return {error:null};
+    },
+   };
   }};
   client.from=table=>({
    select(){return this;},order(){return this;},
@@ -679,7 +711,164 @@ for(const width of [390,1366])test(`Buyer order choices ${width}px: review, link
  await expect(card.getByRole('button',{name:'Link this order'})).toBeEnabled();
 });
 
-const replyPhotoFile = name => ({name,mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=','base64')});
+const replyPhotoFile = name => ({name,mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=','base64')});
+for(const width of [390,1366])test(`Team notes at ${width}px save and reopen private photos and documents from the chat and history`,async t=>{
+ const page=await open(t,width);
+ if(width<1021)await page.locator('.ebay-conversation-row').first().click();
+ const notes=page.locator('#triage-notes'),viewer=page.locator('#triage-note-viewer');
+ const picker=notes.locator('[data-notes-files]'),preview=page.locator('[data-notes-preview]');
+ const save=notes.getByRole('button',{name:'Save note'}),reply=page.locator('[name="draftText"]');
+ const closeViewer=()=>viewer.getByRole('button',{name:'Close'}).click();
+ await reply.fill('Buyer reply draft');
+ await page.locator('[data-notes-add]').click();
+ const choose=page.waitForEvent('filechooser');
+ await notes.getByRole('button',{name:'Attach photos or documents'}).click();
+ await (await choose).setFiles([replyPhotoFile('Bracelet.png'),notePdf,replyPhotoFile('Unrelated.png')]);
+ await expect(notes.locator('[data-notes-selected] img')).toHaveCount(2);
+ await notes.getByRole('button',{name:'Remove Unrelated.png'}).click();
+ await expect(notes.locator('[data-note-file]')).toHaveCount(2);
+ await expect(save).toBeEnabled();
+ await notes.getByRole('button',{name:'Open Bracelet.png'}).click();
+ await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth',1);
+ await closeViewer();
+ assert.deepEqual(await page.evaluate(()=>[noteStorage.size,noteDownloads.length]),[0,0]);
+ await noOverflow(page);
+ assert.equal(await notes.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+ await page.screenshot({path:`test-results/triage-note-files-${width}.png`});
+ await save.click();
+ await expect(notes).toBeHidden();
+ await expect(preview.locator('[data-note-file]')).toHaveCount(2);
+ await expect(reply).toHaveValue('Buyer reply draft');
+ await preview.getByRole('button',{name:'Open Bracelet.png'}).click();
+ await expect(viewer.locator('img')).toHaveJSProperty('naturalWidth',1);
+ await expect(viewer.getByText('Try again')).toBeHidden();
+ await expect(viewer.locator('[data-file-tab]')).toHaveAttribute('href',/^blob:/);
+ const download=page.waitForEvent('download');
+ await viewer.getByText('Download',{exact:true}).click();
+ assert.equal((await download).suggestedFilename(),'Bracelet.png');
+ await closeViewer();
+ await page.locator('[data-notes-add]').click();
+ await expect(notes.locator('[data-notes-selected]')).toBeEmpty();
+ await notes.locator('textarea').fill('Newer note about shipping');
+ await save.click();
+ await expect(preview).toContainText('Newer note');
+ if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+ await page.locator('.ebay-conversation-row').nth(1).click();
+ await expect(preview).toBeHidden();
+ if(width<1021)await page.locator('[data-ebay-mobile-view="inbox"]').click();
+ await page.locator('.ebay-conversation-row').first().click();
+ await preview.locator('[data-notes-view]').click();
+ await expect(notes.locator('article')).toHaveCount(2);
+ await notes.locator('textarea').fill('Still writing another note');
+ await page.screenshot({path:`test-results/triage-note-history-${width}.png`});
+ await page.evaluate(()=>window.failNoteDownload=true);
+ await notes.getByRole('button',{name:'Open Delivery confirmation.pdf'}).click();
+ await expect(viewer).toContainText('Couldn’t open');
+ await page.evaluate(()=>window.failNoteDownload=false);
+ await viewer.getByRole('button',{name:'Try again'}).click();
+ await expect(viewer.locator('iframe')).toHaveAttribute('src',/^blob:/);
+ await expect(viewer.locator('[data-file-download]')).toHaveAttribute('download',notePdf.name);
+ const pdfDownload=page.waitForEvent('download');
+ await viewer.locator('[data-file-download]').click();
+ assert.deepEqual(await readFile(await (await pdfDownload).path()),notePdf.buffer);
+ await closeViewer();
+ await expect(notes.locator('textarea')).toHaveValue('Still writing another note');
+ await expect(picker).toBeEnabled();
+ const state=await page.evaluate(()=>({uploads:noteUploads,notes:fixtureNotes,writes:fixtureWrites,downloads:noteDownloads}));
+ assert.equal(state.notes[1].body,'');
+ assert.equal(state.notes[1].attachments.length,2);
+ assert.equal(state.uploads.length,2);
+ assert.ok(state.uploads.every(u=>u.path.startsWith('me/chat-0/'+state.notes[1].id+'/')&&!u.options.upsert));
+ assert.deepEqual(state.writes.map(w=>w.name),['add_ebay_conversation_note','add_ebay_conversation_note']);
+ assert.deepEqual(state.downloads,[0,1,1].map(i=>state.notes[1].attachments[i].path));
+ assert.doesNotMatch(JSON.stringify(state.writes),/blob:|data:|https?:/);
+ await noOverflow(page);
+});
+
+test('Team notes preserve the draft and safely retry partial uploads and lost save responses',async t=>{
+ const page=await open(t,1366);
+ await page.locator('[data-notes-add]').click();
+ const notes=page.locator('#triage-notes'),save=notes.locator('[type=submit]');
+ await notes.locator('textarea').fill('Check delivery');
+ await notes.locator('[data-notes-files]').setInputFiles([replyPhotoFile('box.png'),notePdf]);
+ await page.evaluate(()=>{window.loseNoteUpload=2;window.fixtureLostNote=true;});
+ await save.click();
+ await expect(notes.getByRole('alert')).toContainText('Couldn’t upload');
+ await expect(notes.locator('textarea')).toHaveValue('Check delivery');
+ await expect(notes.locator('[data-note-file]')).toHaveCount(2);
+ assert.deepEqual(await page.evaluate(()=>[fixtureWrites.length,noteUploads.length]),[0,2]);
+ await save.click();
+ await expect(notes.getByRole('alert')).toContainText('confirm the save');
+ await save.click();
+ await expect(notes).toBeHidden();
+ await expect(page.locator('[data-notes-preview] [data-note-file]')).toHaveCount(2);
+ const data=await page.evaluate(()=>({uploads:noteUploads,writes:fixtureWrites,notes:fixtureNotes.length,files:noteStorage.size}));
+ assert.equal(data.uploads.length,3);
+ assert.equal(data.uploads[1].path,data.uploads[2].path);
+ assert.equal(data.writes.length,2);
+ assert.deepEqual(data.writes[0],data.writes[1]);
+ assert.equal(data.notes,1);
+ assert.equal(data.files,2);
+});
+
+test('Team notes reject unsupported or oversized selections and discard abandoned uploads',async t=>{
+ const page=await open(t,1366);
+ await page.locator('[data-notes-add]').click();
+ const notes=page.locator('#triage-notes'),picker=notes.locator('[data-notes-files]'),save=notes.locator('[type=submit]');
+ await picker.setInputFiles([notePdf,{name:'unsafe.svg',mimeType:'image/svg+xml',buffer:Buffer.from('<svg/>')}]);
+ await expect(notes.getByRole('alert')).toContainText('Choose a photo');
+ await expect(save).toBeDisabled();
+ await picker.setInputFiles({name:'unsafe.png',mimeType:'text/html',buffer:Buffer.from('<html/>')});
+ await expect(notes.getByRole('alert')).toContainText('file type does not match');
+ await expect(save).toBeDisabled();
+ await picker.setInputFiles(Array(11).fill(notePdf));
+ await expect(notes.getByRole('alert')).toContainText('up to 10 files');
+ await picker.evaluate(input=>{
+  const dt=new DataTransfer();
+  dt.items.add(new File([new ArrayBuffer(15*1024*1024+1)],'oversize.pdf',{type:'application/pdf'}));
+  input.files=dt.files;input.dispatchEvent(new Event('change'));
+ });
+ await expect(notes.getByRole('alert')).toContainText('15 MB');
+ await expect(save).toBeDisabled();
+ assert.equal(await page.evaluate(()=>noteUploads.length),0);
+ await picker.setInputFiles([notePdf,replyPhotoFile('photo.png')]);
+ await page.evaluate(()=>window.failNoteUpload=2);
+ await save.click();
+ await expect(notes.getByRole('alert')).toContainText('Couldn’t upload');
+ assert.equal(await page.evaluate(()=>noteStorage.size),1);
+ await notes.locator('[data-notes-close]').click();
+ await page.waitForFunction(()=>noteStorage.size===0);
+ await page.locator('[data-notes-add]').click();
+ await expect(save).toBeDisabled();
+ await expect(notes.locator('[data-note-file]')).toHaveCount(0);
+});
+
+test('Team notes allow paste and drop, render text as text and download Office files privately',async t=>{
+ const page=await open(t,1366);
+ await page.locator('[data-notes-add]').click();
+ const notes=page.locator('#triage-notes'),viewer=page.locator('#triage-note-viewer');
+ await notes.locator('textarea').evaluate(input=>{
+  const paste=new DataTransfer(),drop=new DataTransfer();
+  paste.items.add(new File(['screenshot'],'clipboard.png',{type:'image/png'}));
+  drop.items.add(new File(['<img src=x onerror=alert()>'],'delivery & tracking.txt',{type:'text/plain'}));
+  drop.items.add(new File(['Office document'],'report.docx',{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}));
+  input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:paste,bubbles:true,cancelable:true}));
+  input.dispatchEvent(new DragEvent('drop',{dataTransfer:drop,bubbles:true,cancelable:true}));
+ });
+ await expect(notes.locator('[data-note-file]')).toHaveCount(3);
+ await notes.locator('[type=submit]').click();
+ await expect(notes).toBeHidden();
+ await page.getByRole('button',{name:'Open delivery & tracking.txt'}).click();
+ await expect(viewer.locator('pre')).toHaveText('<img src=x onerror=alert()>');
+ await expect(viewer.locator('img')).toHaveCount(0);
+ await expect(viewer.locator('[data-file-tab]')).toBeHidden();
+ await viewer.locator('[data-file-close]').click();
+ const download=page.waitForEvent('download');
+ await page.getByRole('button',{name:'Download report.docx'}).click();
+ assert.equal((await download).suggestedFilename(),'report.docx');
+ await expect(viewer.locator('iframe')).toHaveCount(0);
+});
+
 for(const width of [390,1366])test(`Photo replies ${width}px preview, save, improve and send the selected photos`,async t=>{
  const page=await open(t,width,{photoReply:true});
  await page.route('https://i.ebayimg.com/**',route=>route.fulfill({contentType:'image/png',body:replyPhotoFile('photo.png').buffer}));
