@@ -1,12 +1,29 @@
 import { ebayShipping, ebayOrderLink } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
 import { deliveryWindow, verifiedTime } from './shipment-delivery-window.mjs?v=20261218-48h';
+import { holdExclusions } from './shipment-funds-account.mjs?v=20261223-queue';
+import { accepted, delivered } from './shipment-funds-scan-queue.mjs?v=20261223-queue';
 
 const cents = value => Math.round(Number(value) * 100);
 const trackingOrder = new Intl.Collator('en', {numeric:true});
 const byTracking = (a,b) => trackingOrder.compare(a,b) || a.localeCompare(b);
 const byAmount = (a,b) => (b.heldCents ?? -1) - (a.heldCents ?? -1)
   || String(a.order_number).localeCompare(String(b.order_number));
+
+// Waiting rows already have one verified hold and one final package cutoff per order.
+// Sum in cents and draw a single step for all orders reaching 48 hours together.
+function waitingTimeline(waiting) {
+  const points = [];
+  let cents = 0, orders = 0;
+  for (const row of [...waiting].sort((a,b) => a.followupDueAt.localeCompare(b.followupDueAt))) {
+    const at = Date.parse(row.followupDueAt);
+    cents += row.heldCents;
+    orders++;
+    if (points.at(-1)?.at === at) points.pop();
+    points.push({at, cents, orders});
+  }
+  return points;
+}
 
 // Work on the full filtered list before pagination. A split order has one
 // order-level credit, so keep its tracking numbers together and count it once.
@@ -37,11 +54,11 @@ export const shipmentLabels = {
   unknown: 'Tracking status unconfirmed',
   delivered: 'Delivery confirmed',
 };
-const packageStage = p => p.accepted_at ? 'accepted' : ['awaiting', 'overdue'].includes(p.state) ? 'awaiting' : 'unknown';
+const netCents = record => record?.sales_complete && known(record.net_sales) && record.currency === 'USD' ? cents(record.net_sales) : null;
 export function buildShipmentFundsReport(packages, orderRows, records, now = Date.now()) {
   const byOrder = new Map();
   const live = packages.filter(p => !p.stopped_at && p.state !== 'stopped');
-  const delivered = p => Boolean(p.delivered_at || p.marketplace_delivered || p.state === 'delivered');
+  const packageStage = p => accepted(p,now) ? 'accepted' : ['awaiting', 'overdue'].includes(p.state) ? 'awaiting' : 'unknown';
   for (const p of live) for (const key of new Set(p.orders || [])) {
     if (!byOrder.has(key)) byOrder.set(key, []);
     byOrder.get(key).push(p);
@@ -58,7 +75,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const ebay = identities.get(key)?.platform === 'ebay' ? ebayShipping(followup, now) : null;
     const issueCheck = Date.parse(followup?.issues_checked_at);
     const issuesFresh = Number.isFinite(issueCheck) && issueCheck <= now && now - issueCheck <= 86400000;
-    const exclusions = [...(followup?.exclusions || [])];
+    const exclusions = holdExclusions(followup, record?.holdRestriction);
     if (Number(record?.refunded) > 0 || Number(record?.cancelled) > 0) exclusions.push('Refund or cancellation recorded');
     const heldCents = held && known(payment.held) && Number(payment.held) >= 0 && record?.currency === 'USD' ? cents(payment.held) : null;
     const dates = linked.map(p => p.delivered_at).filter(value => verifiedTime(value, now));
@@ -82,11 +99,13 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       tracking: [...new Set(linked.map(p => String(p.tracking_number ?? '').trim().toUpperCase()).filter(Boolean))].sort(byTracking).join(' / '),
       packageIds: open.map(p => p.id),
       trackingChecked: open.map(p => p.last_checked_at).filter(Boolean).sort()[0] || '',
-      inTransit: open.some(p => Boolean(p.accepted_at)),
+      inTransit: stage === 'accepted',
+      scanTracking: open.filter(p => accepted(p,now)).map(p => p.tracking_number).filter(Boolean).join(' / '),
+      queueState: identities.get(key)?.queueState || (stage === 'accepted' ? 'unknown' : null),
       splitDelivery: open.length > 0 && linked.some(delivered),
-      sales: record?.sales_complete && known(record.net_sales) && record.currency === 'USD' ? cents(record.net_sales) : null,
+      sales: netCents(record),
       held, fundStatus: status,
-      heldCents, buyer:followup?.buyer || '', deliveredAt,
+      heldCents, buyer:followup?.buyer || identities.get(key)?.buyer || '', deliveredAt,
       deliveryDay:window?.deliveryDay || '', followupDueAt:window?.dueAt || '', elapsedHours:window?.elapsedHours ?? null,
       ebay, followupGroup, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
       holdMemo:(followup?.hold_memos || []).join('; '),
@@ -109,6 +128,16 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
   }
   const undelivered = rows.filter(r => r.delivery === 'not_confirmed');
   const transit = rows.filter(r => r.inTransit);
+  const queueGroup = state => {
+    const selected = transit.filter(r => r.queueState === state);
+    const ids = new Set(selected.flatMap(r => byOrder.get(r.key).filter(p => !delivered(p) && accepted(p,now)).map(p => p.id)));
+    return {...group(selected, ids.size), rows:selected};
+  };
+  // Delivered labels are a separate operational check, never an extra sale
+  // or a new source of evidence for 48-hour funds release.
+  const deliveredOpen = [...identities].filter(([,o]) => o.deliveredLabels && o.queueState === 'open')
+    .map(([key,o]) => ({...o,key,scanTracking:o.deliveredLabels,sales:netCents(records.get(key))}));
+  const waiting = rows.filter(r => r.followupGroup === 'waiting');
   const selectedGroup = selected => group(selected, new Set(selected.flatMap(r => byOrder.get(r.key).map(p => p.id))).size);
   const breakdown = ['accepted', 'awaiting', 'unknown'].map(stage => ({stage, label:shipmentLabels[stage],
     ...group(rows.filter(r => r.stage === stage), live.filter(p => !delivered(p) && packageStage(p) === stage).length)}));
@@ -117,10 +146,12 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     ...group(pendingAcceptance.filter(r => r.carriers === carrier), new Set(pendingAcceptance.filter(r => r.carriers === carrier).flatMap(r => r.packageIds)).size)}));
   return {
     generatedAt: new Date(now).toISOString(), rows, breakdown, carrierBreakdown,
-    acceptanceUnconfirmed: group(pendingAcceptance, live.filter(p => !delivered(p) && !p.accepted_at).length),
-    inTransit: group(transit, live.filter(p => !delivered(p) && p.accepted_at).length),
+    acceptanceUnconfirmed: group(pendingAcceptance, live.filter(p => !delivered(p) && !accepted(p,now)).length),
+    inTransit: group(transit, live.filter(p => !delivered(p) && accepted(p,now)).length),
+    scanQueue: {open:queueGroup('open'), closed:queueGroup('closed'), unknown:queueGroup('unknown'),
+      deliveredOpen:{...group(deliveredOpen), rows:deliveredOpen}},
     undelivered: group(undelivered, live.filter(p => !delivered(p)).length),
-    waitingHeld: selectedGroup(rows.filter(r => r.followupGroup === 'waiting')),
+    waitingHeld: {...selectedGroup(waiting), timeline: waitingTimeline(waiting)},
     overdueHeld: selectedGroup(rows.filter(r => r.followupGroup === 'overdue')),
     authenticationHeld: selectedGroup(rows.filter(r => r.followupStatus === 'authentication')),
     excludedHeld: selectedGroup(rows.filter(r => r.followupStatus === 'excluded_issue')),
@@ -140,7 +171,7 @@ export function reportCsv(rows) {
     return '"' + text.replaceAll('"', '""') + '"';
   };
   return [
-    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Hours since delivery', '48 hours after delivery UTC', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link'],
-    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.elapsedHours, r.followupDueAt, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '']),
+    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Hours since delivery', '48 hours after delivery UTC', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link', 'Pending Orders status', 'Shared label match'],
+    ...rows.map(r => [r.platform, r.order_number, r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, shipmentLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.elapsedHours, r.followupDueAt, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '', r.queueState || '', r.sharedLabel ? 'Verify contents' : '']),
   ].map(row => row.map(cell).join(',')).join('\r\n');
 }

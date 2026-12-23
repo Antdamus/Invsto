@@ -173,6 +173,7 @@ test('a shared delivery moves from waiting to verification to the call list once
  const packages=[pkg('one',['a','b','a'],{delivered_at:'2026-12-02T05:00Z'})];
  const snapshot=at=>{
   const r=buildShipmentFundsReport(packages,[],records,Date.parse(at));
+  assert.equal(r.waitingHeld.timeline.length,r.waitingHeld.orders ? 1 : 0);
   return [r.waitingHeld.heldAmount,r.overdueHeld.heldAmount,r.followupNeedsVerification.orders];
  };
  assert.deepEqual(snapshot('2026-12-04T04:59:59Z'),[75,0,0]);
@@ -181,4 +182,49 @@ test('a shared delivery moves from waiting to verification to the call list once
  assert.deepEqual(snapshot('2026-12-04T05:02Z'),[0,30,1]);
  records.get('b').payment.checked='2026-12-04T05:03Z';
  assert.deepEqual(snapshot('2026-12-04T05:04Z'),[0,75,0]);
+});
+
+test('waiting timeline adds verified cents once per order at its final delivery plus 48 hours',()=>{
+ const packages=[
+  pkg('later',['split','second','second'],{delivered_at:'2026-12-03T18:20:02-05:00'}),
+  pkg('earlier',['split','first'],{delivered_at:'2026-12-03T13:12:00Z'}),
+  pkg('other',['third'],{delivered_at:'2026-12-03T23:20:02Z'}),
+  pkg('stopped',['first'],{state:'stopped',delivered_at:'2026-12-04T01:30Z'})
+ ];
+ const records=new Map([['first',rec(20,0.10)],['second',rec(50,0.20)],['split',rec(60,20.07)],
+  ['third',rec(90,40,{payment:{fund:'mixed',held:12.34,credit:90,checked:'2026-12-04T01:00Z'}})]]);
+ const {waitingHeld:g}=buildShipmentFundsReport(packages,[],records,now);
+ assert.deepEqual(g.timeline,[
+  {at:Date.parse('2026-12-05T13:12:00Z'),cents:10,orders:1},
+  {at:Date.parse('2026-12-05T23:20:02Z'),cents:3271,orders:4}
+ ]);
+ assert.equal(g.timeline.at(-1).cents/100,g.heldAmount);
+ assert.equal(g.timeline.at(-1).orders,g.orders);
+});
+
+test('an open issue removes only the affected order from a shared delivery, including at the final step',()=>{
+ const clear=rec(20,17.25);
+ const records=new Map([
+  ['clear',clear],['return',rec(50,45)],['dispute',rec(100,90)],['claim',rec(80,75)],
+  ['refund',rec(50,45,{refunded:1})],['cancel',rec(30,23,{cancelled:30})],
+  ['auth',rec(20,15,{followup:{...clear.followup,hold_memos:['Within 24 hours of authentication']}})],
+  ['unknown',rec(10,null)],['missing',rec(1000,950,{followup:null})],
+  ['stale',rec(60,55,{followup:{...clear.followup,issues_checked_at:'2026-12-01T00:00Z'}})]
+ ]);
+ const orders=[...records.keys()].map(id=>({platform:'ebay',order_id:id,order_number:id}));
+ const keys=[...records.keys()].map(id=>'ebay:'+id);
+ const packages=[pkg('shared',keys.filter(k=>k!=='ebay:dispute'),{delivered_at:'2026-12-03T13:00Z'}),
+  pkg('last',['ebay:dispute'],{delivered_at:'2026-12-03T14:00Z'})];
+ const read=()=>buildShipmentFundsReport(packages,orders,new Map([...records].map(([id,r])=>['ebay:'+id,r])),now);
+ assert.equal(read().waitingHeld.timeline.at(-1).cents,22725);
+ records.get('return').followup.exclusions=['Open return'];
+ records.get('dispute').followup.issues=[{kind:'payment_dispute',status:'OPEN'}];
+ records.get('claim').followup.exclusions=['Active buyer claim'];
+ const result=read();
+ assert.deepEqual(result.waitingHeld.timeline,[{at:Date.parse('2026-12-05T13:00Z'),cents:1725,orders:1}]);
+ assert.equal(result.excludedHeld.orders,5);
+ assert.equal(result.authenticationHeld.orders,1);
+ assert.equal(result.followupNeedsVerification.orders,3);
+ records.get('return').followup.exclusions=[];
+ assert.equal(read().waitingHeld.timeline.at(-1).cents,6225);
 });

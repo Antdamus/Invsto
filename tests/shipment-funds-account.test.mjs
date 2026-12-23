@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {buildAccountFunds,reconcileShipmentPayments} from '../shipment-funds-account.mjs';
+import {buildShipmentFundsReport} from '../shipment-funds-report.mjs';
 import {sellerFundsSummary} from '../supabase/functions/ebay-order-sync/account-holds.ts';
 const now=Date.parse('2026-12-06T18:30Z');
 const sale=(id,cents,extra={})=>({kind:'sale',ref:id,oid:id,order_id:id,order_status:'fulfilled',cents,...extra});
@@ -55,4 +56,24 @@ test('the ledger splits delivered credits using the same exclusive groups as the
  const groups=model.groups.filter(g=>g.count).map(g=>[g.stage,g.count,g.cents]);
  assert.deepEqual(groups,[['waiting',1,9000],['overdue',1,5000],['verification',1,4000]]);
  assert.equal(model.routine.cents,18000);
+});
+test('a linked reserve blocks its sale in both the waiting timeline and the account without double-subtracting',()=>{
+ const entries=[sale('disputed',1000),sale('returned',1200),sale('clear',900),sale('cancelled',800,{order_status:'cancelled'}),
+  {kind:'dispute',ref:'d1',oid:'disputed',cents:400},{kind:'return',ref:'r1',oid:'returned',cents:700},
+  {kind:'return',ref:'unmatched',cents:600}];
+ const account=snapshot(entries);
+ const orders=entries.slice(0,4).map(({oid})=>({platform:'ebay',order_number:oid,order_id:oid}));
+ const followups=clear(orders.map(o=>o.order_id));
+ const raw=new Map(orders.map(o=>['ebay:'+o.order_id,{...o,currency:'USD',followup:followups.get('ebay:'+o.order_id)}]));
+ const records=reconcileShipmentPayments(raw,account,now);
+ const r=buildShipmentFundsReport([{id:'shared',orders:[...raw.keys()],delivered_at:'2026-12-05T18:00Z'}],orders,records,now);
+ assert.equal(r.waitingHeld.orders,1);
+ assert.equal(r.waitingHeld.timeline.at(-1).cents,900);
+ assert.equal(r.excludedHeld.heldAmount,30);
+ const result=buildAccountFunds(account,r.rows,followups,now);
+ assert.equal(result.routine.cents,900);
+ assert.equal(result.reserves.cents,1700);
+ assert.equal(result.excluded.cents,3000);
+ assert.equal(result.total.cents,5600);
+ assert.ok(!raw.get('ebay:disputed').holdRestriction);
 });

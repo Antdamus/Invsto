@@ -1,0 +1,72 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {shipmentOrders,orderWorkspaceLink} from '../shipment-funds-scan-queue.mjs';
+import {buildShipmentFundsReport,reportCsv} from '../shipment-funds-report.mjs';
+import {buildAccountFunds} from '../shipment-funds-account.mjs';
+
+const now = Date.parse('2026-12-23T20:00Z');
+const order = (id,platform='ebay') => ({platform,order_id:id,order_number:'order-'+id});
+const check = (id,pkg,is_open,shared_label=false) => ({...order(id),package_id:pkg,is_open,shared_label,buyer:'buyer-'+id});
+const pkg = (id,orders,fields={}) => ({id,orders,accepted_at:'2026-12-22T18:20Z',tracking_number:'USPS-'+id,...fields});
+const records = new Map(['a','b','c','d','e'].map((id,i)=>['ebay:'+id,{
+  currency:'USD',sales_complete:true,net_sales:[14.55,1.01,51.03,33,0][i],payment:{fund:'held',held:1,checked:'2026-12-23T19:55Z'},
+  followup:{issues_checked_at:'2026-12-23T19:55Z'}
+}]));
+const build = (index,checks,finance=records,market='all') => {
+  const {orders,packages} = shipmentOrders(index,market,checks,now);
+  return buildShipmentFundsReport(packages,orders,finance,now);
+};
+test('split and combined shipments count one whole order and one current status across each dollar summary',()=>{
+  const index={orders:[order('a'),order('b'),order('a')],packages:[
+    pkg('p',['ebay:a','ebay:b','ebay:a']),pkg('split',['ebay:a']),pkg('old',['ebay:a'],{delivered_at:'2026-12-22T21:00Z'})]};
+  const checks=[check('a','p',true),check('a','split',true),check('a','old',true),check('b','p',false),
+    check('c','p',true,true),check('c','p',true,true)];
+  const report=build(index,checks), q=report.scanQueue;
+  assert.equal(report.inTransit.orders,3);
+  assert.equal(report.inTransit.itemValue,66.59);
+  assert.equal(q.open.orders,2);assert.equal(q.open.itemValue,65.58);assert.equal(q.open.packages,2);
+  assert.equal(q.closed.orders,1);assert.equal(q.closed.itemValue,1.01);
+  assert.equal(q.deliveredOpen.orders,0);assert.equal(q.unknown.orders,0);
+  assert.equal(q.open.rows[0].scanTracking,'USPS-p / USPS-split');
+  assert.equal(q.open.rows[1].buyer,'buyer-c');
+  assert.equal(index.packages[0].orders.length,3);
+  const csv=reportCsv(report.rows);
+  assert.match(csv,/Pending Orders status/);assert.match(csv,/"open","Verify contents"/);
+  const entries=['a','b','c'].map((id,i)=>({ref:id,oid:'order-'+id,order_id:id,kind:'sale',cents:100+i,order_status:'fulfilled'}));
+  const issues=new Map([...records].map(([key,r])=>[key,r.followup]));
+  const held=buildAccountFunds({verified_at:'2026-12-23T19:55Z',ledger_cents:303,entries},report.rows,issues,now);
+  assert.deepEqual(held.groups.filter(g=>g.count).map(g=>[g.stage,g.cents]),[['accepted_open',202],['accepted_closed',101]]);
+  assert.equal(held.routine.cents,303);assert.equal(held.rows[0].pendingOpen,true);
+  const after=build(index,[check('a','p',false),check('a','split',false),check('b','p',false)]);
+  assert.equal(after.scanQueue.open.orders,0);assert.equal(after.scanQueue.closed.itemValue,15.56);
+});
+test('open delivered labels remain visible, independently of delivery confirmation and 48-hour payouts',()=>{
+  const index={orders:[order('a')],packages:[pkg('d',['ebay:a'],{delivered_at:'2026-12-23T08:00Z'})]};
+  const r=build(index,[check('a','d',true),check('b','d',true,true),check('b','d',true,true)]);
+  assert.equal(r.scanQueue.deliveredOpen.orders,2);assert.equal(r.scanQueue.deliveredOpen.itemValue,15.56);
+  assert.equal(r.scanQueue.open.orders,0);assert.equal(r.inTransit.orders,0);assert.equal(r.total.orders,1);
+  assert.equal(r.waitingHeld.orders,1);assert.equal(r.waitingHeld.heldAmount,1);
+  assert.equal(r.rows.some(x=>x.key==='ebay:b'),false);
+});
+test('ignore packing alone, invalid scans, other markets, stopped labels and stray identity matches',()=>{
+  const packages=[pkg('a',['ebay:a'],{accepted_at:null}),pkg('b',['ebay:b'],{accepted_at:'invalid'}),
+    pkg('c',['ebay:c'],{accepted_at:'2026-12-25T00:00Z'}),pkg('d',['ebay:d'],{stopped_at:'2026-12-23T10:00Z'}),
+    pkg('e',['ebay:e','tiktok:e'])];
+  const r=build({orders:[...['a','b','c','d','e'].map(i=>order(i)),order('e','tiktok')],packages},
+   [...['a','b','c','d'].map(i=>check(i,i,true)),{...check('e','e',true),order_number:'wrong'},check('c','e',true)],records,'ebay');
+  assert.equal(r.inTransit.orders,1);assert.equal(r.scanQueue.unknown.orders,1);assert.equal(r.scanQueue.open.orders,0);
+  assert.equal(r.scanQueue.closed.orders,0);assert.equal(r.scanQueue.unknown.itemValueKnown,1);
+  assert.equal(r.rows.some(x=>x.platform==='tiktok'),false);
+});
+test('incomplete queue checks never imply closed and unavailable values never become verified zeros',()=>{
+  const index={orders:[order('a'),order('b')],packages:[pkg('p',['ebay:a','ebay:b']),pkg('split',['ebay:a'])]};
+  for(const checks of [null,[],[check('a','p',false)]]) {
+    const r=build(index,checks);
+    assert.equal(r.scanQueue.unknown.orders,2);assert.equal(r.scanQueue.closed.orders,0);
+  }
+  const q=build(index,[check('a','p',true),check('b','p',true)],new Map([['ebay:a',records.get('ebay:a')]])).scanQueue;
+  assert.equal(q.open.orders,2);assert.equal(q.open.itemValue,14.55);assert.equal(q.open.itemValueKnown,1);
+  assert.equal(orderWorkspaceLink(q.open.rows[0],true),'pending-orders.html?orderId=order-a');
+  assert.equal(orderWorkspaceLink(order('a b','whatnot'),true),'pending-whatnot-orders.html?search=order-a%20b');
+  assert.equal(orderWorkspaceLink(order('a','tiktok'),false),'pending-tiktok-orders.html?view=history&search=order-a');
+});

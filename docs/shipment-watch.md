@@ -73,6 +73,16 @@ We measure elapsed time from the latest verified delivery timestamp. The report 
 
 Validation: `node --test tests/shipment-delivery-window.test.mjs tests/shipment-funds-report.test.mjs tests/shipment-funds-followup-database.test.mjs tests/shipment-funds-report-browser.test.mjs tests/shipment-watch-money.test.mjs`.
 
+### Carrier scans and Pending Orders
+
+In **Shipment & funds report**, expand either amount under **Carrier accepted · delivery pending** to open the matching orders. The split uses net item value for the whole order, counted once even with several labels. The eBay account table uses the same split for eligible held credits. Those two measures should be read separately.
+
+The admin-only `shipment_funds_scan_queue` reader checks current line membership on each shipment refresh. A pending or partially fulfilled eBay line keeps the order open. TikTok and Whatnot use their own pending queue rules. Missing evidence stays unverified. A saved label, staff scan or marketplace status alone cannot qualify an order. The carrier must have recorded acceptance on an active package.
+
+When a worker closes only part of a combined shipment, the report can also match a remaining open line by marketplace, buyer, exact tracking number and the same saved label reference. The review list keeps delivered labels separate from in-transit totals. Check the actual contents before closing anything in Pending Orders. A label match alone never creates a delivered hold or changes packing, payment, inventory or tracking records. Labels with no associated carrier tracker remain outside the split.
+
+Apply `20261223230000_shipment_funds_scan_queue.sql` before publishing the updated report. Run `node --test tests/shipment-funds-scan-queue.test.mjs tests/shipment-funds-scan-queue-database.test.mjs tests/shipment-funds-report-browser.test.mjs` to check the queues and review links.
+
 ### Values, buyer reports and transit filters
 
 Shipment Watch loads a complete lightweight index before paginating, so value, first-scan date and elapsed-transit sorting applies to the entire matching result. Financial evidence loads separately in batches of at most 50 orders with three concurrent requests; carrier records stay usable during that work. The overview deduplicates orders across split/replacement labels and counts each linked order once. Card values describe the **whole linked orders**, not a fabricated allocation to individual packages. USD net item values and earnings reuse the dashboard/history reconciliation, including refunds, cancellations, incomplete deductions and negative earnings. Missing values remain unverified and are excluded from value ranges; unknown values sort last.

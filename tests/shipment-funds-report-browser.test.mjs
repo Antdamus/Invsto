@@ -6,14 +6,14 @@ import {chromium,expect} from '@playwright/test';
 let server,browser,origin;
 const root=new URL('../',import.meta.url);
 const orders=['a','b','c','d','e','f','g'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
-const packages=orders.map((o,i)=>({id:'package-'+i,orders:['ebay:'+o.order_id],state:i===2?'stopped':[1,3,5,6].includes(i)?'delivered':'moving',accepted_at:i===4?null:'2026-12-01',marketplace_delivered:[1,3,5,6].includes(i),delivered_at:i===6?'2026-12-03T13:00Z':[1,3,5].includes(i)?'2026-11-20T15:00Z':null,stopped_at:i===2?'2026-12-03':null}));
+const packages=orders.map((o,i)=>({id:'package-'+i,tracking_number:i===0?'9400000000000000000000':null,orders:['ebay:'+o.order_id],state:i===2?'stopped':[1,3,5,6].includes(i)?'delivered':'moving',accepted_at:i===4?null:'2026-12-01',marketplace_delivered:[1,3,5,6].includes(i),delivered_at:i===6?'2026-12-03T13:00Z':[1,3,5].includes(i)?'2026-11-20T15:00Z':null,stopped_at:i===2?'2026-12-03':null}));
 const financials=orders.map((o,i)=>({key:'ebay:'+o.order_id,...o,currency:'USD',net_sales:[100,50,0,200,300,65,25][i],sales_complete:true,payment:i===4?{}:{fund:'held',credit:[90,40,0,170,270,60,20][i],held:i===3?null:[90,40,0,170,270,60,20][i],checked:'2026-12-03T23:00:00Z',source:'Finances API'}}));
 const followup=orders.map(o=>({key:'ebay:'+o.order_id,buyer:'buyer-'+o.order_id,ebay_shipping:{status:o.order_id==='b'?'label_created':'no_tracking',checked:'2026-12-04T00:00:00Z'},issues_checked_at:'2026-12-04T01:00Z',exclusions:o.order_id==='f'?['Open return']:[],hold_memos:['Estimated release on Dec 4']}));
 before(async()=>{
  server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
   if(path==='/initSupabase.js'){
-   res.setHeader('Content-Type','text/javascript');return res.end(`window.supabaseClient={rpc:async(name,args)=>{window.calls.push({name,args});if(name==='shipment_funds_account')return {data:window.accountFixture||null};if(name==='shipment_watch_index')return {data:${JSON.stringify({packages,orders,settings:{can_finance:true}})}};if(name==='shipment_watch_financials')return window.failFinance?{error:{message:'Unavailable'}}:{data:${JSON.stringify(financials)}};if(name==='shipment_funds_followup')return window.failFollowup?{error:{message:'Unavailable'}}:{data:[...${JSON.stringify(followup)},...(window.accountFollowups||[])]};throw Error('Unexpected RPC');},auth:{getSession:async()=>({data:{session:{user:{id:'test'}}}}),onAuthStateChange:fn=>{window.signOut=()=>fn('SIGNED_OUT');}}};window.calls=[];`);
+   res.setHeader('Content-Type','text/javascript');return res.end(`window.supabaseClient={rpc:async(name,args)=>{window.calls.push({name,args});if(name==='shipment_funds_account')return {data:window.accountFixture||null};if(name==='shipment_watch_index')return {data:${JSON.stringify({packages,orders,settings:{can_finance:true}})}};if(name==='shipment_funds_scan_queue')return window.failQueue?{error:{message:'Not available'}}:{data:window.queue||[{platform:'ebay',order_id:'a',order_number:'order-a',package_id:'package-0',is_open:false}]};if(name==='shipment_watch_financials')return window.failFinance?{error:{message:'Unavailable'}}:{data:${JSON.stringify(financials)}};if(name==='shipment_funds_followup')return window.failFollowup?{error:{message:'Unavailable'}}:{data:[...${JSON.stringify(followup)},...(window.accountFollowups||[])]};throw Error('Unexpected RPC');},auth:{getSession:async()=>({data:{session:{user:{id:'test'}}}}),onAuthStateChange:fn=>{window.signOut=()=>fn('SIGNED_OUT');}}};window.calls=[];`);
   }
   if(!/^\/[\w./-]+$/.test(path)||path.includes('..'))return res.writeHead(404).end();
   try{res.setHeader('Content-Type',path.endsWith('.html')?'text/html':path.endsWith('.css')?'text/css':'text/javascript');res.end(await readFile(new URL('.'+path,root)));}catch{res.writeHead(404).end();}
@@ -37,7 +37,7 @@ for(const width of [390,1366])test(`account credits include pending labels, reco
  await page.goto(origin+'/shipment-funds-report.html');await expect(page.locator('#report-status')).toContainText('Report ready');
  const account=page.locator('#report-account');await expect(account.locator('.account-amount')).toHaveText('$220.00');
  await expect(account).toContainText('Pending orders · awaiting label');await expect(account).toContainText('Label saved · packing not completed');
- await account.getByText('Label saved · packing not completed · 1 orders · $120.00',{exact:true}).click();
+ await account.getByText('Label saved · packing not completed · 1 order · $120.00',{exact:true}).click();
  await expect(account).toContainText('123456789012');await expect(account.getByRole('link',{name:'labeled-order'})).toHaveAttribute('href','pending-orders.html?orderId=labeled-order');
  await account.getByText('Reconcile with the eBay dashboard · $330.00 held',{exact:true}).click();
  await expect(account).toContainText('Excluded sale credits');await expect(account).toContainText('$60.00');await expect(account).toContainText('$50.00');
@@ -53,6 +53,62 @@ for(const width of [390,1366])test(`account credits include pending labels, reco
  assert.deepEqual(errors,[]);
 });
 after(async()=>{await browser?.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});});
+for(const width of [375,1366])test(`carrier totals and order links follow live queue changes independently of payment reloads at ${width}px`,async t=>{
+ const context=await browser.newContext({viewport:{width,height:950}});t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.install({time:new Date('2026-12-04T01:59Z')});
+ await page.clock.pauseAt(new Date('2026-12-04T02:00Z'));
+ await page.addInitScript(()=>{
+   const mk=(id,amount)=>({kind:'sale',ref:id,oid:'order-'+id,order_id:id,order_status:'fulfilled',cents:amount});
+   window.accountFixture={verified_at:'2026-12-04T01:30Z',ledger_cents:15600,entries:[mk('a',9000),mk('e',6600)]};
+   window.queue=[
+    {platform:'ebay',order_id:'a',order_number:'order-a',is_open:true,buyer:'<img onerror=alert(1)>',package_id:'package-0'},
+    {platform:'ebay',order_id:'e',order_number:'order-e',is_open:true,buyer:'sample',package_id:'package-0',shared_label:true},
+    {platform:'ebay',order_id:'b',order_number:'order-b',is_open:true,package_id:'package-1'}
+   ];
+ });
+ await page.goto(origin+'/shipment-funds-report.html');
+ const panel=page.locator('.scan-split'),open=panel.locator('[data-queue="open"]'),closed=panel.locator('[data-queue="closed"]');
+ await expect(open.locator('summary b')).toHaveText('$400.00');await expect(closed).toContainText('$0.00');
+ const delivered=panel.locator('[data-queue="deliveredOpen"]');
+ await expect(delivered.locator('summary b')).toHaveText('$50.00');
+ await delivered.locator('summary').click();
+ await expect(delivered.getByRole('link')).toHaveAttribute('href','pending-orders.html?orderId=order-b');
+ await delivered.locator('summary').click();
+ await open.locator('summary').click();
+ await expect(open.getByRole('link',{name:/order-e/})).toHaveAttribute('href','pending-orders.html?orderId=order-e');
+ await expect(open.locator('img')).toHaveCount(0);
+ const credit=page.locator('#report-account [data-stage="accepted_open"]');
+ await expect(credit.locator('summary')).toContainText('$156.00');
+ await credit.locator('summary').click();
+ await expect(credit.getByRole('link',{name:'order-a',exact:true})).toHaveAttribute('href','pending-orders.html?orderId=order-a');
+ await page.evaluate(()=>{window.queue[0].is_open=false;});
+ await page.clock.fastForward(60000);
+ await expect(open.locator('summary b')).toHaveText('$300.00');
+ await expect(open).toContainText('9400000000000000000000');
+ await expect(closed.locator('summary b')).toHaveText('$100.00');
+ await expect(open.getByRole('link')).toBeVisible();
+ await expect(credit.locator('summary')).toContainText('$66.00');
+ await expect(page.locator('#report-account [data-stage="accepted_closed"] summary')).toContainText('$90.00');
+ assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='shipment_watch_financials').length),1);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await mkdir(new URL('../outputs/shipment-funds-report/',import.meta.url),{recursive:true});
+ await page.locator('#report-summary article').first().screenshot({path:new URL(`../outputs/shipment-funds-report/queue-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
+ await closed.locator('summary').click();
+ await expect(closed.getByRole('link')).toHaveAttribute('href','ebay-order-history.html?focusOrder=order-a&allDates=1');
+ await page.evaluate(()=>window.queue=[]);
+ await page.clock.fastForward(60000);
+ await expect(panel.locator('[data-queue="unknown"]')).toContainText('Queue status unverified');
+ await expect(closed).toHaveCount(0);
+ await page.evaluate(()=>window.failQueue=true);
+ await page.clock.fastForward(60000);
+ await expect(page.locator('#report-summary')).toContainText('Pending Orders could not be checked');
+ await expect(page.locator('#report-account [data-stage="accepted_unknown"] summary')).toContainText('$90.00');
+ await expect(panel).toHaveCount(0);
+ await page.evaluate(()=>window.signOut());await expect(page.locator('#report-summary')).toBeEmpty();
+ assert.deepEqual(errors,[]);
+});
 test('live holds use only the signed-in holds reader, keep the prior list on failure and reconcile releases',async t=>{
  const context=await browser.newContext({viewport:{width:390,height:900}});t.after(()=>context.close());
  await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
@@ -134,6 +190,10 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(cards.nth(2)).toContainText('Delivered · under 2 days');
  await expect(cards.nth(3)).toContainText('2 days after delivery · still on hold');
  await expect(cards.nth(2)).toContainText('$20.00');await expect(cards.nth(2)).toContainText('1 of 1 amounts verified');
+ await expect(cards.nth(2).locator('output')).toContainText('$20.00 · 1 order');
+ await expect(cards.nth(2).locator('output')).toContainText('Dec 5, 8:00:00 AM EST');
+ await expect(cards.nth(2).locator('.hold-readout button:visible')).toHaveCount(0);
+ await expect(cards.nth(3).locator('.hold-timeline')).toHaveCount(0);
  await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
  await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(1);
  await expect(page.locator('#report-held-rows .tracking-group')).toContainText('No tracking number');
@@ -178,11 +238,98 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await page.screenshot({path:new URL(`../outputs/shipment-funds-report/report-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1'),fullPage:true});
  const download=page.waitForEvent('download');await page.locator('#report-export').click();const csv=await readFile(await(await download).path(),'utf8');
  assert.equal(csv.split('\r\n').length,7);assert.doesNotMatch(csv,/order-c/);assert.match(csv,/excluded_issue/);
- assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_funds_account','shipment_watch_index','shipment_watch_financials','shipment_funds_followup']);
+ assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_funds_account','shipment_watch_index','shipment_funds_scan_queue','shipment_watch_financials','shipment_funds_followup']);
  await page.evaluate(()=>window.failFollowup=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified');
  await expect(cards.nth(2)).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
+ await expect(page.locator('.hold-timeline')).toHaveCount(0);
  await page.evaluate(()=>window.failFinance=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
  await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 6 orders');assert.deepEqual(errors,[]);
+});
+test('the timeline tracks saved deliveries and issues, fails closed, and rolls off on the exact cutoff',async t=>{
+ const context=await browser.newContext({viewport:{width:375,height:850},hasTouch:true,timezoneId:'America/Los_Angeles'});
+ t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.install({time:new Date('2026-12-23T14:56Z')});
+ await page.clock.pauseAt(new Date('2026-12-23T14:57Z'));
+ await page.addInitScript(()=>{
+  const checked='2026-12-23T14:24Z';
+  const orders=['a','b','c','d'].map(order_id=>({platform:'ebay',order_id,order_number:'o-'+order_id}));
+  const held={a:11.05,b:28.35,c:100.20,d:60.90};
+  window.calls=[];
+  window.testRpc=async(name,args)=>{
+   window.calls.push(name);
+   if(name==='shipment_funds_account')return {data:null};
+   if(name==='shipment_watch_index')return {data:{orders,settings:{can_finance:true},packages:[
+    {id:'shared',orders:['ebay:a','ebay:b'],delivered_at:'2026-12-21T15:01:30Z'},
+    {id:'last',orders:['ebay:c'],delivered_at:'2026-12-23T02:47:28Z'},
+    {id:'incoming',orders:['ebay:d'],delivered_at:window.delivery}
+   ]}};
+   if(name==='shipment_watch_financials')return {data:args._orders.map(({order_id:id})=>({
+    key:'ebay:'+id,currency:'USD',payment:{fund:'held',held:held[id],credit:held[id],checked}
+   }))};
+   if(name==='shipment_funds_followup')return window.offline?{error:{message:'Unable to verify'}}:
+    {data:args._orders.map(({order_id:id})=>({key:'ebay:'+id,issues_checked_at:checked,
+     exclusions:window.blocked?.[id]?[window.blocked[id]]:[],ebay_shipping:{status:id==='a'?'label_created':'delivered',checked}}))};
+   throw Error(name);
+  };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+  body:'window.supabaseClient={rpc:window.testRpc,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:fn=>window.signOut=()=>fn("SIGNED_OUT")}};'}));
+ await page.goto(origin+'/shipment-funds-report.html#waiting-holds');
+ const card=page.locator('#waiting-holds'), value=card.locator('output'), amount=card.locator('.amount');
+ const tick=async()=>{await page.clock.fastForward(60000);await expect(page.locator('#report-refresh')).toBeEnabled();};
+ await expect(amount).toHaveText('$139.60');
+ await expect(card.locator('.hold-timeline')).toBeInViewport();
+ await page.locator('#report-jumps a[href="#carrier-scans"]').tap();
+ await expect(page.locator('#carrier-scans')).toBeInViewport();
+ await page.locator('#report-jumps a[href="#waiting-holds"]').tap();
+ await expect(value).toBeInViewport();
+ await expect(value).toContainText('$139.60 · 3 orders');
+ await expect(value).toContainText('Dec 24, 9:47:28 PM EST');
+ await card.getByRole('button',{name:'Previous 48-hour time'}).tap();
+ await expect(value).toContainText('$39.40 · 2 orders');
+ await card.getByRole('button',{name:'Next 48-hour time'}).tap();
+ await card.locator('.hold-tick').first().tap();
+ await expect(value).toContainText('Dec 23, 10:01:30 AM EST');
+ await card.locator('.hold-tick').last().tap();
+ await expect(value).toContainText('$139.60');
+ await card.getByRole('button',{name:'View waiting orders'}).tap();
+ await page.locator('#report-ebay-status').selectOption('label_created');
+ await expect(page.locator('#report-held-count')).toHaveText('1 unique order · $11.05');
+ await expect(value).toContainText('$139.60');
+ await page.evaluate(()=>{window.delivery='2026-12-22T01:10Z';});
+ await tick();
+ await expect(value).toContainText('$200.50 · 4 orders');
+ await page.evaluate(()=>{window.blocked={b:'Open return',c:'Open dispute'};});
+ await tick();
+ await expect(amount).toHaveText('$71.95');
+ await expect(value).toContainText('$71.95 · 2 orders');
+ await expect(value).toContainText('Dec 23, 8:10:00 PM EST');
+ await page.evaluate(()=>{window.offline=true;});
+ await tick();
+ await expect(amount).toHaveText('$0.00');
+ await expect(card.locator('.hold-timeline')).toHaveCount(0);
+ await expect(card.locator('.hold-timeline-empty')).toContainText('48-hour release graph');
+ await expect(page.locator('#report-status')).toContainText('unverified');
+ await page.evaluate(()=>{window.offline=false;});
+ await tick();
+ await expect(value).toContainText('$71.95');
+ const calls=await page.evaluate(()=>window.calls);
+ assert.equal(calls.filter(name=>name==='shipment_watch_financials').length,1);
+ await page.clock.fastForward(29999);
+ await expect(amount).toHaveText('$71.95');
+ await page.clock.fastForward(1);
+ await expect(amount).toHaveText('$60.90');
+ await expect(value).toContainText('$60.90 · 1 order');
+ await expect(page.locator('#report-held-count')).toContainText('0 unique orders');
+ await expect(page.locator('#overdue-holds .amount')).toHaveText('$0.00');
+ await page.evaluate(()=>window.signOut());
+ await page.clock.fastForward(16*60000);
+ assert.deepEqual(await page.evaluate(()=>window.calls),calls);
+ await expect(card).toHaveCount(0);
+ assert.deepEqual(errors,[]);
 });
 test('held orders sort before pagination and the complete CSV follows the selected sort',async t=>{
  const context=await browser.newContext({viewport:{width:1366,height:900}});t.after(()=>context.close());
