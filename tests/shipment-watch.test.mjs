@@ -113,7 +113,8 @@ test('saved labels use one capped job, promote on physical close, and keep retur
  `);
  for (const name of ['20261223230000_shipment_funds_scan_queue','20261224003000_shipment_funds_worklist',
    '20261224010500_shipment_funds_check_result','20261224015000_shipment_order_issues',
-   '20261224190000_shipment_saved_labels','20261224190100_shipment_scan_evidence']) await migration(name);
+   '20261224190000_shipment_saved_labels','20261224190100_shipment_scan_evidence',
+   '20261224191500_shipment_shared_label_links']) await migration(name);
  const jobs=()=>val('select shipment_watch_jobs() value');
  assert.deepEqual(await jobs(),[]);
  await db.exec(`set test.actor='${other}';update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid(),monthly_limit=1;`);
@@ -137,7 +138,21 @@ test('saved labels use one capped job, promote on physical close, and keep retur
  assert.equal(await val('select count(*)::int value from shipment_watch_packages where tracking_number=$1',[track]),1);
  assert.equal(await val("select count(*)::int value from shipment_watch_items where package_id=$1 and not label_only and closed_at is not null",[id]),1);
  assert.equal(await val("select source value from shipment_watch_packages where id=$1 and accepted_at is not null and registration_attempt_at is not null",[id]),'verified_close');
+ // A combined label packed before tracking began has only its closed order.
+ // A common tracking number alone must never associate a second order.
+ await db.exec(`delete from shipment_watch_items where package_id='${id}' and label_only;
+   update shipment_watch_items set label_refs='["different.pdf"]' where package_id='${id}'`);
  assert.deepEqual(await jobs(),[]);
+ assert.equal(await val('select count(*)::int value from shipment_watch_items where package_id=$1',[id]),1);
+ await db.exec(`update shipment_watch_items set label_refs=(select jsonb_agg(distinct label_ref)
+   from shipping_label_scan_index where tracking='${track}' and order_number='11-22222-33333') where package_id='${id}'`);
+ assert.deepEqual(await jobs(),[]);
+ assert.deepEqual(await jobs(),[]);
+ assert.equal(await val('select count(*)::int value from shipment_watch_items where package_id=$1 and label_only and quantity=0 and closed_at is null',[id]),1);
+ assert.equal(await val('select count(*)::int value from shipment_watch_packages where tracking_number=$1',[track]),1);
+ const mixed=await val("select shipment_watch_index('active') value");
+ assert.deepEqual(mixed.packages.find(p=>p.id===id).orders.sort(),['ebay:'+oid,'ebay:'+phone].sort());
+ assert.deepEqual(mixed.packages.find(p=>p.id===id).label_orders,['ebay:'+phone]);
  await db.exec(`set test.actor='${other}';update shipment_watch_packages set carrier_status='RETURNED' where id='${id}'`);
  const flags=()=>val("select shipment_funds_followup($1) value",[[{platform:'ebay',order_id:oid},{platform:'ebay',order_id:phone}]]);
  assert.ok((await flags()).every(x=>x.exclusions.includes('Carrier return to sender')));

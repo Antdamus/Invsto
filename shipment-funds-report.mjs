@@ -3,7 +3,7 @@ import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
 import { deliveryWindow, verifiedTime } from './shipment-delivery-window.mjs?v=20261218-48h';
 import { accountGroupLabels, holdExclusions } from './shipment-funds-account.mjs?v=20261224-pickup';
 import { updateHeading, updateLabels, updateReason } from './shipment-tracking-status.mjs?v=20261224-pickup';
-import { accepted, delivered } from './shipment-funds-scan-queue.mjs?v=20261224-label-monitor';
+import { accepted, delivered } from './shipment-funds-scan-queue.mjs?v=20261224-shared-labels';
 
 const cents = value => Math.round(Number(value) * 100);
 const trackingOrder = new Intl.Collator('en', {numeric:true});

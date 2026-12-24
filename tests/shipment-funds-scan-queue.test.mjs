@@ -47,6 +47,19 @@ test('provisional labels on a mixed package keep accepted siblings distinct and 
   assert.equal(returned.inTransit.orders+returned.handoff.orders+returned.waitingHeld.orders,0);
   assert.equal(reportCsv(returned.shippingReview[0].rows).includes('Carrier return to sender'),true);
 });
+test('an accepted package with one packed and one saved order retains the shared warning until verified',()=>{
+  const parcel=pkg('s',['ebay:a','ebay:b'],{label_orders:['ebay:b']});
+  const index={orders:[order('a'),order('b')],packages:[parcel],packing:[order('b')]};
+  const checks=[check('a','s',false),check('b','s',true)];
+  const r=build(index,checks);
+  assert.deepEqual([r.scanQueue.open.orders,r.scanQueue.closed.orders,r.handoff.orders],[1,1,0]);
+  assert.equal(r.scanQueue.open.rows[0].sharedLabel,true);
+  assert.equal(r.scanQueue.open.rows[0].labelOnly,true);
+  parcel.delivered_at='2026-12-23T09:00Z';
+  const d=build(index,checks);
+  assert.deepEqual(d.deliveredLabels.map(r=>r.order_id),['b']);
+  assert.equal(d.waitingHeld.orders,1);
+});
 test('handoff counts an order once across packing, shared labels, split packages and repeat rows',()=>{
   const pre={accepted_at:null,state:'awaiting'};
   const index={orders:[order('a'),order('b'),order('b'),order('c')],packages:[

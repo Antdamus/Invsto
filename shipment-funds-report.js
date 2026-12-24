@@ -1,10 +1,10 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-label-monitor';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-shared-labels';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
 import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261224-handoff-total';
-import { orderWorkspaceLink, shipmentOrders } from './shipment-funds-scan-queue.mjs?v=20261224-label-monitor';
+import { orderWorkspaceLink, shipmentOrders } from './shipment-funds-scan-queue.mjs?v=20261224-shared-labels';
 import { pickupNote, updateLabels, updateReason } from './shipment-tracking-status.mjs?v=20261224-pickup';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

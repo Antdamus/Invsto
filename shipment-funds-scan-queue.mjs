@@ -34,7 +34,8 @@ export function shipmentOrders(index, market, checks, now = Date.now()) {
       if (!delivered(pkg)) pkg.orders.push(key);
     }
     order.buyer = row.buyer || '';
-    order.sharedLabel ||= row.shared_label === true;
+    order.sharedLabel ||= row.shared_label === true ||
+      Boolean(pkg.label_orders?.includes(key) && pkg.orders.some(other => other !== key));
     if (row.is_open) {
       order.packingNote ||= row.packing_note || '';
       order.labelOnly ||= Boolean(pkg.label_orders?.includes(key));
