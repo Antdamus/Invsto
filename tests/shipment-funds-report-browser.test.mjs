@@ -82,6 +82,9 @@ for(const width of [375,1366])test(`shipping handoff separates packing, pickup a
  await page.goto(origin+'/shipment-funds-report.html#shipping-handoff');
  const handoff=page.locator('#shipping-handoff');
  await expect(handoff).toBeInViewport();
+ await expect(handoff.locator('.handoff-total dd')).toHaveText(['4','$600.00']);
+ await expect(page.locator('#report-account .handoff-held-total th')).toHaveText(['Shipping handoff ↓','4','$36.00']);
+ await expect(page.locator('#report-account h3').first()).toContainText('4 orders · $36.00 held');
  await expect(handoff.locator('article h2')).toHaveText(['No tracking number','Tracking saved · packing open','Awaiting first carrier scan','Awaiting carrier update']);
  await expect(handoff.locator('.amount')).toHaveText(['$100.00','$125.00','$175.00','$200.00']);
  await expect(page.locator('#report-account .account-amount')).toHaveText('$45.00');
@@ -106,6 +109,8 @@ for(const width of [375,1366])test(`shipping handoff separates packing, pickup a
  await page.clock.fastForward(60000);
  await expect(page.locator('#carrier-scans .amount')).toHaveText('$200.00');
  await expect(page.locator('#tracking-review .amount')).toHaveText('$0.00');
+ await expect(handoff.locator('.handoff-total dd')).toHaveText(['3','$400.00']);
+ await expect(page.locator('#report-account .handoff-held-total th')).toHaveText(['Shipping handoff ↓','3','$27.00']);
  await expect(page.locator('#report-account .account-amount')).toHaveText('$45.00');
  await expect(page.locator('#no-tracking a')).toBeVisible();
  assert.deepEqual(errors,[]);
@@ -277,6 +282,7 @@ for(const width of [390,820,1366])test(`shipment cards keep scanned, pre-transit
  await expect(stage.getByRole('link')).toHaveAttribute('href','shipment-watch.html?shipment=p-today');
  await page.locator('#report-jumps a[href="#tracking-review"]').click();
  await expect(review).toBeInViewport();
+ await expect(page.locator('#shipping-handoff')).toContainText('Handoff total unavailable');
  await expect(review.locator('h2')).toHaveText('Awaiting carrier update');
  await expect(review).toContainText('We haven’t received a pickup scan yet');
  await expect(review.locator('summary')).toContainText('Due later · no scan confirmed');
@@ -375,6 +381,7 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('.hold-timeline')).toHaveCount(0);
  await page.evaluate(()=>window.failFinance=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
  await expect(page.locator('#tracking-review .amount')).toHaveText('Unverified');
+ await expect(page.locator('.handoff-total dd')).toHaveText(['1','Unverified']);
  await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 6 orders');assert.deepEqual(errors,[]);
 });
 test('the timeline tracks saved deliveries and issues, fails closed, and rolls off on the exact cutoff',async t=>{

@@ -155,6 +155,22 @@ test('pending carrier updates are distinct from pre-transit, errors and manual w
   assert.equal(mixed.breakdown[2].reviews.reduce((n,g)=>n+g.itemValue,0),120);
 });
 
+test('handoff total sums the four cards in cents and skips review, accepted and delivered orders', () => {
+  const waiting = {state:'awaiting',accepted_at:null};
+  const packages = [pkg('a',['tracked','accepted'],waiting),pkg('b',['tracked'],waiting),
+    pkg('c',['unknown'],{...waiting,state:'unavailable'}),pkg('d',['accepted']),
+    pkg('e',['delivered'],{delivered_at:'2026-12-03T01:00Z'})];
+  const open = ['missing','label','check'].map(id=>({openPacking:true,platform:'ebay',order_id:id,
+    tracking:id==='missing'?'':'label',review:id==='check'?'Check existing shipment':''}));
+  const records = new Map([['tracked',rec(10.01,5)],['unknown',rec(20.02,10)],['ebay:missing',rec(1.30,1)],
+    ['ebay:label',rec(4.49,2)],['ebay:check',rec(250,230)],['accepted',rec(30,15)],['delivered',rec(10,2)]]);
+  const total = () => buildShipmentFundsReport(packages,[...open,open[0]],records,now).handoff;
+  assert.deepEqual([total().orders,total().itemValue,total().itemValueKnown],[4,35.82,4]);
+  records.delete('unknown');
+  assert.deepEqual([total().orders,total().itemValue,total().itemValueKnown],[4,15.8,3]);
+  assert.equal(buildShipmentFundsReport([],[],new Map(),now).handoff.itemValue,0);
+});
+
 test('mixed package evidence keeps unique-order values additive across the categories', () => {
   const r=buildShipmentFundsReport([pkg('accepted',['a']),pkg('unknown',['a','b'],{accepted_at:null,state:'unavailable'}),pkg('waiting',['b'],{accepted_at:null,state:'awaiting'})],[],new Map([['a',rec(100,90)],['b',rec(200,180)]]),now);
   assert.deepEqual(r.breakdown.map(g=>g.orders),[1,0,1]);

@@ -156,7 +156,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
   const undelivered = rows.filter(r => r.delivery === 'not_confirmed');
   // Open lines without a watched package are operational work only. A saved
   // label may have already shipped, especially when the queue is overdue.
-  const packing = orderRows.filter(o => o.openPacking && !byOrder.has(o.platform+':'+o.order_id)).map(o => {
+  const packing = [...identities.values()].filter(o => o.openPacking && !byOrder.has(o.platform+':'+o.order_id)).map(o => {
     const key = o.platform+':'+o.order_id, record = records.get(key);
     const scanCategory = deadlineGroup([o],now,o.platform === 'ebay' ? ebayDay : easternDay);
     const tracking = o.tracking?.trim() || '';
@@ -199,10 +199,13 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     return {stage,label,...group(selected,count),reviews};
   });
   const pendingAcceptance = undelivered.filter(r => !r.inTransit);
+  // Packing and tracked rows are disjoint. Add their order values in cents,
+  // keeping the separate "Check before shipping" list outside the four cards.
+  const handoff = group([...packing.filter(r => r.stage !== 'handoff_review'), ...pendingAcceptance]);
   const carrierBreakdown = [...new Set(pendingAcceptance.map(r => r.carriers))].sort().map(carrier => ({carrier,
     ...group(pendingAcceptance.filter(r => r.carriers === carrier), new Set(pendingAcceptance.filter(r => r.carriers === carrier).flatMap(r => r.packageIds)).size)}));
   return {
-    generatedAt: new Date(now).toISOString(), rows, breakdown, carrierBreakdown, packing, packingGroups,
+    generatedAt: new Date(now).toISOString(), rows, breakdown, carrierBreakdown, packing, packingGroups, handoff,
     acceptanceUnconfirmed: group(pendingAcceptance, live.filter(p => !delivered(p) && !accepted(p,now)).length),
     inTransit: group(transit, live.filter(p => !delivered(p) && accepted(p,now)).length),
     scanQueue: {open:queueGroup('open'), closed:queueGroup('closed'), unknown:queueGroup('unknown'),

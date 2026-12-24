@@ -1,9 +1,9 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-pickup';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-handoff-total';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
-import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261224-pickup';
+import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261224-handoff-total';
 import { orderWorkspaceLink, shipmentOrders } from './shipment-funds-scan-queue.mjs?v=20261224-pickup';
 import { pickupNote, updateLabels, updateReason } from './shipment-tracking-status.mjs?v=20261224-pickup';
 const $ = id => document.getElementById(id);
@@ -243,8 +243,15 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
     </article>`;
   });
   const [missing,packing,review] = result.packingGroups;
+  const {handoff} = result;
   $('report-summary').innerHTML = `<section id="shipping-handoff" aria-labelledby="handoff-title">
-    <h2 id="handoff-title">Shipping handoff</h2>
+    <header class="handoff-header">
+      <h2 id="handoff-title">Shipping handoff</h2>
+      ${packingAvailable ? `<dl class="handoff-total">
+        <div><dt>Total orders</dt><dd>${handoff.orders.toLocaleString('en-US')}</dd></div>
+        <div><dt>Total net item value</dt><dd>${itemValue(handoff)}</dd></div>
+      </dl>` : '<span class="report-warning">Handoff total unavailable</span>'}
+    </header>
     <p>Prepare labels, finish packing and take packages to shipping. If a package has already left, check the handoff receipt before sending anything again.</p>
     <div class="handoff-grid">
       ${packingAvailable ? packingCard(missing,expanded)+packingCard(packing,expanded)

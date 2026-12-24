@@ -41,6 +41,12 @@
 #shipping-handoff,.handoff-review,#carrier-scans{grid-column:1/-1;min-width:0}
 #shipping-handoff{scroll-margin-top:16px;padding:20px;border:1px solid #c9daca;background:#edf3eb;border-radius:20px}
 #handoff-title{margin:0;font-size:24px;letter-spacing:-.5px}
+.handoff-header,.handoff-total{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 24px}
+.handoff-header{margin-bottom:12px}
+.handoff-total{margin:0;color:#173d32;font-variant-numeric:tabular-nums}
+.handoff-total dt{font-size:13px;font-weight:600;color:#405b4f}
+.handoff-total dd{font-size:28px;line-height:1.2;font-weight:750;letter-spacing:-.5px;margin:3px 0 0}
+.handoff-total div:last-child{text-align:right}
 #shipping-handoff>p{margin:6px 0 18px;line-height:1.5;color:#405b4f}
 #shipping-handoff>small{margin:14px 0 0}
 .handoff-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -49,6 +55,7 @@
 .handoff-grid h2{line-height:1.3;margin-bottom:10px}
 .handoff-review .scan-part{margin:0}
 .report-account .handoff-label th{background:#e0ede2;color:#184333;text-transform:none;font-size:15px}
+.report-account .handoff-held-total th:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-account .handoff-row{background:#f0f6ee}
 .report-account .handoff-row td:first-child{padding-left:20px}
 .report-account .handoff-label a{color:#174c39;text-underline-offset:3px}
@@ -57,7 +64,10 @@
 @media(max-width:760px){
   #shipping-handoff{padding:14px 10px}
   .handoff-grid{grid-template-columns:1fr}
-  #shipping-handoff>h2,#shipping-handoff>p,#shipping-handoff>small{padding-inline:6px}
+  .handoff-header,#shipping-handoff>p,#shipping-handoff>small{padding-inline:6px}
+  .handoff-total{width:100%;gap:8px 12px}
+  .handoff-total dt{font-size:12px}
+  .handoff-total dd{font-size:clamp(19px,5.8vw,25px)}
   #shipping-handoff>p{font-size:14px;margin-bottom:12px}
   .handoff-grid article{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;padding:15px}
   .handoff-grid h2,.handoff-grid article>small:nth-of-type(3),.handoff-grid .scan-reviews{grid-column:1/-1}
@@ -70,6 +80,8 @@
   .report-account>.report-table-wrap:first-of-type table{min-width:100%;width:100%;font-size:13px}
   .report-account>.report-table-wrap:first-of-type :is(th,td){padding:10px 5px}
   .report-account>.report-table-wrap:first-of-type td:last-child{white-space:nowrap;text-align:right}
+  .handoff-held-total th{font-size:13px}
+  .handoff-held-total th:last-child{text-align:right}
   .report-account>.report-table-wrap:first-of-type thead th{letter-spacing:0;font-size:10px}
 }
 @media(min-width:900px){

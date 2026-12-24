@@ -16,6 +16,27 @@ const build = (index,checks,finance=records,market='all') => {
   const {orders,packages} = shipmentOrders(index,market,checks,now);
   return buildShipmentFundsReport(packages,orders,finance,now);
 };
+test('handoff counts an order once across packing, shared labels, split packages and repeat rows',()=>{
+  const pre={accepted_at:null,state:'awaiting'};
+  const index={orders:[order('a'),order('b'),order('b'),order('c')],packages:[
+    pkg('combined',['ebay:a','ebay:b','ebay:b'],pre),
+    pkg('split',['ebay:a'],{accepted_at:null,state:'unavailable',carrier:'usps',last_checked_at:'2026-12-23T19:58Z'}),
+    pkg('picked-up',['ebay:c'])],
+    packing:[order('a'),order('d'),order('d'),order('e'),{...order('e'),tracking:'label'}]};
+  const checks=[check('c','picked-up',false),check('e','picked-up',true,true),check('e','picked-up',true,true)];
+  const result=build(index,checks);
+  assert.deepEqual(result.packing.map(o=>o.key),['ebay:d']);
+  assert.deepEqual(result.breakdown.map(g=>g.orders),[2,1,1]);
+  assert.equal(result.handoff.orders,3);
+  assert.equal(result.handoff.itemValue,48.56);
+  const keys=[...result.rows,...result.packing].map(r=>r.key);
+  assert.equal(keys.length,new Set(keys).size);
+  index.packages[1].accepted_at='2026-12-23T19:59Z';
+  const refreshed=build(index,checks);
+  assert.equal(refreshed.handoff.orders,2);
+  assert.equal(refreshed.handoff.itemValue,34.01);
+});
+
 test('split and combined shipments count one whole order and one current status across each dollar summary',()=>{
   const index={orders:[order('a'),order('b'),order('a')],packages:[
     pkg('p',['ebay:a','ebay:b','ebay:a']),pkg('split',['ebay:a']),pkg('old',['ebay:a'],{delivered_at:'2026-12-22T21:00Z'})]};
