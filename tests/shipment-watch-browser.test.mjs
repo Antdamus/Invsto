@@ -3,11 +3,11 @@ import {test,before,after,beforeEach} from 'node:test';
 import {createServer} from 'node:http';
 import {readFile,mkdir} from 'node:fs/promises';
 import {chromium,webkit,expect} from '@playwright/test';
-let server,origin,browser,calls,admin,enabled,large,financeError;
+let server,origin,browser,calls,admin,enabled,large,financeError,updateFixture;
 const root=new URL('../',import.meta.url),id='10000000-0000-4000-8000-000000000001';
 const packageRow=(state='overdue',n=0)=>({id:n?'10000000-0000-4000-8000-000000000002':id,tracking_number:n?'9400100000009876543210':'9400100000001234567890',carrier:'usps',packed_at:'2026-11-24T18:30:00Z',due_at:n?'2026-11-26T01:00:00Z':'2026-11-25T23:59:59Z',due_source:n?'calculated':'ebay',last_checked_at:'2026-11-28T12:00:00Z',state,items:[{order_number:'11-11111-11111',platform:'ebay',customer:n?'Morgan Sample':'Jordan Sample',buyer:'sample-buyer',title:'Gold ring · size 7',quantity:2,closed_at:'2026-11-24T18:30:00Z'}]});
 const stalledRow=()=>({...packageRow('stalled'),id:'10000000-0000-4000-8000-000000000003',accepted_at:'2026-11-24T18:00:00Z',last_movement_at:'2026-11-25T15:00:00Z',movement_due_at:'2026-11-26T15:00:00Z',movement_checked_at:'2026-11-28T12:00:00Z',items:[{...packageRow().items[0],customer:'Casey Sample'}]});
-function rows(){return (large?Array.from({length:85},(_,i)=>({...packageRow(),id:'10000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),accepted_at:new Date(Date.now()-(i+1)*86400000).toISOString(),items:[{...packageRow().items[0],customer:i?'Sample '+i:'Jordan Sample',order_id:String(i),order_number:'order-'+i}]})):[packageRow(),packageRow('unverified',1),stalledRow()]).map(p=>({...p,items:p.items.map(i=>({...i,order_id:i.order_id||'0'}))}));}
+function rows(){return (large?Array.from({length:85},(_,i)=>({...packageRow(),id:'10000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),accepted_at:new Date(Date.now()-(i+1)*86400000).toISOString(),items:[{...packageRow().items[0],customer:i?'Sample '+i:'Jordan Sample',order_id:String(i),order_number:'order-'+i}]})):[packageRow(),updateFixture||packageRow('unverified',1),stalledRow()]).map(p=>({...p,items:p.items.map(i=>({...i,order_id:i.order_id||'0'}))}));}
 before(async()=>{
  await mkdir(new URL('../output/shipment-watch/',import.meta.url),{recursive:true});
  server=createServer(async(req,res)=>{
@@ -33,8 +33,26 @@ before(async()=>{
  }).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));origin='http://127.0.0.1:'+server.address().port;browser=await chromium.launch();
 });
 after(async()=>{await browser?.close();await new Promise(r=>server.close(r));});
-beforeEach(()=>{calls=[];admin=true;enabled=false;large=false;financeError=false;});
+beforeEach(()=>{calls=[];admin=true;enabled=false;large=false;financeError=false;updateFixture=null;});
 async function pageFor(engine=browser,width=1280){const context=await engine.newContext({viewport:{width,height:900}}),page=await context.newPage();await page.route('https://cdn.jsdelivr.net/**',r=>r.fulfill({body:''}));page.on('pageerror',e=>console.error('Browser error:',e.stack));await page.addInitScript(()=>window.addEventListener('error',e=>console.log('SCRIPT_ERROR',e.filename,e.lineno,e.colno,e.message)));page.on('console',m=>console.log(m.text()));await page.goto(origin+'/shipment-watch.html');await expect(page.getByRole('heading',{name:'Jordan Sample',exact:true})).toBeVisible();return{page,context};}
+test('a recent unknown carrier response shows a normal wait and a link to shipping handoff',async t=>{
+ enabled=true;
+ updateFixture={...packageRow('unavailable',1),last_checked_at:new Date(Date.now()-10000).toISOString(),
+   carrier_status:'UNKNOWN',next_check_at:new Date(Date.now()+600000).toISOString()};
+ const {page,context}=await pageFor(browser,390);t.after(()=>context.close());
+ const card=page.locator('.package.is-unavailable');
+ await expect(page.getByRole('link',{name:/Shipping handoff/})).toHaveAttribute('href','shipment-funds-report.html#shipping-handoff');
+ await expect(card.locator('.badge')).toHaveText('Awaiting carrier update');
+ await expect(card).toContainText('Next check around');
+ await card.locator('[data-package]').click();
+ await expect(page.locator('#watch-detail')).toContainText('We haven’t received a pickup scan yet');
+ await page.getByRole('button',{name:'Close package details'}).click();
+ updateFixture.last_error='Retry the carrier lookup';
+ await page.locator('#watch-refresh').click();
+ await expect(card.locator('.badge')).toHaveText('Tracking check failed');
+ await expect(card).toContainText('Retry the carrier lookup');
+ await expect(card).not.toContainText('Next check around');
+});
 test('desktop distinguishes no scan from not checked and opens exact package evidence',async()=>{
  const {page,context}=await pageFor();await expect(page.getByText('No scan · overdue',{exact:true}).last()).toBeVisible();await expect(page.locator('#watch-packages').getByText('Not yet checked',{exact:true})).toBeVisible();
  await expect(page.locator('#watch-packages')).toContainText('eBay ship-by deadline');await expect(page.locator('#watch-packages')).toContainText('Invsto fallback deadline');

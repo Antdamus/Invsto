@@ -13,7 +13,7 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  create function can_manage_inventory() returns boolean language sql as $$select true$$;
  create table employees(user_id uuid, active boolean, role text);
  insert into employees values(auth.uid(),true,'admin');
- create table shipment_watch_packages(id text primary key,carrier text,tracking_number text,last_checked_at timestamptz,
+ create table shipment_watch_packages(id text primary key,carrier text,tracking_number text,last_checked_at timestamptz,last_error text,
    due_at timestamptz, accepted_at timestamptz,delivered_at timestamptz,marketplace_delivered boolean default false,stopped_at timestamptz);
  create table shipment_watch_items(package_id text,platform text,order_id text,order_number text);
  create function shipment_watch_state(shipment_watch_packages) returns text language sql as $$
@@ -51,9 +51,39 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  const background=await migration('20261101150000_ebay_background_report_refresh.sql');
  await db.exec(background.slice(background.indexOf('create function public.ebay_sale_watch_state'),background.indexOf('create function public.ebay_observe_report_funds')));
  await db.exec(await migration('20261224003000_shipment_funds_worklist.sql'));
+ await db.exec(`
+   alter table ebay_orders add buyer_username text, add tracking_number text, add label_metadata jsonb, add ship_by_date timestamptz, add shipped_on_date timestamptz;
+   alter table ebay_report_watch add seller_shipping_status text;
+   create table ebay_order_lines(id text,order_id text,line_status text,raw_payload jsonb);
+   create table shipping_label_scan_index(platform text,line_id text,order_number text,tracking text);
+   alter table tiktok_orders add id text, add buyer_username text, add stage text, add marketplace_status text, add ship_by_date date;
+   create table tiktok_order_lines(id text,order_id text,tracking_number text,fulfilled_at timestamptz,cancelled_at timestamptz);
+   create table tiktok_order_cancellations(order_id text,pending boolean);
+   create table tiktok_inventory_attachments(line_id text,quantity int,consumed_quantity int);
+   alter table whatnot_orders add username text, add status text;
+   create table whatnot_order_lines(id text,order_id text,tracking_number text,work_state text,shipment_status text,ship_by_date date);
+   create function whatnot_line_scope(whatnot_order_lines,whatnot_orders) returns text language sql as $$select ($1).work_state $$;
+   insert into ebay_orders(id,order_number,tracking_number) values ('new','n-new',null),('label','n-label','  '),('other','other','other'),('cancel','n-cancel',null);
+   insert into ebay_order_lines(id,order_id,line_status) values ('l1','new','pending'),('l2','new','partially_fulfilled'),
+     ('l3','label','pending'),('l4','other','pending'),('l5','cancel','cancelled'),('l6','shipped','pending');
+   insert into shipping_label_scan_index values ('ebay','l3','n-label','t1'),('ebay','l3','n-label','t2');
+   insert into tiktok_orders(id,order_number,stage,marketplace_status) values('tk','tk','pending','To ship'),('done','done','completed','Completed');
+   insert into tiktok_order_lines values('tk','tk',null,null,null),('done','done','t',null,null);
+   insert into whatnot_orders(id,status) values('w2','pending_fulfillment');
+   insert into whatnot_order_lines values('wl','w2','wtr','pending',null,null);
+ `);
+ await db.exec(await migration('20261224010500_shipment_funds_check_result.sql'));
+ await db.exec("update shipment_watch_packages set last_error='carrier check error' where id='shipped'");
  const work=async(market='all')=>(await db.query('select shipment_funds_worklist($1) as result',[market])).rows[0].result;
  const ids=async(market)=>(await work(market)).orders.map(o=>o.order_id).sort();
  const scoped=await work();
+ assert.equal(scoped.packages.find(p=>p.id==='shipped').check_failed,true);
+ assert.equal(scoped.packages.find(p=>p.id==='held').check_failed,false);
+ assert.ok(scoped.packages.every(p=>!('last_error' in p)));
+ assert.equal(scoped.packing.length,5);
+ assert.deepEqual((await work('ebay')).packing.map(o=>[o.order_id,o.tracking]),[['label','t1 / t2'],['new',null],['other','other']]);
+ assert.deepEqual((await work('tiktok')).packing.map(o=>o.order_id),['tk']);
+ assert.deepEqual((await work('whatnot')).packing.map(o=>o.order_id),['w2']);
  assert.equal(scoped.history_orders,3);
  assert.deepEqual(await ids(),['held','shipped','split','unclear','wn']);
  assert.deepEqual(await ids('ebay'),['held','shipped','split','unclear']);
@@ -85,6 +115,7 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  assert.deepEqual(await ids('tiktok'),['tt']);
  await db.exec("update queue_result set data='[{\"platform\":\"ebay\",\"order_id\":\"other\",\"order_number\":\"other\",\"shared_label\":true,\"is_open\":true,\"package_id\":\"combined\"}]'");
  const open=await work();
+ assert.ok(!open.packing.some(o=>o.order_id==='other'));
  assert.ok(open.orders.some(o=>o.order_id==='combined'));
  assert.equal(shipmentOrders(open,'all',open.queue).orders.find(o=>o.order_id==='other').queueState,'open');
  const old=open.orders.find(o=>o.order_id==='held').revision;
@@ -93,5 +124,6 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  await assert.rejects(work('invalid'),/Unknown marketplace/);
  await db.exec("set role anon");await assert.rejects(work(),/permission denied/);
  await db.exec("reset role; update employees set active=false; set role authenticated");
+ await assert.rejects(db.query("select shipment_funds_packing('all','[]')"),/permission denied/);
  await assert.rejects(work(),/Active admin/);
 });

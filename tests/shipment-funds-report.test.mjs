@@ -125,7 +125,34 @@ test('delivery-pending categories reconcile without treating missing tracking as
   assert.equal(r.acceptanceUnconfirmed.orders,3);assert.equal(r.acceptanceUnconfirmed.itemValue,900);
   assert.equal(r.rows.find(r=>r.key==='c').delivery,'not_confirmed');
   assert.equal(r.carrierBreakdown.find(g=>g.carrier==='fedex').itemValue,300);
-  assert.match(reportCsv(r.rows),/Tracking requires verification/);assert.doesNotMatch(reportCsv(r.rows),/undelivered/);
+  assert.match(reportCsv(r.rows),/Check tracking details/);assert.match(reportCsv(r.rows),/Confirm carrier/);
+  assert.doesNotMatch(reportCsv(r.rows),/undelivered|Tracking requires verification/);
+});
+
+test('pending carrier updates are distinct from pre-transit, errors and manual work', () => {
+  const label=(id,orders,extra={})=>pkg(id,orders,{accepted_at:null,state:'unavailable',tracking_number:id,
+    carrier:'usps',check_failed:false,last_checked_at:'2026-12-04T01:55Z',due_at:'2026-12-04T05:00Z',...extra});
+  const pending=[label('1',['a','b','split']),label('2',['c'],{due_at:'2026-12-04T04:59Z'}),
+    label('3',['d'],{due_at:'2026-12-04T02:00Z'}),label('4',['e'],{due_at:null})];
+  const records=new Map(['a','b','c','d','e','split'].map(id=>[id,rec(20,15)]));
+  const r=buildShipmentFundsReport(pending,[],records,now);
+  assert.equal(r.breakdown[1].orders,0);
+  assert.equal(r.breakdown[2].label,'Awaiting carrier update');
+  assert.deepEqual(r.breakdown[2].reviews.map(g=>[g.key,g.orders,g.itemValue]),[
+    ['pending_late',1,20],['pending_today',1,20],['pending_undated',1,20],['pending_later',3,60]]);
+  assert.doesNotMatch(reportCsv(r.rows),/Overdue|Tracking requires verification|Awaiting first carrier scan/);
+  assert.match(reportCsv(r.rows),/Awaiting carrier update/);
+  const mixed=buildShipmentFundsReport([...pending,
+    label('5',['split'],{check_failed:true}),label('6',['stale'],{last_checked_at:'2026-12-03T13:59Z'}),
+    label('7',['retry'],{last_error:'check failed'}),label('8',['new'],{state:'unverified',last_checked_at:null}),
+    label('9',['error'],{state:'exception'}),label('10',['review'],{state:'review'}),
+    label('11',['accepted'],{accepted_at:'2026-12-04T01:00Z',check_failed:true})],[],records,now);
+  assert.equal(mixed.breakdown[2].label,'Carrier updates & issues');
+  assert.deepEqual(mixed.breakdown[2].reviews.map(g=>g.key),[
+    'pending_late','pending_today','review','exception','failed','stale','unverified','pending_undated','pending_later']);
+  assert.equal(mixed.rows.find(row=>row.key==='split').trackingReason,'failed');
+  assert.equal(mixed.rows.find(row=>row.key==='accepted').stage,'accepted');
+  assert.equal(mixed.breakdown[2].reviews.reduce((n,g)=>n+g.itemValue,0),120);
 });
 
 test('mixed package evidence keeps unique-order values additive across the categories', () => {

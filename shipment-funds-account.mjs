@@ -1,16 +1,19 @@
 import { ebayShipping } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
+import { updateHeading, updateLabels } from './shipment-tracking-status.mjs?v=20261224-pickup';
 export const accountGroupLabels = {
+ pending_no_label:'No tracking number',
+ pending_label:'Tracking saved · packing open',
+ awaiting:'Awaiting first carrier scan',
+ unknown:updateLabels.pending,
+ handoff_review:'Check before shipping',
+ accepted_open:'Carrier scanned · still open in Pending Orders',
+ accepted_closed:'Carrier scanned · not open in Pending Orders',
+ accepted_unknown:'Carrier scanned · queue status unverified',
+ delivered_open:'Delivered label · still open',
  waiting:'Delivered · under 2 days',
  overdue:'2 days after delivery · still on hold',
  verification:'Delivered · needs verification',
  authentication:'Awaiting eBay authentication',
- accepted_open:'Carrier scanned · still open in Pending Orders',
- accepted_closed:'Carrier scanned · not open in Pending Orders',
- accepted_unknown:'Carrier scanned · queue status unverified',
- awaiting:'Awaiting first carrier scan',
- unknown:'Tracking requires verification',
- pending_no_label:'Pending orders · awaiting label',
- pending_label:'Label saved · packing not completed',
  outside:'Closed or unmatched shipment · needs tracking review',
 };
 const fresh=(value,now,maxAge=86400000)=>Number.isFinite(Date.parse(value))&&Date.parse(value)<=now&&now-Date.parse(value)<=maxAge;
@@ -55,12 +58,12 @@ export function buildAccountFunds(account, shipmentRows, followups, now=Date.now
    :conflict?'Newer payment evidence reports release':'';
   const bucket=entry.kind!=='sale'?'reserve':exclusions.length?'excluded':reason?'unverified':'routine';
   const pendingOpen=shipment?.queueState==='open' || (shipment?.queueState!=='closed' && ['pending','partially_fulfilled'].includes(entry.order_status));
-  const pendingStage=pendingOpen?(entry.label_status==='label_uploaded'||entry.saved_tracking?'pending_label':'pending_no_label'):'outside';
+  const pendingStage=pendingOpen?(entry.saved_tracking?.trim()?'pending_label':'pending_no_label'):'outside';
   const ebay=shipment?.ebay || ebayShipping(followup,now);
   const deliveredStage=['waiting','overdue'].includes(shipment?.followupGroup)?shipment.followupGroup:'verification';
   const stage=ebay.authentication?'authentication':shipment?.stage==='delivered'?deliveredStage
    :shipment?.stage==='accepted'?'accepted_'+(shipment.queueState || 'unknown'):shipment?.stage||pendingStage;
-  return {...entry,ebay,bucket,reason,stage,pendingOpen,tracking:shipment?.scanTracking||shipment?.tracking||entry.saved_tracking||'',buyer:followup?.buyer||shipment?.buyer||'',holdMemo:(followup?.hold_memos||[]).join('; ')};
+  return {...entry,ebay,bucket,reason,stage,pendingOpen,trackingReason:shipment?.trackingReason,tracking:shipment?.scanTracking||shipment?.tracking||entry.saved_tracking||'',buyer:followup?.buyer||shipment?.buyer||'',holdMemo:(followup?.hold_memos||[]).join('; ')};
  });
  const group=items=>({count:items.length,cents:items.reduce((n,r)=>n+r.cents,0)});
  const routine=rows.filter(r=>r.bucket==='routine');
@@ -68,8 +71,11 @@ export function buildAccountFunds(account, shipmentRows, followups, now=Date.now
  return {available:true,verifiedAt:account.verified_at,stale:!fresh(account.verified_at,now,6*3600000),rows,
   total:group(rows),routine:group(routine),excluded:group(rows.filter(r=>r.bucket==='excluded')),
   reserves:group(rows.filter(r=>r.bucket==='reserve')),unverified:group(rows.filter(r=>r.bucket==='unverified')),
-  groups:Object.entries(accountGroupLabels).map(([stage,label])=>({stage,label,...group(routine.filter(r=>r.stage===stage))}))
-   .filter(g=>g.stage!=='accepted_unknown'||g.count),
+  groups:Object.entries(accountGroupLabels).map(([stage,label])=>{
+    const entries=routine.filter(r=>r.stage===stage);
+    return {stage,label:stage==='unknown'?updateHeading(entries.map(r=>r.trackingReason)):label,...group(entries)};
+  })
+   .filter(g=>!['accepted_unknown','delivered_open','handoff_review'].includes(g.stage)||g.count),
   controlAt:account.api_at,controlCents:account.api_cents,controlDifference:newerControl?account.api_cents-account.ledger_cents:null,
   availableCents:account.api_available_cents,processingCents:account.api_processing_cents,totalCents:account.api_total_cents};
 }

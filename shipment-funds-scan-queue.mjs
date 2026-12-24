@@ -56,7 +56,16 @@ export function shipmentOrders(index, market, checks, now = Date.now()) {
     }
     orders.push(order);
   }
-  return {orders,packages,queueUnavailable:!available};
+  // Open orders have no tracker yet. Keep them out of package counts and the
+  // release clock, and never repeat an order found via an accepted shared label.
+  const present = new Set(orders.map(keyOf));
+  for (const o of available && Array.isArray(index.packing) ? index.packing : []) {
+    const key = keyOf(o);
+    if (!selected(o) || !o.order_id || !o.order_number || present.has(key)) continue;
+    present.add(key);
+    orders.push({...o, openPacking:true, queueState:'open', revision:['packing',o.revision,o.tracking,o.review]});
+  }
+  return {orders,packages,queueUnavailable:!available,packingAvailable:available && Array.isArray(index.packing)};
 }
 
 export function orderWorkspaceLink(order, open) {
