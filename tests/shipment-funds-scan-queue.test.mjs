@@ -16,6 +16,37 @@ const build = (index,checks,finance=records,market='all') => {
   const {orders,packages} = shipmentOrders(index,market,checks,now);
   return buildShipmentFundsReport(packages,orders,finance,now);
 };
+test('saved labels move out of handoff only on independent evidence and never duplicate payment review',()=>{
+  const saved=(id,fields={})=>pkg(id,['ebay:'+id],{label_orders:['ebay:'+id],...fields});
+  const index={orders:['a','b','c','d'].map(i=>order(i)),packages:[
+    saved('a',{accepted_at:null,state:'awaiting',last_checked_at:'2026-12-23T19:50Z'}),
+    saved('b'),saved('c',{accepted_at:null,marketplace_delivered:true}),
+    saved('d',{delivered_at:'2026-12-23T09:00Z'})],
+    packing:['a','b','c','d'].map(i=>({...order(i),tracking:'USPS-'+i,due_at:'2026-12-30T06:00Z'}))};
+  const r=build(index,[{...check('b','b',true),packing_note:'Hold for certificate'},check('c','c',true),check('d','d',true)]);
+  assert.deepEqual([r.handoff.orders,r.handoff.itemValue,r.acceptanceUnconfirmed.orders],[1,14.55,0]);
+  assert.equal(r.packing[0].trackingChecked,'2026-12-23T19:50Z');
+  assert.deepEqual([r.scanQueue.open.orders,r.inTransit.itemValue,r.scanQueue.closed.orders],[1,1.01,0]);
+  assert.equal(r.scanQueue.open.rows[0].labelOnly,true);
+  assert.equal(r.scanQueue.open.rows[0].packingNote,'Hold for certificate');
+  assert.deepEqual(r.deliveredLabels.map(r=>r.order_id),['c','d']);
+  assert.equal(r.deliveredLabels[0].marketplaceDelivery,true);
+  assert.equal(r.allDelivered.orders+r.waitingHeld.orders+r.overdueHeld.orders,0);
+  assert.match(reportCsv(r.rows),/Saved label only.*Hold for certificate/);
+  assert.equal(build({...index,packing:[]},null).waitingHeld.orders,0);
+});
+test('provisional labels on a mixed package keep accepted siblings distinct and respect carrier returns',()=>{
+  const index={orders:[order('a'),order('b')],packages:[
+    pkg('s',['ebay:a','ebay:b'],{label_orders:['ebay:b']})]};
+  const checks=[check('a','s',false),check('b','s',true)];
+  const r=build(index,checks);
+  assert.deepEqual([r.inTransit.orders,r.inTransit.packages,r.scanQueue.closed.orders,r.scanQueue.open.orders],[2,1,1,1]);
+  const finance=new Map([...records].map(([k,v])=>[k,{...v,followup:{...v.followup,exclusions:['Carrier return to sender']}}]));
+  const returned=build(index,checks,finance);
+  assert.equal(returned.shippingReview[0].orders,2);
+  assert.equal(returned.inTransit.orders+returned.handoff.orders+returned.waitingHeld.orders,0);
+  assert.equal(reportCsv(returned.shippingReview[0].rows).includes('Carrier return to sender'),true);
+});
 test('handoff counts an order once across packing, shared labels, split packages and repeat rows',()=>{
   const pre={accepted_at:null,state:'awaiting'};
   const index={orders:[order('a'),order('b'),order('b'),order('c')],packages:[

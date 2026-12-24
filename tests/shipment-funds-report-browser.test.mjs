@@ -53,6 +53,51 @@ for(const width of [390,1366])test(`account credits include pending labels, reco
  assert.deepEqual(errors,[]);
 });
 after(async()=>{await browser?.close();await new Promise(r=>{server.close(r);server.closeAllConnections();});});
+for (const width of [375,1366]) test(`saved label acceptance, packing warnings and carrier returns refresh once at ${width}px`,async t=>{
+ const page=await browser.newPage({viewport:{width,height:900}});t.after(()=>page.close());
+ await page.route('https://**',route=>route.abort());
+ await page.clock.install({time:new Date('2026-12-24T18:45:00Z')});
+ await page.addInitScript(()=>{
+  const ids=['a','b','c'];
+  const order=id=>({platform:'ebay',order_id:id,order_number:'ord-'+id,buyer:'user-'+id});
+  window.stage=0;
+  window.rpc=async (name,args)=>{
+   if(name==='shipment_funds_account')return {data:null};
+   if(name==='shipment_funds_worklist')return {data:{orders:ids.map(order),settings:{can_finance:true},
+    packing:window.stage?[]:['a','b'].map(id=>({...order(id),tracking:'9400111000222000333001',due_at:'2026-12-25T06:00Z'})),
+    packages:[{id:'p',carrier:'usps',tracking_number:'9400111000222000333001',orders:['ebay:a','ebay:b'],label_orders:['ebay:a','ebay:b'],
+      last_checked_at:'2026-12-24T18:30:00Z',state:window.stage?'moving':'awaiting',accepted_at:window.stage?'2026-12-24T18:44:00Z':null},
+      {id:'d',carrier:'usps',tracking_number:'9400111000222000333002',orders:['ebay:c'],label_orders:['ebay:c'],marketplace_delivered:true,state:'delivered'}],
+    queue:ids.filter(id=>id==='c'||window.stage).map(id=>({...order(id),package_id:id==='c'?'d':'p',is_open:true,
+       packing_note:id==='a'?'Active hold: missing watch <img>':id==='b'?'Reopened: send certificate':null}))}};
+   if(name==='shipment_watch_financials')return {data:args._orders.map(o=>({...o,key:'ebay:'+o.order_id,sales_complete:true,currency:'USD',net_sales:150,payment:{fund:'held',held:100,checked:'2026-12-24T18:00Z'}}))};
+   if(name==='shipment_funds_followup')return {data:args._orders.map(o=>({key:'ebay:'+o.order_id,issues_checked_at:'2026-12-24T18:40Z',
+    exclusions:window.stage===2&&o.order_id!=='c'?['Carrier return to sender']:[]}))};
+   throw Error(name);
+  };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+  body:'window.supabaseClient={rpc:window.rpc,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:()=>{}}};'}));
+ await page.goto(origin+'/shipment-funds-report.html#shipping-handoff');
+ const handoff=page.locator('#shipping-handoff .handoff-total dd'),scan=page.locator('#carrier-scans');
+ await expect(handoff).toHaveText(['2','$300.00']);
+ await expect(page.locator('#packing-open')).toContainText('Carrier awaiting parcel');
+ await expect(page.locator('#first-scan .amount')).toHaveText('$0.00');
+ await expect(scan.locator('[data-queue=deliveredOpen]')).toContainText('Marketplace reports delivery');
+ await page.evaluate(()=>window.stage=1);await page.clock.fastForward(60000);
+ await expect(handoff).toHaveText(['0','$0.00']);
+ await expect(scan.locator('.amount')).toHaveText('$300.00');
+ await scan.locator('[data-queue=open] summary').click();
+ await expect(scan).toContainText('Active hold: missing watch <img>');
+ await expect(scan).toContainText('Reopened: send certificate');
+ await expect(scan.locator('img')).toHaveCount(0);
+ await expect(scan.locator('[data-queue=open] li')).toHaveCount(2);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await page.evaluate(()=>window.stage=2);await page.clock.fastForward(60000);
+ await expect(scan.locator('.amount')).toHaveText('$0.00');
+ await expect(page.locator('#shipping-issues')).toContainText('Carrier return to sender');
+ await expect(page.locator('#waiting-holds .amount')).toHaveText('$0.00');
+});
 for(const width of [375,1366])test(`shipping handoff separates packing, pickup and exceptions at ${width}px`,async t=>{
  const context=await browser.newContext({viewport:{width,height:940}});t.after(()=>context.close());
  await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());

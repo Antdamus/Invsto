@@ -67,6 +67,97 @@ const pack=async()=>{
 const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,movement_check_source:'carrier_poll',last_movement_at:event.accepted_at||null,...event}]);
 
 const fedexCode='385923086877',fedexBarcode='1289408270170008534000385923086877';
+
+// Combine the real scan, packing, worker, permissions and reporting migrations.
+// Production uses UUIDs and does not create packing evidence for saved labels.
+test('saved labels use one capped job, promote on physical close, and keep returns and delivered labels separate',async()=>{
+ await db.exec('begin');
+ try {
+ const migration=async name=>db.exec(await readFile(new URL('../supabase/migrations/'+name+'.sql',import.meta.url),'utf8'));
+ await db.exec(`
+ alter table ebay_orders add status text default 'pending',add label_status text default 'label_uploaded',add updated_at timestamptz default now();
+ alter table ebay_order_lines add raw_payload jsonb default '{}';
+ alter table ebay_report_watch add active boolean,add state_at timestamptz, add seller_shipping_status text,add seller_shipping_checked_at timestamptz,add seller_tracking_number text,add browser_checked timestamptz;
+ alter table ebay_return_cases add order_id uuid,add order_number text,add status text,add ebay_status text,
+   add updated_at timestamptz,add ebay_return_id text,add provider_action_required boolean,add ebay_due_at timestamptz;
+ create table ebay_account_holds(singleton boolean, entries jsonb);
+ create table weekly_ebay_payment_observations(order_number text,checked_at timestamptz,funds text);
+ create table weekly_ebay_sale_updates(order_number text,modified_at timestamptz,changes jsonb);
+ create table ebay_finance_jobs(job_key text,last_checked_at timestamptz,state text,updated_at timestamptz);
+ create table ebay_issue_sync_lanes(lane text,last_success_at timestamptz);
+ insert into ebay_issue_sync_lanes select lane,now() from unnest(array['inquiry','case','return','payment_dispute']) lane;
+ create function ebay_sale_watch_state(text,jsonb) returns boolean language sql as $$select true$$;
+ alter table tiktok_orders add updated_at timestamptz,add cancel_return text,add stage text,add ship_by_date date;
+ create table tiktok_order_cancellations(order_id uuid,pending boolean);
+ create table tiktok_inventory_attachments(line_id uuid,quantity int,consumed_quantity int);
+ alter table whatnot_orders add source_updated_at timestamptz,add status text;
+ alter table whatnot_order_lines add ship_by_date date;
+ create function whatnot_line_scope(whatnot_order_lines,whatnot_orders) returns text language sql as $$select ($1).work_state$$;
+ create table weekly_sales_refunds(market text,order_number text,state text,item_amount numeric,currency text,source_updated_at timestamptz);
+ create table weekly_sales_settlements(market text,order_number text,currency text,checked_at timestamptz);
+ create table weekly_sales_feed(market text,state text,through_at timestamptz);
+ insert into weekly_sales_feed values('whatnot','ready',now()),('tiktok','ready',now());
+ create table pending_order_work_blockers(id uuid,reason text,created_at timestamptz,released_at timestamptz);
+ create table pending_order_work_blocker_lines(blocker_id uuid,order_line_id uuid);
+ create table ebay_order_revert_events(order_line_ids uuid[],notes text,created_at timestamptz);
+ update ebay_orders set label_uploaded_at=now()-interval '2 hours',ship_by_date=now()+interval '1 day';
+ insert into ebay_orders(id,order_number,buyer_username,label_file_path,label_metadata,label_uploaded_at)
+ values('${phone}','11-22222-33333','sample-buyer','label.pdf','{"trackingNumber":"${track}"}',now()-interval '2 hours');
+ insert into ebay_order_lines(id,order_id,item_title) values('${other}','${phone}','Shared item');
+ insert into pending_order_work_blockers values('${oid}','Watch missing',now(),null);
+ insert into pending_order_work_blocker_lines values('${oid}','${lid}');
+ insert into ebay_order_revert_events values(array['${other}']::uuid[],'Send certificate',now());
+ insert into whatnot_orders(id,buyer_id,username,purchased_at,status) values('wn1','b','buyer',now()-interval '100 days','completed');
+ insert into whatnot_order_lines(id,order_id,shipment_id,tracking_number,shipment_status,work_state)
+ values('wnl','wn1','ship','9400100000001234567892','delivered','pending');
+ `);
+ for (const name of ['20261223230000_shipment_funds_scan_queue','20261224003000_shipment_funds_worklist',
+   '20261224010500_shipment_funds_check_result','20261224015000_shipment_order_issues',
+   '20261224190000_shipment_saved_labels','20261224190100_shipment_scan_evidence']) await migration(name);
+ const jobs=()=>val('select shipment_watch_jobs() value');
+ assert.deepEqual(await jobs(),[]);
+ await db.exec(`set test.actor='${other}';update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid(),monthly_limit=1;`);
+ const first=await jobs();assert.equal(first.length,1);
+ const id=first[0].id;
+ assert.equal(first[0].tracking_number,track);assert.equal(first[0].mode,'register');
+ assert.deepEqual(await jobs(),[]);
+ assert.equal(await val('select count(*)::int value from shipment_watch_items where closed_at is null and quantity=0 and session_id is null and label_only'),3);
+ assert.equal(await val('select count(*)::int value from shipping_label_scan_checks'),0);
+ const work=()=>val("select shipment_funds_worklist('all') value");
+ const before=await work();
+ assert.equal(before.packing.length,2);assert.equal(before.queue.length,1);assert.equal(before.queue[0].platform,'whatnot');
+ assert.equal(before.packages.find(p=>p.id===id).label_orders.length,2);
+ await apply(id,{status:'TRANSIT',accepted_at:new Date(Date.now()-120000).toISOString(),status_at:new Date(Date.now()-60000).toISOString()});
+ const after=await work();assert.equal(after.packing.length,0);assert.equal(after.queue.length,3);
+ assert.ok(after.queue.every(x=>x.is_open));
+ assert.match(after.queue.find(x=>x.order_id===oid).packing_note,/Watch missing/);
+ assert.match(after.queue.find(x=>x.order_id===phone).packing_note,/Send certificate/);
+ assert.equal(await val("select line_status value from ebay_order_lines where id=$1",[lid]),'pending');
+ await db.exec(`set test.actor='${worker}'`);await pack();
+ assert.equal(await val('select count(*)::int value from shipment_watch_packages where tracking_number=$1',[track]),1);
+ assert.equal(await val("select count(*)::int value from shipment_watch_items where package_id=$1 and not label_only and closed_at is not null",[id]),1);
+ assert.equal(await val("select source value from shipment_watch_packages where id=$1 and accepted_at is not null and registration_attempt_at is not null",[id]),'verified_close');
+ assert.deepEqual(await jobs(),[]);
+ await db.exec(`set test.actor='${other}';update shipment_watch_packages set carrier_status='RETURNED' where id='${id}'`);
+ const flags=()=>val("select shipment_funds_followup($1) value",[[{platform:'ebay',order_id:oid},{platform:'ebay',order_id:phone}]]);
+ assert.ok((await flags()).every(x=>x.exclusions.includes('Carrier return to sender')));
+ assert.equal((await val("select shipment_watch_index('active') value")).packages.length,0);
+ assert.deepEqual((await val("select shipment_watch_index('order_review') value")).review_keys.sort(),['ebay:'+oid,'ebay:'+phone].sort());
+ await db.exec(`update shipment_watch_packages set stopped_at=now() where id='${id}'`);
+ assert.ok((await flags()).every(x=>!x.exclusions.length));
+ await jobs();assert.equal(await val("select count(*)::int value from shipment_watch_packages where tracking_number=$1",[track]),1);
+ await db.exec(`update ebay_orders set label_metadata='{"trackingNumber":"9400100000001234567896"}' where id='${phone}'`);
+ assert.deepEqual(await jobs(),[]);
+ assert.match(await val("select last_error value from shipment_watch_packages where tracking_number='9400100000001234567896'"),/Monthly tracking limit/);
+ await db.exec(`update ebay_orders set label_metadata='{"trackingNumber":"9400100000001234567897"}' where id='${phone}'`);
+ await jobs();
+ assert.equal(await val("select stopped_at is not null value from shipment_watch_packages where tracking_number='9400100000001234567896'"),true);
+ assert.equal(await val("select count(*)::int value from shipment_watch_items where platform='ebay' and label_only and order_id=$1 and package_id in(select id from shipment_watch_packages where stopped_at is null)",[phone]),1);
+ await db.exec('set role authenticated');
+ assert.equal(await val("select has_function_privilege('sync_shipment_saved_labels()', 'EXECUTE') value"),false);
+ assert.equal(await val("select has_function_privilege('shipment_open_order_note(text,text)', 'EXECUTE') value"),false);
+ } finally {await db.exec('rollback');}
+});
 const fedexProof=()=>({checkedAt:new Date().toISOString(),results:[{orderNumber:'11-11111-11111',orderFulfillmentStatus:'FULFILLED',lineItems:[{lineItemId:'line-1',quantity:1}],fulfillments:[{shippingCarrierCode:'FedEx',shipmentTrackingNumber:fedexCode,lineItems:[{lineItemId:'line-1'}]}]}]});
 async function packFedex(){
  await db.query('update ebay_orders set label_metadata=$1 where id=$2',[{trackingNumber:fedexBarcode},oid]);
