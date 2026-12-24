@@ -22,6 +22,10 @@
 #report-held-rows .group-high{color:#164936;font-weight:750;font-variant-numeric:tabular-nums}
 @media(max-width:760px){.tracking-group div{position:sticky;left:0;width:min(88vw,560px);gap:4px 12px}.tracking-group b{width:100%}}
 @media(max-width:600px){.workspace .filters label,.workspace .filters button{flex-basis:100%;width:100%}}
+#report-controls{grid-template-columns:minmax(150px,1fr) repeat(3,auto)}
+@media(max-width:950px){#report-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){#report-controls{grid-template-columns:minmax(0,1fr)}}
+#report-scope{font-size:14px;margin:8px 0}
 #report-jumps:not([hidden]){display:flex;gap:10px 24px;flex-wrap:wrap;margin:8px 0 20px}
 #report-jumps a{color:#1b5540;font-size:15px;font-weight:650;text-underline-offset:4px;padding:6px 0}
 .report-summary article{min-width:0;scroll-margin-top:20px}

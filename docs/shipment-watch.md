@@ -59,6 +59,12 @@ Stopping live monitoring pauses outgoing registration/polling; already registere
 
 ### Delivery and funds report
 
+The default report calls the read-only, admin-only `shipment_funds_worklist` once per visible minute. It checks all active packages, preserves delivered siblings of split orders, and keeps open shared-label checks. It includes the saved eBay hold ledger, open issues and pending finance work. A released sale can re-enter on a new hold, dispute, refund or changed evidence regardless of order age. Absence from the ledger alone never establishes release. An available eBay balance is distinct from a bank deposit. TikTok and Whatnot deliveries need current settlement coverage before leaving the live check.
+
+The browser requests financial details in batches of at most 50 for new, changed and missing records. It retains successful batches for up to 15 minutes within the current report session. It always rechecks the saved hold list and follow-up evidence. **Download current CSV** uses the current report. **Download full history CSV** explicitly reads the selected marketplace's complete tracked history, excluding stopped labels, without adding it to the automatic refresh or changing the 48-hour graph. Earlier orders also remain searchable in Shipment Watch.
+
+Deploy `20261224003000_shipment_funds_worklist.sql` after the scan queue migration and before publishing the report assets.
+
 The three shipment cards count each tracked order and its net item value once. **Carrier accepted · delivery pending** takes priority if any outstanding package has an acceptance scan. **Tracking requires verification** covers missing, stale or unclear tracking without a confirmed pickup. **Awaiting first carrier scan** covers the remaining orders with a pre-transit status. Package counts follow each package's own evidence. The table below the cards reconciles all three groups.
 
 Expand a deadline or tracking issue to open the relevant packages in Shipment Watch. Scan deadlines use the earliest outstanding package deadline in Eastern time. Overdue, due today, due later and missing deadlines stay separate. A package may use INVSTO's fallback deadline when eBay has no ship-by date. Tracking that requires verification does not establish a missed deadline.
@@ -73,7 +79,7 @@ Administrators can verify a carrier with eBay or recheck an existing registered 
 
 We measure elapsed time from the latest verified delivery timestamp. The report shows New York time and the CSV includes the exact UTC cutoff and elapsed hours. eBay’s release estimate is separate. This threshold does not guarantee a release or bank deposit. The call list excludes orders with issues or incomplete evidence. The complete report CSV retains their verification and exclusion labels.
 
-Validation: `node --test tests/shipment-delivery-window.test.mjs tests/shipment-funds-report.test.mjs tests/shipment-funds-followup-database.test.mjs tests/shipment-funds-report-browser.test.mjs tests/shipment-watch-money.test.mjs`.
+Validation: `node --test tests/shipment-funds-worklist-database.test.mjs tests/shipment-delivery-window.test.mjs tests/shipment-funds-report.test.mjs tests/shipment-funds-followup-database.test.mjs tests/shipment-funds-report-browser.test.mjs tests/shipment-watch-money.test.mjs`.
 
 ### Carrier scans and Pending Orders
 

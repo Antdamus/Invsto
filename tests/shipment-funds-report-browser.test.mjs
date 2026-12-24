@@ -13,7 +13,7 @@ before(async()=>{
  server=createServer(async(req,res)=>{
   const path=new URL(req.url,'http://localhost').pathname;
   if(path==='/initSupabase.js'){
-   res.setHeader('Content-Type','text/javascript');return res.end(`window.supabaseClient={rpc:async(name,args)=>{window.calls.push({name,args});if(name==='shipment_funds_account')return {data:window.accountFixture||null};if(name==='shipment_watch_index')return {data:${JSON.stringify({packages,orders,settings:{can_finance:true}})}};if(name==='shipment_funds_scan_queue')return window.failQueue?{error:{message:'Not available'}}:{data:window.queue||[{platform:'ebay',order_id:'a',order_number:'order-a',package_id:'package-0',is_open:false}]};if(name==='shipment_watch_financials')return window.failFinance?{error:{message:'Unavailable'}}:{data:${JSON.stringify(financials)}};if(name==='shipment_funds_followup')return window.failFollowup?{error:{message:'Unavailable'}}:{data:[...${JSON.stringify(followup)},...(window.accountFollowups||[])]};throw Error('Unexpected RPC');},auth:{getSession:async()=>({data:{session:{user:{id:'test'}}}}),onAuthStateChange:fn=>{window.signOut=()=>fn('SIGNED_OUT');}}};window.calls=[];`);
+   res.setHeader('Content-Type','text/javascript');return res.end(`window.supabaseClient={rpc:async(name,args)=>{window.calls.push({name,args});if(name==='shipment_funds_account')return {data:window.accountFixture||null};if(name==='shipment_funds_worklist')return {data:{...${JSON.stringify({packages,orders,settings:{can_finance:true}})},queue:window.failQueue?null:window.queue||[{platform:'ebay',order_id:'a',order_number:'order-a',package_id:'package-0',is_open:false}]}};if(name==='shipment_watch_financials')return window.failFinance?{error:{message:'Unavailable'}}:{data:${JSON.stringify(financials)}};if(name==='shipment_funds_followup')return window.failFollowup?{error:{message:'Unavailable'}}:{data:[...${JSON.stringify(followup)},...(window.accountFollowups||[])]};throw Error('Unexpected RPC');},auth:{getSession:async()=>({data:{session:{user:{id:'test'}}}}),onAuthStateChange:fn=>{window.signOut=()=>fn('SIGNED_OUT');}}};window.calls=[];`);
   }
   if(!/^\/[\w./-]+$/.test(path)||path.includes('..'))return res.writeHead(404).end();
   try{res.setHeader('Content-Type',path.endsWith('.html')?'text/html':path.endsWith('.css')?'text/css':'text/javascript');res.end(await readFile(new URL('.'+path,root)));}catch{res.writeHead(404).end();}
@@ -165,7 +165,8 @@ test('live holds use only the signed-in holds reader, keep the prior list on fai
  await expect(page.locator('#report-call-export')).toBeDisabled();
  await expect(page.locator('#report-account .account-amount')).toHaveText('$0.00');
  assert.deepEqual(await page.evaluate(()=>jobs),Array(6).fill('OG_READ_ACCOUNT_HOLDS'));
- assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='shipment_watch_index').length),1);
+ assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='shipment_watch_index').length),0);
+ assert.equal(await page.evaluate(()=>calls.filter(c=>c.name==='shipment_funds_worklist').length),4);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await page.evaluate(()=>window.mode='wait');
  const pending=page.waitForEvent('popup');await button.click();const helper=await pending;
@@ -184,14 +185,14 @@ for(const width of [390,820,1366])test(`shipment cards keep scanned, pre-transit
   const orders=['scanned','late','today','later','check'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
   window.fixture=async(name,args)=>{
    if(name==='shipment_funds_account')return {data:null};
-   if(name==='shipment_watch_index')return {data:{settings:{can_finance:true},orders,packages:orders.map(({order_id:id},i)=>({
+   if(name==='shipment_funds_worklist')return {data:{settings:{can_finance:true},orders,
+    queue:orders.map(o=>({...o,package_id:'p-'+o.order_id,is_open:false})),packages:orders.map(({order_id:id},i)=>({
     id:'p-'+id,orders:['ebay:'+id],carrier:'fedex',tracking_number:'00123'+i,
     state:i===4?'unavailable':i===0?'moving':'awaiting',
     accepted_at:i===0 || (window.pickedUp && id==='today')?'2026-12-04T01:00Z':null,
     due_at:[null,'2026-12-04T00:30Z','2026-12-04T04:30Z','2026-12-04T05:30Z',null][i],
     last_checked_at:'2026-12-04T01:55Z'
    }))}};
-   if(name==='shipment_funds_scan_queue')return {data:orders.map(o=>({...o,package_id:'p-'+o.order_id,is_open:false}))};
    if(name==='shipment_watch_financials')return {data:args._orders.map(({order_id:id})=>({
     key:'ebay:'+id,currency:'USD',sales_complete:true,net_sales:({scanned:900,late:100,today:220,later:11,check:70})[id]
    }))};
@@ -255,7 +256,7 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(waitingCard.locator('output')).toContainText('Dec 5, 8:00:00 AM EST');
  await expect(waitingCard.locator('.hold-readout button:visible')).toHaveCount(0);
  await expect(overdueCard.locator('.hold-timeline')).toHaveCount(0);
- await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
+ await expect(page.locator('#report-coverage')).toContainText('Stopped packages are excluded');
  await expect(overdueCard).toContainText('$40.00');await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(1);
  await expect(page.locator('#report-held-rows .tracking-group')).toContainText('No tracking number');
  await expect(page.locator('#report-followup-notes')).toContainText('1 delivered orders with returns');
@@ -299,7 +300,7 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await page.screenshot({path:new URL(`../outputs/shipment-funds-report/report-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1'),fullPage:true});
  const download=page.waitForEvent('download');await page.locator('#report-export').click();const csv=await readFile(await(await download).path(),'utf8');
  assert.equal(csv.split('\r\n').length,7);assert.doesNotMatch(csv,/order-c/);assert.match(csv,/excluded_issue/);
- assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_funds_account','shipment_watch_index','shipment_funds_scan_queue','shipment_watch_financials','shipment_funds_followup']);
+ assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_funds_account','shipment_funds_worklist','shipment_watch_financials','shipment_funds_followup']);
  await page.evaluate(()=>window.failFollowup=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified');
  await expect(waitingCard).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
  await expect(page.locator('.hold-timeline')).toHaveCount(0);
@@ -323,7 +324,7 @@ test('the timeline tracks saved deliveries and issues, fails closed, and rolls o
   window.testRpc=async(name,args)=>{
    window.calls.push(name);
    if(name==='shipment_funds_account')return {data:null};
-   if(name==='shipment_watch_index')return {data:{orders,settings:{can_finance:true},packages:[
+   if(name==='shipment_funds_worklist')return {data:{orders,queue:[],settings:{can_finance:true},packages:[
     {id:'shared',orders:['ebay:a','ebay:b'],delivered_at:'2026-12-21T15:01:30Z'},
     {id:'last',orders:['ebay:c'],delivered_at:'2026-12-23T02:47:28Z'},
     {id:'incoming',orders:['ebay:d'],delivered_at:window.delivery}
@@ -404,7 +405,7 @@ test('held orders sort before pagination and the complete CSV follows the select
     delivered_at:'2026-11-20T15:00Z',orders:rows.filter((_,j)=>i===0?j>=51:j<51).map(r=>r.key)}));
   window.holdTestRpc=async(name,args)=>{
     if(name==='shipment_funds_account')return {data:null};
-    if(name==='shipment_watch_index')return {data:{packages:packs,orders:rows,settings:{can_finance:true}}};
+    if(name==='shipment_funds_worklist')return {data:{packages:packs,orders:rows,queue:[],settings:{can_finance:true}}};
     const selected=args._orders.map(o=>rows[Number(o.order_id)]);
     if(name==='shipment_watch_financials')return {data:selected.map(o=>({...o,currency:'USD',payment:{
       fund:'held',credit:1+Number(o.order_id),held:1+Number(o.order_id),checked:'2026-12-04T01:00Z'}}))};
@@ -447,4 +448,73 @@ test('held orders sort before pagination and the complete CSV follows the select
  await expect(amounts.first()).toHaveText('$52.00');
  await page.locator('#report-refresh').click();await expect(amounts.first()).toHaveText('$52.00');
  await expect(sort).toHaveValue('amount');
+});
+
+test('routine checks revisit only new, changed or failed orders and full export cannot expand the live cache',async t=>{
+ const context=await browser.newContext({viewport:{width:390,height:920}});t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.install({time:new Date('2026-12-04T01:00Z')});
+ await page.clock.pauseAt(new Date('2026-12-04T01:01Z'));
+ await page.addInitScript(()=>{
+  window.log=[];window.revision=1;window.resurfaced=false;window.failOnce=true;window.exportsRead=0;
+  const saved=Array.from({length:180},(_,i)=>({order_id:String(i),order_number:'order-'+i,platform:'ebay'}));
+  const source=(orders,extra)=>({settings:{can_finance:true},history_orders:saved.length-orders.length,orders,
+   packages:orders.map(o=>({id:'pkg-'+o.order_id,orders:['ebay:'+o.order_id],
+    state:o.order_id==='1'?'awaiting':'delivered',delivered_at:o.order_id==='1'?null:'2026-11-01T15:00Z'})),...extra});
+  window.workRpc=async(name,args)=>{
+   if(name==='shipment_funds_account')return {data:null};
+   if(name==='shipment_watch_index'){
+    window.exportsRead++;
+    return {data:source(saved,{})};
+   }
+   if(name==='shipment_funds_scan_queue')return {data:[]};
+   if(name==='shipment_funds_worklist'){
+    const active=saved.slice(0,51).map((o,i)=>({...o,revision:[i===1?window.revision:1]}));
+    if(window.resurfaced)active.push(saved[179]);
+    return {data:source(active,{queue:[]})};
+   }
+   if(name==='shipment_watch_financials'){
+    const ids=args._orders.map(r=>r.order_id);
+    window.log.push(ids);
+    if(window.failOnce && ids.includes('50')){window.failOnce=false;return {error:{message:'temporary failure'}};}
+    return {data:ids.map(id=>({...saved[+id],key:'ebay:'+id,currency:'USD',sales_complete:true,
+     net_sales:id==='1'?window.revision*10:10,payment:id==='179'?{fund:'held',credit:19,held:19,checked:'2026-12-04T00:50:00Z'}:{fund:'available'}}))};
+   }
+   if(name==='shipment_funds_followup')return {data:args._orders.map(o=>({key:'ebay:'+o.order_id,issues_checked_at:'2026-12-04T00:52Z',exclusions:[]}))};
+   throw Error(name);
+  };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+    body:'window.supabaseClient={rpc:window.workRpc,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:fn=>window.signOut=()=>fn("SIGNED_OUT")}};'}));
+ await page.goto(origin+'/shipment-funds-report.html');
+ const tick=async(ms=60000)=>{await page.clock.fastForward(ms);await expect(page.locator('#report-refresh')).toBeEnabled();};
+ const requested=()=>page.evaluate(()=>window.log.splice(0).flat());
+ await expect(page.locator('#report-scope')).toContainText('51 orders');
+ await expect(page.locator('#report-scope')).toContainText('129 earlier deliveries');
+ await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 1 order');
+ assert.equal((await requested()).length,51);
+ await tick();assert.deepEqual(await requested(),['50']);
+ await tick();assert.deepEqual(await requested(),[]);
+ await page.evaluate(()=>{window.revision++;window.resurfaced=true;});await tick();
+ assert.deepEqual(await requested(),['1','179']);
+ await expect(page.locator('#first-scan .amount')).toHaveText('$20.00');
+ await expect(page.locator('#overdue-holds .amount')).toHaveText('$19.00');
+ await page.evaluate(()=>{window.resurfaced=false;});await tick();
+ await expect(page.locator('#overdue-holds .amount')).toHaveText('$0.00');
+ assert.deepEqual(await requested(),[]);
+ assert.equal(await page.evaluate(()=>window.exportsRead),0);
+ const dl=page.waitForEvent('download');await page.locator('#report-history').click();
+ const history=await readFile(await (await dl).path(),'utf8');
+ assert.equal(history.split('\r\n').length,181);
+ assert.match(history,/order-179/);
+ assert.equal((await requested()).length,180);
+ await expect(page.locator('#report-scope')).toContainText('51 orders');
+ await expect(page.locator('#overdue-holds .amount')).toHaveText('$0.00');
+ await tick();assert.deepEqual(await requested(),[]);
+ await tick(15*60000);assert.equal((await requested()).length,51);
+ assert.equal(await page.evaluate(()=>window.exportsRead),1);
+ await page.evaluate(()=>window.signOut());await expect(page.locator('#report-history')).toBeDisabled();
+ await expect(page.locator('#report-scope')).toBeHidden();
+ assert.deepEqual(errors,[]);
 });

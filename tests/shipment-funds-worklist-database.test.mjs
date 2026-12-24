@@ -1,0 +1,97 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {PGlite} from '@electric-sql/pglite';
+import {shipmentOrders} from '../shipment-funds-scan-queue.mjs';
+
+test('live report only skips delivered releases and reacts to a changing hold, case, payment or refund',async t=>{
+ const db=new PGlite(); t.after(()=>db.close());
+ const migration=async file=>readFile(new URL('../supabase/migrations/'+file,import.meta.url),'utf8');
+ await db.exec(`
+ create role anon; create role authenticated; create schema auth;
+ create function auth.uid() returns uuid language sql as $$select '00000000-0000-4000-8000-000000000001'::uuid$$;
+ create function can_manage_inventory() returns boolean language sql as $$select true$$;
+ create table employees(user_id uuid, active boolean, role text);
+ insert into employees values(auth.uid(),true,'admin');
+ create table shipment_watch_packages(id text primary key,carrier text,tracking_number text,last_checked_at timestamptz,
+   due_at timestamptz, accepted_at timestamptz,delivered_at timestamptz,marketplace_delivered boolean default false,stopped_at timestamptz);
+ create table shipment_watch_items(package_id text,platform text,order_id text,order_number text);
+ create function shipment_watch_state(shipment_watch_packages) returns text language sql as $$
+   select case when ($1).delivered_at is not null or ($1).marketplace_delivered then 'delivered' else 'awaiting' end $$;
+ create table queue_result(data jsonb); insert into queue_result values('[]');
+ create function shipment_funds_scan_queue(text) returns jsonb language sql as $$select data from public.queue_result$$;
+ create table ebay_orders(id text primary key,order_number text,updated_at timestamptz,raw_payload jsonb default '{}');
+ create table ebay_report_watch(order_number text,active boolean,state_at timestamptz);
+ create table ebay_account_holds(singleton boolean default true,entries jsonb);
+ insert into ebay_account_holds(entries) values('[]');
+ create table ebay_return_cases(order_id text,order_number text,status text,ebay_status text,updated_at timestamptz default now());
+ create table weekly_ebay_payment_observations(order_number text,checked_at timestamptz,funds text);
+ create table weekly_ebay_sale_updates(order_number text,modified_at timestamptz,changes jsonb);
+ create table ebay_finance_jobs(job_key text,last_checked_at timestamptz,state text,updated_at timestamptz);
+ create table tiktok_orders(order_number text,updated_at timestamptz,cancel_return text,reopened_at timestamptz);
+ create table whatnot_orders(id text,source_updated_at timestamptz,cancelled_at timestamptz);
+ create table weekly_sales_refunds(market text,order_number text,state text,item_amount numeric,currency text,source_updated_at timestamptz);
+ create table weekly_sales_settlements(market text,order_number text,currency text,checked_at timestamptz);
+ create table weekly_sales_feed(market text,state text,through_at timestamptz);
+ insert into weekly_sales_feed values('whatnot','ready',now()),('tiktok','ready',now());
+ insert into ebay_orders(id,order_number,updated_at)
+ select v,'n-'||v,now()-interval '60 days' from unnest(array['released','shipped','held','unclear','split','combined','stopped']) v;
+ insert into ebay_report_watch(order_number,active,state_at)
+ select order_number,id='held',now()-interval '40 days' from ebay_orders where id<>'unclear';
+ insert into shipment_watch_packages(id,delivered_at,stopped_at,accepted_at)
+ select id,case when id<>'shipped' then now()-interval '30 days' end,case when id='stopped' then now() end, now()-interval '31 days' from ebay_orders;
+ insert into shipment_watch_items select id,'ebay',id,order_number from ebay_orders;
+ insert into shipment_watch_items values ('held','ebay','released','n-released'),('shipped','ebay','split','n-split');
+ insert into shipment_watch_packages(id,marketplace_delivered) values('tt',true),('wn',true);
+ insert into shipment_watch_items values('tt','tiktok','tt','tt'),('wn','whatnot','wn','wn');
+ insert into tiktok_orders values('tt',now()-interval '1 month',null,null);
+ insert into whatnot_orders values('wn',now()-interval '1 month',null);
+ insert into weekly_sales_settlements values ('tiktok','tt','USD',now()-interval '2 days');
+ `);
+ const background=await migration('20261101150000_ebay_background_report_refresh.sql');
+ await db.exec(background.slice(background.indexOf('create function public.ebay_sale_watch_state'),background.indexOf('create function public.ebay_observe_report_funds')));
+ await db.exec(await migration('20261224003000_shipment_funds_worklist.sql'));
+ const work=async(market='all')=>(await db.query('select shipment_funds_worklist($1) as result',[market])).rows[0].result;
+ const ids=async(market)=>(await work(market)).orders.map(o=>o.order_id).sort();
+ const scoped=await work();
+ assert.equal(scoped.history_orders,3);
+ assert.deepEqual(await ids(),['held','shipped','split','unclear','wn']);
+ assert.deepEqual(await ids('ebay'),['held','shipped','split','unclear']);
+ assert.deepEqual(scoped.packages.find(p=>p.id==='held').orders,['ebay:held']);
+ assert.deepEqual(scoped.packages.filter(p=>p.orders.includes('ebay:split')).map(p=>p.id).sort(),['shipped','split']);
+ assert.ok(!scoped.packages.some(p=>p.id==='stopped'));
+ await db.exec("update ebay_account_holds set entries='[{\"kind\":\"sale\",\"oid\":\"n-released\"},{\"kind\":\"reserve\",\"oid\":\"n-combined\"}]'");
+ assert.ok((await ids()).includes('released') && (await ids()).includes('combined'));
+ await db.exec("update ebay_account_holds set entries='[]'; insert into ebay_return_cases values(null,'n-released','open','OPEN',now())");
+ assert.ok((await ids()).includes('released'));
+ await db.exec("update ebay_return_cases set status='closed',ebay_status='CLOSED'");
+ assert.ok(!(await ids()).includes('released'));
+ await db.exec("update ebay_return_cases set order_number=null,order_id='released',status='open',ebay_status='CLOSED_ESCALATED'");
+ assert.ok((await ids()).includes('released'));
+ await db.exec("delete from ebay_return_cases;insert into weekly_ebay_sale_updates values('n-released',now(),'{\"refunds\":[{\"refundStatus\":\"PENDING\"}]}')");
+ assert.ok((await ids()).includes('released'));
+ await db.exec("delete from weekly_ebay_sale_updates;update ebay_report_watch set active=true where order_number='n-released'");
+ assert.ok((await ids()).includes('released'));
+ await db.exec("update ebay_report_watch set active=false where order_number='n-released';insert into weekly_ebay_payment_observations values('n-released',now(),'mixed')");
+ assert.ok((await ids()).includes('released'));
+ await db.exec("delete from weekly_ebay_payment_observations;insert into ebay_finance_jobs values('n-released',null,'failed',now()-interval '50 days')");
+ assert.ok(!(await ids()).includes('released'));
+ await db.exec("update ebay_finance_jobs set updated_at=now()");
+ assert.ok((await ids()).includes('released'));
+ await db.exec(`delete from ebay_finance_jobs;
+   update ebay_orders set raw_payload='{"ebayFinance":{"transactions":[{"transactionType":"REFUND","transactionStatus":"PENDING"}]}}' where id='released'`);
+ assert.ok((await ids()).includes('released'));
+ await db.exec("insert into weekly_sales_refunds values('tiktok','tt','pending',null,'USD',now())");
+ assert.deepEqual(await ids('tiktok'),['tt']);
+ await db.exec("update queue_result set data='[{\"platform\":\"ebay\",\"order_id\":\"other\",\"order_number\":\"other\",\"shared_label\":true,\"is_open\":true,\"package_id\":\"combined\"}]'");
+ const open=await work();
+ assert.ok(open.orders.some(o=>o.order_id==='combined'));
+ assert.equal(shipmentOrders(open,'all',open.queue).orders.find(o=>o.order_id==='other').queueState,'open');
+ const old=open.orders.find(o=>o.order_id==='held').revision;
+ await db.exec("update ebay_orders set updated_at=now() where id='held'");
+ assert.notDeepEqual((await work()).orders.find(o=>o.order_id==='held').revision,old);
+ await assert.rejects(work('invalid'),/Unknown marketplace/);
+ await db.exec("set role anon");await assert.rejects(work(),/permission denied/);
+ await db.exec("reset role; update employees set active=false; set role authenticated");
+ await assert.rejects(work(),/Active admin/);
+});

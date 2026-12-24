@@ -221,7 +221,7 @@ function render(result, failed, automatic, queueUnavailable) {
     ${result.carrierBreakdown.length ? `<p><strong>Awaiting a scan or tracking verification by carrier</strong><br>
       ${result.carrierBreakdown.map(g => `${escape(g.carrier.toUpperCase())} · ${g.orders} ${g.orders === 1 ? 'order' : 'orders'} · ${itemValue(g)}`).join('<br>')}</p>` : ''}
     <p>Missing tracking does not prove a package was never shipped or delivered. Expand a group in the shipment cards above to check individual orders.</p>`;
-  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} active tracked packages. ${result.stoppedPackages} stopped packages excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>An order counts once. If any outstanding package has a carrier acceptance scan, the order appears under Carrier accepted, even when stalled. Otherwise, tracking that needs verification takes priority over awaiting a first scan. Package counts reflect individual tracking records.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders have all tracked packages delivered; ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
+  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} packages in the current report. Stopped packages are excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>An order counts once. If any outstanding package has a carrier acceptance scan, the order appears under Carrier accepted, even when stalled. Otherwise, tracking that needs verification takes priority over awaiting a first scan. Package counts reflect individual tracking records.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks in this report: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders in this report have all tracked packages delivered, ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
   $('report-followup-notes').textContent = `${result.excludedHeld.orders} delivered orders with returns, disputes, claims, cancellations or refunds are excluded. ${result.authenticationHeld.orders} awaiting authentication are shown separately. ${result.followupNeedsVerification.orders} need verification, including ${result.unverifiedIssues.orders} with missing or stale issue checks. Both payment groups require a verified delivery date and held amount, plus payment and issue checks from the last 24 hours.`;
   if (!automatic) page = 0;
   renderTable();
@@ -238,40 +238,54 @@ function clearReport() {
   holdMessage('');
   report = null; $('report-summary').replaceChildren(); $('report-breakdown').replaceChildren(); $('report-coverage').replaceChildren(); $('report-held-rows').replaceChildren(); $('report-followup-notes').textContent='';$('report-missing-tracking').hidden=true;$('report-missing-tracking').textContent=''; $('report-call-export').disabled=true;
   $('report-account').replaceChildren();
-  $('report-export').disabled = true;
+  $('report-export').disabled = $('report-history').disabled = true;
+  $('report-scope').hidden = true;
+  $('report-scope').textContent = '';
   $('report-held-count').textContent = ''; $('report-page').textContent = '';
   $('report-prev').hidden = true; $('report-next').hidden = true;
-  $('report-status').textContent = 'Loading all tracked shipments…';
+  $('report-status').textContent = 'Loading active shipments and financial follow-up…';
 }
-async function loadShipmentData(market, run, cached) {
-    const index = await rpc('shipment_watch_index', {_filter:'all',_search:'',_platform:market});
-    if (run !== generation) return;
-    if (!index.settings?.can_finance) {
-      clearReport();
-      throw Error('Sign in with an active administrator account to view financial reports.');
+async function loadShipmentData(market, run, cached, historyExport = false) {
+  // The live reader includes the queue in the same snapshot. Only an explicit
+  // historical download uses the unrestricted index and separate queue read.
+  const index = historyExport
+    ? await rpc('shipment_watch_index',{_filter:'all',_search:'',_platform:market})
+    : await rpc('shipment_funds_worklist',{_platform:market});
+  if (run !== generation) return;
+  if (!index?.settings?.can_finance) {
+    clearReport();
+    throw Error('Sign in with an active administrator account to view financial reports.');
+  }
+  const checks = historyExport ? await rpc('shipment_funds_scan_queue',{_platform:market}) : index.queue;
+  if (run !== generation) return;
+  const {packages, orders, queueUnavailable} = shipmentOrders(index,market,checks);
+  const reuse = !historyExport && cached && Date.now() - cached.loadedAt < FINANCIAL_CHECK;
+  const loadedAt = reuse ? cached.loadedAt : Date.now();
+  const records = new Map(), revisions = new Map(), needed = [];
+  for (const order of orders) {
+    const key = order.platform+':'+order.order_id;
+    const revision = JSON.stringify(order.revision ?? null);
+    revisions.set(key,revision);
+    if (reuse && cached.revisions.get(key) === revision && cached.records.has(key)) {
+      records.set(key,cached.records.get(key));
+    } else needed.push(order);
+  }
+  let cursor = 0, done = 0, failed = 0;
+  await Promise.all(Array.from({length:Math.min(3,Math.ceil(needed.length/50))}, async () => {
+    while (cursor < needed.length && run === generation) {
+      const batch = needed.slice(cursor, cursor += 50);
+      const keys = new Set(batch.map(o=>o.platform+':'+o.order_id));
+      try {
+        const rows = await rpc('shipment_watch_financials',{_orders:batch.map(({platform,order_id})=>({platform,order_id}))});
+        for (const r of rows || []) if (keys.has(r.key)) records.set(r.key,r);
+      } catch { failed += batch.length; }
+      done += batch.length;
+      if (run === generation && !cached) $('report-status').textContent = historyExport
+        ? `Preparing full history CSV · ${done} of ${needed.length} orders…`
+        : `Checking active shipments and financial follow-up · ${done} of ${needed.length} orders…`;
     }
-    // Refresh the queue on every report check, independently of the payment cache.
-    const checks = await rpc('shipment_funds_scan_queue', {_platform:market}).catch(() => null);
-    if (run !== generation) return;
-    const {packages, orders, queueUnavailable} = shipmentOrders(index, market, checks);
-    const liveKeys = new Set(orders.map(o => o.platform + ':' + o.order_id));
-    // Shipment Watch checks deliveries once a minute. Keep the much larger
-    // financial history on its 15-minute cadence, loading new orders immediately.
-    const reuse = cached && Date.now() - cached.loadedAt < FINANCIAL_CHECK;
-    const loadedAt = reuse ? cached.loadedAt : Date.now();
-    const records = reuse ? new Map([...cached.records].filter(([key])=>liveKeys.has(key))) : new Map();
-    const needed = orders.filter(o => !records.has(o.platform + ':' + o.order_id));
-    let cursor = 0, done = 0, failed = 0;
-    await Promise.all(Array.from({length:3}, async () => {
-      while (cursor < needed.length && run === generation) {
-        const batch = needed.slice(cursor, cursor += 50);
-        try { for (const r of await rpc('shipment_watch_financials', {_orders:batch.map(({platform,order_id}) => ({platform,order_id}))}) || []) records.set(r.key, r); }
-        catch { failed += batch.length; }
-        done += batch.length;
-        if (run === generation && !cached) $('report-status').textContent = `Checking financial evidence: ${done} of ${needed.length} orders…`;
-      }
-    }));
-    return {packages, orders, records, failed, loadedAt, queueUnavailable};
+  }));
+  return {packages,orders,records,revisions,failed,loadedAt,queueUnavailable,historyOrders:index.history_orders || 0};
 }
 // Roll orders out exactly at 48 hours using the saved evidence. Only a new
 // payment check can move them from verification to the overdue call list.
@@ -292,7 +306,7 @@ function checkVisibleReport(event) {
   scheduleCutoff();
   if (!event || Date.now() - lastCheck >= DELIVERY_CHECK) refresh(false, true);
 }
-async function refresh(checkHolds = false, automatic = false) {
+async function refresh(checkHolds = false, automatic = false, historyExport = false) {
   if (busy) return;
   busy = true;
   lastCheck = Date.now();
@@ -300,8 +314,9 @@ async function refresh(checkHolds = false, automatic = false) {
   const market = $('report-platform').value;
   const oldTotal = report?.overdueHeld;
   const button = $('refresh-holds');
-  button.disabled = $('report-refresh').disabled = $('report-platform').disabled = true;
-  if (!checkHolds && !automatic) clearReport();
+  button.disabled = $('report-refresh').disabled = $('report-platform').disabled = $('report-history').disabled = true;
+  if (historyExport) $('report-status').textContent = 'Loading all tracked orders for the history CSV…';
+  else if (!checkHolds && !automatic) clearReport();
   $('report-account').hidden = !['ebay','all'].includes(market);
   try {
     let receipt;
@@ -327,14 +342,14 @@ async function refresh(checkHolds = false, automatic = false) {
       }
     }
     // Reuse the original shipment/payment records, never a previously reconciled list.
-    const source = checkHolds && baseline ? baseline : await loadShipmentData(market, run, automatic && baseline);
+    const source = await loadShipmentData(market, run, (automatic || checkHolds) && baseline, historyExport);
     if (run !== generation) return;
     const {packages, orders, failed} = source;
     // Never leave a prior clean issue check in the cache if a later batch fails.
     const records = new Map(reconcileShipmentPayments(source.records, account));
     const heldSales = new Set(account?.entries?.filter(r => r.kind === 'sale').map(r => r.oid));
     const incomplete = failed || orders.some(o => o.platform === 'ebay' && heldSales.has(o.order_number) && !records.has('ebay:' + o.order_id));
-    if (checkHolds && incomplete) throw Error('Payment records are incomplete. Reload the saved report and retry.');
+    if ((checkHolds || historyExport) && incomplete) throw Error('Payment records are incomplete. Reload the saved report and retry.');
     const initial = buildShipmentFundsReport(packages, orders, records);
     const candidates = [...new Map([
       ...initial.rows.filter(r => r.delivery === 'delivered' && r.held && r.heldCents !== 0),
@@ -354,8 +369,15 @@ async function refresh(checkHolds = false, automatic = false) {
     }
     if (run !== generation) return;
     const missingChecks = followupFailed || candidates.some(r => r.platform === 'ebay' && !followups.has('ebay:' + r.order_id));
-    if (checkHolds && missingChecks) {
+    if ((checkHolds || historyExport) && missingChecks) {
       throw Error('The order checks were incomplete. Try again.');
+    }
+    if (historyExport) {
+      if (accountError || source.queueUnavailable) throw Error('Could not verify the full history. Please retry the download.');
+      const history = buildShipmentFundsReport(packages,orders,records);
+      downloadRows(history.rows,'shipment-funds-history',history.generatedAt);
+      $('report-status').textContent = `Full history CSV prepared · ${history.rows.length.toLocaleString()} orders. The report stays on current activity.`;
+      return;
     }
     recalculate = preserveView => {
       const now = Date.now();
@@ -378,7 +400,10 @@ async function refresh(checkHolds = false, automatic = false) {
         $('waiting-holds').querySelector('[data-held-view]').before(warning);
       }
     };
-    baseline = incomplete ? null : source;
+    // Retain successful batches only. Failed or missing records retry on the next check.
+    baseline = source;
+    $('report-scope').hidden = false;
+    $('report-scope').textContent = `${orders.length.toLocaleString()} orders in the current financial check · ${source.historyOrders.toLocaleString()} earlier deliveries in full history only. Current checks include active shipments, holds, open issues and orders needing verification.`;
     recalculate(automatic);
     $('report-export').disabled = false;
     $('report-status').textContent = source.queueUnavailable || report.scanQueue.unknown.orders
@@ -393,7 +418,8 @@ async function refresh(checkHolds = false, automatic = false) {
     }
   } catch (error) {
     if (run !== generation) return;
-    const message = (checkHolds || automatic) && report ? `${error.message} Showing the previous figures.` : error.message;
+    if (error.message === 'Active admin access required') clearReport();
+    const message = (checkHolds || automatic || historyExport) && report ? `${error.message} Showing the previous figures.` : error.message;
     if (checkHolds) holdMessage(message, true);
     $('report-status').textContent = message;
   } finally {
@@ -402,6 +428,7 @@ async function refresh(checkHolds = false, automatic = false) {
       scheduleCutoff();
       button.removeAttribute('aria-busy');
       button.disabled = $('report-refresh').disabled = $('report-platform').disabled = false;
+      $('report-history').disabled = !report;
     }
   }
 }
@@ -441,6 +468,7 @@ async function start() {
     const groups = heldOrderGroups(filteredHolds(view), $('report-held-sort').value);
     downloadRows(groups.flatMap(group=>group.rows), holdExports[view][1]);
   });
+  $('report-history').addEventListener('click', () => refresh(false,false,true));
   $('report-export').addEventListener('click', () => {
     if (!report) return;
     downloadRows(report.rows,'shipment-funds-report');
@@ -459,9 +487,9 @@ async function start() {
   document.addEventListener('visibilitychange', checkVisibleReport);
   await refresh();
 }
-function downloadRows(rows,name) {
+function downloadRows(rows,name,generatedAt=report?.generatedAt) {
   if(!report)return;
   const url=URL.createObjectURL(new Blob([reportCsv(rows)],{type:'text/csv;charset=utf-8'}));
-  const a=document.createElement('a');a.href=url;a.download=name+'-'+report.generatedAt.slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const a=document.createElement('a');a.href=url;a.download=name+'-'+generatedAt.slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 if (window.supabaseClient) start(); else document.addEventListener('supabase-ready', start, {once:true});
