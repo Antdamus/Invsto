@@ -15,6 +15,11 @@ before(async()=>{
   if(path==='/fixture-rpc'){
    let raw='';for await(const chunk of req)raw+=chunk;const {name,args}=JSON.parse(raw);calls.push({name,args});let data;
    if(name==='shipment_watch_index')data={counts:{overdue:1,unverified:1,stalled:1,long_transit:2,moving:8,awaiting:5},packages:rows().map(p=>({...p,orders:p.items.map(i=>i.platform+':'+i.order_id)})),orders:rows().flatMap(p=>p.items),settings:{enabled,connected:true,monthly_limit:1000,business_days:1,used_this_month:124,can_control:admin,can_finance:admin}};
+   if(name==='shipment_watch_index' && updateFixture?.reviewKeys){
+    data.review_keys=updateFixture.reviewKeys;
+    data.counts.order_review=data.review_keys.length;
+    if(args._filter==='order_review')data.packages=data.packages.filter(p=>p.orders.some(k=>data.review_keys.includes(k)));
+   }
    if(name==='shipment_watch_page')data=args._ids.map(id=>rows().find(p=>p.id===id));
    if(name==='shipment_watch_financials'){
     if(financeError){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({error:{message:'Unavailable'}}));}
@@ -120,6 +125,26 @@ test('selected overview tile is highlighted, dropdown stays synchronized, and ov
  await expect(page.locator('[data-filter="long_transit"]')).toHaveAttribute('aria-pressed','true');await expect(page.locator('#watch-current-view')).toContainText('In transit · over 8 days');await expect(page.locator('#watch-filter')).toHaveValue('long_transit');
  await page.locator('#watch-filter').selectOption('moving');await expect(page.locator('[data-filter="moving"]')).toHaveClass(/is-selected/);await expect(page.locator('[data-filter="long_transit"]')).toHaveAttribute('aria-pressed','false');
  await page.locator('#watch-filter').selectOption('all');await expect(page.locator('#watch-stats .is-selected')).toHaveCount(0);await expect(page.locator('#watch-current-view')).toContainText('All packages');await context.close();
+});
+test('mixed parcels keep review orders and their money separate and restore them after resolution',async t=>{
+ const row=packageRow('moving',1);
+ updateFixture={...row,reviewKeys:['ebay:1'],items:[...row.items,{...row.items[0],order_id:'1',order_number:'issue-1'}]};
+ const {page,context}=await pageFor(browser,390);t.after(()=>context.close());
+ const summary=page.locator('#watch-money-summary'),button=page.locator('#watch-review');
+ await expect(summary).toContainText('$100.00');
+ await expect(summary).not.toContainText('$201.00');
+ await expect(page.locator('.watch-review-note')).toContainText('issue-1');
+ await expect(button).toContainText('1 order');
+ await button.click();
+ await expect(page.locator('#watch-filter')).toHaveValue('order_review');
+ await expect(summary).toContainText('$101.00');
+ await expect(page.locator('#watch-money-status')).toContainText('Orders set aside only');
+ await expect(page.locator('#watch-packages .package')).toHaveCount(1);
+ await expect(page.locator('#watch-packages .package-money')).not.toContainText('$100.00');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ updateFixture.reviewKeys=[];
+ await button.click();
+ await expect(summary).toContainText('$201.00');await expect(button).toBeHidden();
 });
 test('failed finances keep packages usable and disclose unavailable values instead of showing zero',async()=>{
  financeError=true;const {page,context}=await pageFor();await expect(page.locator('#watch-money-status')).toContainText('could not be loaded');await expect(page.locator('#watch-money-summary')).toContainText('Needs verification');await expect(page.locator('#watch-money-summary')).not.toContainText('$0.00');

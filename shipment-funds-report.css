@@ -54,6 +54,14 @@
 .handoff-grid article{padding:18px}
 .handoff-grid h2{line-height:1.3;margin-bottom:10px}
 .handoff-review .scan-part{margin:0}
+#shipping-issues{grid-column:1/-1;min-width:0;padding:18px 20px;border-radius:16px;border:1px solid #ead7b4;background:#fffbf4;scroll-margin-top:16px}
+#shipping-issues h2{margin-bottom:6px;color:#73400b}
+#shipping-issues>p{margin:0 0 12px;color:#684a25;line-height:1.5;font-size:14px}
+#shipping-issues>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px;align-items:start}
+#shipping-issues .scan-part{margin:0;min-width:0;overflow-wrap:anywhere}
+.review-link,#report-jumps a[href="#shipping-issues"]{color:#834510;font-weight:650;text-underline-offset:3px}
+.review-link{display:inline-block;font-size:14px;margin-bottom:14px}
+#export-shipping-issues{margin-top:14px}
 .report-account .handoff-label th{background:#e0ede2;color:#184333;text-transform:none;font-size:15px}
 .report-account .handoff-held-total th:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
 .report-account .handoff-row{background:#f0f6ee}

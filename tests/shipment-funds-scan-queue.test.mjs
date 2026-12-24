@@ -61,6 +61,31 @@ test('split and combined shipments count one whole order and one current status 
   const after=build(index,[check('a','p',false),check('a','split',false),check('b','p',false)]);
   assert.equal(after.scanQueue.open.orders,0);assert.equal(after.scanQueue.closed.itemValue,15.56);
 });
+
+test('a disputed order never inflates a sibling, deadline, carrier total or shared-label closeout',()=>{
+  const pre={accepted_at:null,state:'awaiting',carrier:'usps',due_at:'2026-12-23T19:00Z'};
+  const index={orders:['a','b','c','d'].map(id=>order(id)),packages:[
+    pkg('mixed',['ebay:a','ebay:b','ebay:a'],pre),pkg('split',['ebay:a'],pre),
+    pkg('moving',['ebay:c']),pkg('delivered',['ebay:d'],{marketplace_delivered:true})],
+    packing:[{...order('f'),tracking:'ABC'},order('f'),order('g')]};
+  const finance=new Map(records),good=records.get('ebay:a');
+  const issue={...good,payment:{fund:'available'},followup:{...good.followup,issues:[{kind:'payment_dispute',status:'OPEN'}]}};
+  finance.set('ebay:a',issue);finance.set('ebay:c',{...good,refunded:2});
+  finance.set('ebay:e',issue);finance.set('ebay:f',{...good,cancelled:10});
+  finance.set('ebay:g',{...good,followup:{issues_checked_at:'2026-12-19T10:00Z'}});
+  const checks=[check('c','moving',false),check('e','delivered',true,true)];
+  const r=build(index,checks,finance);
+  assert.deepEqual([r.handoff.orders,r.handoff.itemValue,r.undelivered.packages],[1,1.01,1]);
+  assert.deepEqual(r.breakdown.map(g=>[g.orders,g.packages]),[[0,0],[1,1],[0,0]]);
+  assert.equal(r.breakdown[1].reviews[0].orders,1);
+  assert.equal(r.carrierBreakdown[0].itemValue,1.01);
+  assert.equal(r.scanQueue.closed.orders+r.scanQueue.deliveredOpen.orders,0);
+  assert.deepEqual(r.shippingReview.map(g=>[g.key,g.orders]),[['handoff',2],['transit',1],['delivered',1],['unverified',1]]);
+  assert.equal(new Set(r.shippingReview.flatMap(g=>g.rows.map(o=>o.key))).size,5);
+  finance.set('ebay:a',good);
+  const clean=build(index,checks,finance);
+  assert.deepEqual([clean.handoff.orders,clean.handoff.itemValue,clean.undelivered.packages],[2,15.56,2]);
+});
 test('open delivered labels remain visible, independently of delivery confirmation and 48-hour payouts',()=>{
   const index={orders:[order('a')],packages:[pkg('d',['ebay:a'],{delivered_at:'2026-12-23T08:00Z'})]};
   const r=build(index,[check('a','d',true),check('b','d',true,true),check('b','d',true,true)]);
@@ -85,8 +110,13 @@ test('incomplete queue checks never imply closed and unavailable values never be
     const r=build(index,checks);
     assert.equal(r.scanQueue.unknown.orders,2);assert.equal(r.scanQueue.closed.orders,0);
   }
-  const q=build(index,[check('a','p',true),check('b','p',true)],new Map([['ebay:a',records.get('ebay:a')]])).scanQueue;
+  const partial=new Map([['ebay:a',records.get('ebay:a')],['ebay:b',{followup:records.get('ebay:b').followup}]]);
+  const q=build(index,[check('a','p',true),check('b','p',true)],partial).scanQueue;
   assert.equal(q.open.orders,2);assert.equal(q.open.itemValue,14.55);assert.equal(q.open.itemValueKnown,1);
+  partial.delete('ebay:b');
+  const missing=build(index,[check('a','p',true),check('b','p',true)],partial);
+  assert.equal(missing.scanQueue.open.orders,1);
+  assert.deepEqual(missing.shippingReview.map(g=>[g.key,g.orders]),[['unverified',1]]);
   assert.equal(orderWorkspaceLink(q.open.rows[0],true),'pending-orders.html?orderId=order-a');
   assert.equal(orderWorkspaceLink(order('a b','whatnot'),true),'pending-whatnot-orders.html?search=order-a%20b');
   assert.equal(orderWorkspaceLink(order('a','tiktok'),false),'pending-tiktok-orders.html?view=history&search=order-a');

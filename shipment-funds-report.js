@@ -1,5 +1,5 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-handoff-total';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-set-aside';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
@@ -123,7 +123,8 @@ function scanPart(key, label, group, expanded, highlight, note, renderRow) {
   const title = `<span>${label}<small>${count}</small></span><b>${itemValue(group)}</b>`;
   const attr = `data-queue="${key}" class="scan-part${group.orders && highlight ? ' needs-review' : ''}"`;
   if (!group.orders) return `<div ${attr}><div>${title}</div></div>`;
-  const sorted = [...group.rows].sort((a,b)=>(b.sales ?? -1)-(a.sales ?? -1) || a.key.localeCompare(b.key));
+  const sorted = [...group.rows].sort((a,b)=>(a.actionDue ?? Infinity)-(b.actionDue ?? Infinity) ||
+    (b.sales ?? -1)-(a.sales ?? -1) || a.key.localeCompare(b.key));
   return `<details ${attr}${expanded.has(key) ? ' open' : ''}>
     <summary>${title}</summary>
     <p>${note}${group.itemValueKnown < group.orders ? ' Only verified values are included.' : ''}</p>
@@ -217,6 +218,39 @@ function packingCard(g, expanded) {
       'Select an order to open it in Pending Orders.',packingRow)).join('')}</div>
   </article>`;
 }
+const issueNames = new Map([['payment_dispute','Payment dispute'],['dispute','Dispute'],
+  ['return','Return'],['inquiry','Buyer inquiry'],['case','Buyer case']]);
+function reviewRow(r) {
+  const order = orderWorkspaceLink(r,r.openPacking || r.queueState==='open');
+  const issueLinks = r.issues.map(issue=>{
+    const label = escape(issueNames.get(issue.kind) || 'Customer issue');
+    const link = issue.case_id && r.platform==='ebay'
+      ? `<a href="ebay-returns.html?caseId=${encodeURIComponent(issue.case_id)}" target="_blank" rel="noopener">${label} ↗</a>` : label;
+    const due = issue.action_required && Number.isFinite(Date.parse(issue.due_at)) ? ' · Due '+date(issue.due_at)+' ET' : '';
+    return `<small>${link} · ${escape(String(issue.status || 'Open').replaceAll('_',' ').toLowerCase())}${escape(due)}</small>`;
+  }).join('');
+  const reason = r.reviewState==='unverified' ? 'Issue checks missing or over 24 hours old'
+    : r.exclusions.filter(s=>!issueLinks || !['Active return, dispute or buyer claim','Issue-related payment hold'].includes(s)).join(' · ');
+  const status = updateLabels[r.trackingReason] || accountGroupLabels[r.stage] || 'Carrier accepted';
+  return `<li><div><a href="${escape(order)}" target="_blank" rel="noopener">${escape(r.order_number)} ↗</a><b>${orderValue(r)}</b></div>
+    <small>${escape(destinations[r.platform])}${r.buyer?' · '+escape(r.buyer):''} · ${escape(status)}</small>
+    ${issueLinks}${reason?'<small>'+escape(reason)+'</small>':''}
+    ${r.tracking?'<small>Tracking '+escape(r.tracking)+'</small>':''}</li>`;
+}
+function reviewPanel(groups,expanded) {
+  const jump=$('report-jumps').querySelector('a[href="#shipping-issues"]');
+  jump.hidden=!groups.length;
+  const count=groups.reduce((n,g)=>n+g.orders,0);
+  jump.textContent=`Orders set aside (${count}) ↓`;
+  return `<section id="shipping-issues" aria-labelledby="shipping-issues-title"${groups.length?'':' hidden'}>
+    <h2 id="shipping-issues-title">Orders set aside</h2>
+    <p>Excluded from shipping and carrier totals. Check the issue and the handoff receipt before sending anything. Tracking continues.</p>
+    <div>${groups.map(g=>scanPart('aside_'+g.key,g.label,g,expanded,true,
+      g.key==='unverified'?'Reload to retry the issue checks. These orders stay separate until verified.':
+      'Net item value only. Open an order or case to review it.',reviewRow)).join('')}</div>
+    <button type="button" id="export-shipping-issues">Download set-aside orders CSV</button>
+  </section>`;
+}
 function render(result, failed, automatic, queueUnavailable, packingAvailable) {
   const expanded = new Map(automatic ? [...$('report-summary').querySelectorAll('details[data-queue][open]')]
     .map(d => [d.dataset.queue,d.querySelector('ul').scrollTop]) : []);
@@ -243,7 +277,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
     </article>`;
   });
   const [missing,packing,review] = result.packingGroups;
-  const {handoff} = result;
+  const {handoff,shippingReview} = result;
   $('report-summary').innerHTML = `<section id="shipping-handoff" aria-labelledby="handoff-title">
     <header class="handoff-header">
       <h2 id="handoff-title">Shipping handoff</h2>
@@ -253,6 +287,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
       </dl>` : '<span class="report-warning">Handoff total unavailable</span>'}
     </header>
     <p>Prepare labels, finish packing and take packages to shipping. If a package has already left, check the handoff receipt before sending anything again.</p>
+    ${shippingReview.length?'<a class="review-link" href="#shipping-issues">View orders set aside for review ↓</a>':''}
     <div class="handoff-grid">
       ${packingAvailable ? packingCard(missing,expanded)+packingCard(packing,expanded)
         : '<p class="report-warning">Open orders without a tracked package could not be checked. Reload to retry.</p>'}
@@ -262,7 +297,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
   </section>
   ${review.orders ? `<div class="handoff-review">${scanPart('handoff_review',review.label,review,expanded,true,
     'These orders are separate from the handoff list. Check for a previous shipment, payment issue or cancellation before shipping.',packingRow)}</div>` : ''}
-  ${accepted}${holds.join('')}`;
+  ${accepted}${reviewPanel(shippingReview,expanded)}${holds.join('')}`;
   for (const d of $('report-summary').querySelectorAll('details[data-queue][open]')) {
     d.querySelector('ul').scrollTop = expanded.get(d.dataset.queue);
   }
@@ -281,8 +316,8 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
       </tbody></table></div>
     ${result.carrierBreakdown.length ? `<p><strong>Pickup pending or unconfirmed by carrier</strong><br>
       ${result.carrierBreakdown.map(g => `${escape(g.carrier.toUpperCase())} · ${g.orders} ${g.orders === 1 ? 'order' : 'orders'} · ${itemValue(g)}`).join('<br>')}</p>` : ''}
-    <p>A pickup scan can appear after handoff. Open orders without a monitored package are listed separately under Shipping handoff and excluded from tracked totals.</p>`;
-  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} packages in the current report. Stopped packages are excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>An order counts once. If any outstanding package has a carrier acceptance scan, the order appears under Carrier accepted, even when stalled. Otherwise, a missing carrier update or tracking issue takes priority over a confirmed pre-transit status. Package counts reflect individual tracking records.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks in this report: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders in this report have all tracked packages delivered, ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
+    <p>A pickup scan can appear after handoff. Orders set aside for review are excluded. A shared package counts once if it still has an eligible order. Open orders without a monitored package appear under Shipping handoff.</p>`;
+  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} tracked orders across ${result.total.packages} packages outside the issue and review lists. Stopped packages are excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>An order counts once. If any outstanding package has a carrier acceptance scan, the order appears under Carrier accepted, even when stalled. Otherwise, a missing carrier update or tracking issue takes priority over a confirmed pre-transit status. Package counts reflect individual tracking records.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks in this report: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} of these orders have all tracked packages delivered, ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
   $('report-followup-notes').textContent = `${result.excludedHeld.orders} delivered orders with returns, disputes, claims, cancellations or refunds are excluded. ${result.authenticationHeld.orders} awaiting authentication are shown separately. ${result.followupNeedsVerification.orders} need verification, including ${result.unverifiedIssues.orders} with missing or stale issue checks. Both payment groups require a verified delivery date and held amount, plus payment and issue checks from the last 24 hours.`;
   if (!automatic) page = 0;
   renderTable();
@@ -413,7 +448,8 @@ async function refresh(checkHolds = false, automatic = false, historyExport = fa
     if ((checkHolds || historyExport) && incomplete) throw Error('Payment records are incomplete. Reload the saved report and retry.');
     const initial = buildShipmentFundsReport(packages, orders, records);
     const candidates = [...new Map([
-      ...initial.rows.filter(r => r.delivery === 'delivered' && r.held && r.heldCents !== 0),
+      ...initial.rows.filter(r => r.delivery !== 'delivered' || (r.held && r.heldCents !== 0)),
+      ...initial.packing, ...initial.deliveredLabels,
       ...(account?.entries||[]).filter(r=>r.kind==='sale'&&r.order_id).map(r=>({platform:'ebay',order_id:r.order_id}))
     ].map(r=>[r.platform+':'+r.order_id,r])).values()];
     const followups=new Map();
@@ -422,14 +458,16 @@ async function refresh(checkHolds = false, automatic = false, historyExport = fa
     for (let at=0; at<candidates.length && run===generation; at+=50) {
       const batch=candidates.slice(at,at+50);
       try {
+        const keys = new Set(batch.map(r=>r.platform+':'+r.order_id));
         for(const evidence of await rpc('shipment_funds_followup',{_orders:batch.map(({platform,order_id})=>({platform,order_id}))}) || []) {
+          if (!keys.has(evidence.key)) continue;
           followups.set(evidence.key,evidence);
-          const record=records.get(evidence.key);if(record)records.set(evidence.key,{...record,followup:evidence});
+          records.set(evidence.key,{...records.get(evidence.key),followup:evidence});
         }
       } catch {followupFailed+=batch.length;}
     }
     if (run !== generation) return;
-    const missingChecks = followupFailed || candidates.some(r => r.platform === 'ebay' && !followups.has('ebay:' + r.order_id));
+    const missingChecks = followupFailed || candidates.some(r => !followups.has(r.platform+':'+r.order_id));
     if ((checkHolds || historyExport) && missingChecks) {
       throw Error('The order checks were incomplete. Try again.');
     }
@@ -443,7 +481,7 @@ async function refresh(checkHolds = false, automatic = false, historyExport = fa
     recalculate = preserveView => {
       const now = Date.now();
       report = buildShipmentFundsReport(packages, orders, records, now);
-      const ledgerOrders = [...report.packing,...report.scanQueue.deliveredOpen.rows.map(o=>({...o,stage:'delivered_open'})),...report.rows];
+      const ledgerOrders = [...report.packing,...report.deliveredLabels,...report.rows];
       const funds = buildAccountFunds(account, ledgerOrders, followups, now);
       const host = $('report-account');
       if (!host.hidden) {
@@ -475,7 +513,7 @@ async function refresh(checkHolds = false, automatic = false, historyExport = fa
       holdMessage(overdueChange(oldTotal, report.overdueHeld));
       $('report-status').textContent = 'eBay holds refreshed. Delivery dates use saved tracking.';
       button.scrollIntoView({block:'nearest'});
-    } else if (!oldTotal && ['#shipping-handoff','#carrier-scans','#first-scan','#tracking-review','#waiting-holds','#held-orders','#overdue-holds'].includes(location.hash)) {
+    } else if (!oldTotal && ['#shipping-handoff','#shipping-issues','#carrier-scans','#first-scan','#tracking-review','#waiting-holds','#held-orders','#overdue-holds'].includes(location.hash)) {
       $(location.hash.slice(1)).scrollIntoView({block:location.hash === '#overdue-holds' ? 'center' : 'start'});
     }
   } catch (error) {
@@ -515,6 +553,10 @@ async function start() {
     renderTable();
   }
   $('report-summary').addEventListener('click',event=>{
+    if (event.target.closest('#export-shipping-issues') && report) {
+      downloadRows(report.shippingReview.flatMap(g=>g.rows),'shipment-orders-set-aside');
+      return;
+    }
     // Recheck on return from an order, even if the regular minute is not up.
     if (event.target.closest('.scan-part a')) lastCheck = 0;
     const button = event.target.closest('[data-held-view]');
@@ -533,7 +575,8 @@ async function start() {
   $('report-history').addEventListener('click', () => refresh(false,false,true));
   $('report-export').addEventListener('click', () => {
     if (!report) return;
-    downloadRows([...report.packing,...report.rows],'shipment-funds-report');
+    const orders=new Map([...report.deliveredLabels,...report.packing,...report.rows].map(r=>[r.key,r]));
+    downloadRows([...orders.values()].filter(r=>!r.reviewState),'shipment-funds-report');
   });
   db.auth.onAuthStateChange(event => {
     if (event !== 'SIGNED_OUT') return;

@@ -64,7 +64,11 @@ for(const width of [375,1366])test(`shipping handoff separates packing, pickup a
   const due_at='2026-12-25T07:59:59Z';
   window.handoffFixture=async(name,args)=>{
    if(name==='shipment_funds_account')return {data:{entries,ledger_cents:4500,verified_at:'2026-12-24T01:09Z'}};
-   if(name==='shipment_funds_followup')return {data:entries.map(e=>({key:'ebay:'+e.order_id,issues_checked_at:'2026-12-24T01:08Z'}))};
+   if(name==='shipment_funds_followup')return window.offline?{error:{message:'unavailable'}}:{data:entries.map(e=>({
+     key:'ebay:'+e.order_id,issues_checked_at:'2026-12-24T01:08Z',
+     issues:window.issueIds?.includes(e.order_id)?[{kind:'payment_dispute',case_id:'dispute-'+e.order_id,
+       reference:'D-'+e.order_id,status:'ACTION_NEEDED',action_required:true,due_at:'2026-12-24T07:59:59Z'}]:[]
+   }))};
    if(name==='shipment_funds_worklist')return {data:{settings:{can_finance:true},orders:['C','D'].map(identity),
     packing:[{...identity('A'),due_at:'2026-12-24T07:59:59Z'},{...identity('B'),tracking:'00012',due_at},
       {...identity('E'),tracking:'00033',due_at:'2026-12-20T07:59:59Z'},{...identity('C'),tracking:'00099',due_at}],
@@ -111,8 +115,41 @@ for(const width of [375,1366])test(`shipping handoff separates packing, pickup a
  await expect(page.locator('#tracking-review .amount')).toHaveText('$0.00');
  await expect(handoff.locator('.handoff-total dd')).toHaveText(['3','$400.00']);
  await expect(page.locator('#report-account .handoff-held-total th')).toHaveText(['Shipping handoff ↓','3','$27.00']);
- await expect(page.locator('#report-account .account-amount')).toHaveText('$45.00');
  await expect(page.locator('#no-tracking a')).toBeVisible();
+ await page.evaluate(()=>window.issueIds=['A','C','D']);
+ await page.clock.fastForward(60000);
+ const aside=page.locator('#shipping-issues');
+ await expect(aside.locator('summary b')).toHaveText(['$275.00','$200.00']);
+ await expect(handoff.locator('.handoff-total dd')).toHaveText(['1','$125.00']);
+ await expect(page.locator('#carrier-scans .amount')).toHaveText('$0.00');
+ await expect(page.locator('#report-breakdown .report-total')).toContainText('$0.00');
+ await expect(page.locator('#report-account .handoff-held-total th')).toHaveText(['Shipping handoff ↓','1','$9.00']);
+ await expect(page.locator('#report-account .account-amount')).toHaveText('$18.00');
+ await expect(page.locator('#first-scan')).not.toContainText('Order-C');
+ await expect(page.locator('#carrier-scans')).not.toContainText('Order-D');
+ await aside.locator('summary').first().click();
+ await expect(aside.locator('a[href*="caseId=dispute-C"]')).toBeVisible();
+ await expect(aside).toContainText('Due Dec 24, 2026, 2:59 AM ET');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ const exportRegular=page.waitForEvent('download');await page.locator('#report-export').click();
+ const exportedRegular=await readFile(await(await exportRegular).path(),'utf8');
+ assert.doesNotMatch(exportedRegular,/Order-[ACD]/);
+ assert.equal(exportedRegular.split('\r\n').length,3);
+ const exportAside=page.waitForEvent('download');await page.locator('#export-shipping-issues').click();
+ const exportedAside=await readFile(await(await exportAside).path(),'utf8');
+ assert.equal(exportedAside.split('\r\n').filter(l=>l.includes('Set aside · order issue')).length,3);
+ assert.equal(exportedAside.split('\r\n').length,4);
+ await aside.screenshot({path:new URL(`../outputs/shipment-funds-report/set-aside-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
+ await page.evaluate(()=>window.offline=true);
+ await page.clock.fastForward(60000);
+ await expect(aside).toContainText('Issue checks unavailable');
+ await expect(handoff.locator('.handoff-total dd')).toHaveText(['0','$0.00']);
+ await page.evaluate(()=>{window.issueIds=[];window.offline=false;});
+ await page.clock.fastForward(60000);
+ await expect(aside).toBeHidden();
+ await expect(handoff.locator('.handoff-total dd')).toHaveText(['3','$400.00']);
+ await expect(page.locator('#carrier-scans .amount')).toHaveText('$200.00');
+ await expect(page.locator('#report-account .account-amount')).toHaveText('$45.00');
  assert.deepEqual(errors,[]);
 });
 for(const width of [375,1366])test(`carrier totals and order links follow live queue changes independently of payment reloads at ${width}px`,async t=>{
@@ -259,6 +296,7 @@ for(const width of [390,820,1366])test(`shipment cards keep scanned, pre-transit
    if(name==='shipment_watch_financials')return {data:args._orders.map(({order_id:id})=>({
     key:'ebay:'+id,currency:'USD',sales_complete:true,net_sales:({scanned:900,late:100,today:220,later:11,check:70})[id]
    }))};
+   if(name==='shipment_funds_followup')return {data:args._orders.map(o=>({key:'ebay:'+o.order_id,issues_checked_at:'2026-12-04T01:55Z'}))};
    throw Error(name);
   };
  });
@@ -379,7 +417,9 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await page.evaluate(()=>window.failFollowup=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified');
  await expect(waitingCard).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
  await expect(page.locator('.hold-timeline')).toHaveCount(0);
- await page.evaluate(()=>window.failFinance=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
+ await expect(page.locator('#shipping-issues')).toContainText('Issue checks unavailable');
+ await expect(page.locator('#tracking-review .amount')).toHaveText('$0.00');
+ await page.evaluate(()=>{window.failFinance=true;window.failFollowup=false;});await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
  await expect(page.locator('#tracking-review .amount')).toHaveText('Unverified');
  await expect(page.locator('.handoff-total dd')).toHaveText(['1','Unverified']);
  await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 6 orders');assert.deepEqual(errors,[]);

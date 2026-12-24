@@ -85,6 +85,12 @@ Validation: `node --test tests/shipment-funds-worklist-database.test.mjs tests/s
 
 ### Carrier scans and Pending Orders
 
+**Orders set aside** keeps returns, disputes, buyer claims, pending cancellations, refunds and issue-related payment holds out of the shipping queues. The report checks packing orders, orders awaiting pickup, carrier-accepted orders and open delivered labels even if their payment has already been released. Expand a group to see order numbers, net item values, tracking and available case links. Orders with missing issue evidence or a check older than 24 hours stay in a separate verification group. The regular shipping totals and current CSV exclude the set-aside orders. Download them from that section. Full history retains all tracked orders and identifies their queue.
+
+Shipment Watch shows an **Orders set aside** filter for active shipments. For mixed labels, each view totals only the orders in that view. A package with eligible orders remains in the regular carrier count. The review count measures unique orders. The carrier keeps reporting scans for every package. Moving into or out of review never closes an order or task, changes a payment or stops monitoring. Resolved cases leave review on refresh when all other checks are clear.
+
+Deploy `20261224015000_shipment_order_issues.sql` before these report and Shipment Watch assets. The private `shipment_order_checks` reader is shared by both views. The inventory index exposes only the keys to set aside. Details and values still require administrator access.
+
 In **Shipment & funds report**, expand either amount under **Carrier accepted · delivery pending** to open the matching orders. The split uses net item value for the whole order, counted once even with several labels. The eBay account table uses the same split for eligible held credits. Those two measures should be read separately.
 
 The admin-only `shipment_funds_scan_queue` reader checks current line membership on each shipment refresh. A pending or partially fulfilled eBay line keeps the order open. TikTok and Whatnot use their own pending queue rules. Missing evidence stays unverified. A saved label, staff scan or marketplace status alone cannot qualify an order. The carrier must have recorded acceptance on an active package.

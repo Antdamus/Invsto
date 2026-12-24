@@ -79,6 +79,18 @@ function saleEvidence(record,now) {
   const stale = !Number.isFinite(checked) || checked > now || now - checked > 86400000;
   return {sales:netCents(record),held,fundStatus,heldCents,checked:payment.checked || '',source:payment.source || 'Unconfirmed',stale};
 }
+// An order can have several active labels or no label at all. Decide once at
+// order scope before building any pickup, delivery or Pending Orders subtotals.
+function issueEvidence(order,record,now) {
+  const followup = record?.followup;
+  const checked = Date.parse(followup?.issues_checked_at);
+  const issuesFresh = Number.isFinite(checked) && checked <= now && now - checked <= 86400000;
+  const exclusions = holdExclusions(followup, record?.holdRestriction);
+  if (Number(record?.refunded)>0 || Number(record?.cancelled)>0) exclusions.push('Refund or cancellation recorded');
+  const reviewState = exclusions.length ? 'issue' : order?.platform && !issuesFresh ? 'unverified' : '';
+  return {exclusions, issuesFresh, reviewState, issuesChecked:followup?.issues_checked_at || '',
+    issues:followup?.issues || [], holdMemo:(followup?.hold_memos || []).join('; ')};
+}
 export function buildShipmentFundsReport(packages, orderRows, records, now = Date.now()) {
   const byOrder = new Map();
   const live = packages.filter(p => !p.stopped_at && p.state !== 'stopped');
@@ -96,10 +108,8 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const checked = Date.parse(payment.checked);
     const followup = record?.followup;
     const ebay = identities.get(key)?.platform === 'ebay' ? ebayShipping(followup, now) : null;
-    const issueCheck = Date.parse(followup?.issues_checked_at);
-    const issuesFresh = Number.isFinite(issueCheck) && issueCheck <= now && now - issueCheck <= 86400000;
-    const exclusions = holdExclusions(followup, record?.holdRestriction);
-    if (Number(record?.refunded) > 0 || Number(record?.cancelled) > 0) exclusions.push('Refund or cancellation recorded');
+    const evidence = issueEvidence(identities.get(key),record,now);
+    const {issuesFresh,exclusions} = evidence;
     const dates = linked.map(p => p.delivered_at).filter(value => verifiedTime(value, now));
     const marketplaceDate = followup?.delivery?.at;
     const fallbackDate = verifiedTime(marketplaceDate, now) ? marketplaceDate : null;
@@ -136,8 +146,9 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       splitDelivery: open.length > 0 && linked.some(delivered),
       ...sale, buyer:followup?.buyer || identities.get(key)?.buyer || '', deliveredAt,
       deliveryDay:window?.deliveryDay || '', followupDueAt:window?.dueAt || '', elapsedHours:window?.elapsedHours ?? null,
-      ebay, followupGroup, followupStatus, exclusions, issuesFresh, issuesChecked:followup?.issues_checked_at || '',
-      holdMemo:(followup?.hold_memos || []).join('; '),
+      ebay, followupGroup, followupStatus, ...evidence,
+      // Released historical deliveries do not need a new shipping decision.
+      reviewState: open.length || identities.get(key)?.deliveredLabels ? evidence.reviewState : '',
     };
   });
   function group(selected, packageCount) {
@@ -153,29 +164,30 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       staleHeld: selected.filter(r => r.held && r.stale).length,
     };
   }
-  const undelivered = rows.filter(r => r.delivery === 'not_confirmed');
+  const undelivered = rows.filter(r => r.delivery === 'not_confirmed' && !r.reviewState);
+  const regularKeys = new Set(undelivered.map(r=>r.key));
+  const regularPackages = live.filter(p=>!delivered(p) && p.orders?.some(key=>regularKeys.has(key)));
   // Open lines without a watched package are operational work only. A saved
   // label may have already shipped, especially when the queue is overdue.
   const packing = [...identities.values()].filter(o => o.openPacking && !byOrder.has(o.platform+':'+o.order_id)).map(o => {
     const key = o.platform+':'+o.order_id, record = records.get(key);
     const scanCategory = deadlineGroup([o],now,o.platform === 'ebay' ? ebayDay : easternDay);
     const tracking = o.tracking?.trim() || '';
-    const review = o.review || (record?.followup?.issues?.length || record?.followup?.exclusions?.length ||
-      record?.holdRestriction || Number(record?.cancelled)>0 || Number(record?.refunded)>0 ? 'Check the order issue'
-      : tracking && scanCategory === 'late' ? 'Deadline passed · check existing shipment' : '');
+    const evidence = issueEvidence(o,record,now);
+    const review = o.review || (tracking && scanCategory === 'late' ? 'Deadline passed · check existing shipment' : '');
     const stage = review ? 'handoff_review' : tracking ? 'pending_label' : 'pending_no_label';
-    return {...o, key, tracking, stage, ...saleEvidence(record,now), review, scanCategory,
+    return {...o, key, tracking, stage, ...saleEvidence(record,now), ...evidence, review, scanCategory,
       delivery:'packing', followupStatus:'not_applicable'};
   });
   const packingGroups = ['pending_no_label','pending_label','handoff_review'].map(stage => {
-    const items = packing.filter(r => r.stage === stage);
+    const items = packing.filter(r => !r.reviewState && r.stage === stage);
     const reviews = Object.entries(scanDeadlines).map(([key,label]) => {
       const selected = items.filter(r => r.scanCategory === key);
       return {key:stage+'_'+key,label,rows:selected,...group(selected,0)};
     }).filter(g => g.orders);
     return {stage,label:accountGroupLabels[stage],rows:items,reviews,...group(items,0)};
   });
-  const transit = rows.filter(r => r.inTransit);
+  const transit = undelivered.filter(r => r.inTransit);
   const queueGroup = state => {
     const selected = transit.filter(r => r.queueState === state);
     const ids = new Set(selected.flatMap(r => byOrder.get(r.key).filter(p => !delivered(p) && accepted(p,now)).map(p => p.id)));
@@ -183,13 +195,32 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
   };
   // Delivered labels are a separate operational check, never an extra sale
   // or a new source of evidence for 48-hour funds release.
-  const deliveredOpen = [...identities].filter(([,o]) => o.deliveredLabels && o.queueState === 'open')
-    .map(([key,o]) => ({...o,key,scanTracking:o.deliveredLabels,sales:netCents(records.get(key))}));
+  const deliveredLabels = [...identities].filter(([,o]) => o.deliveredLabels && o.queueState === 'open')
+    .map(([key,o]) => ({...o,key,stage:'delivered_open',scanTracking:o.deliveredLabels,tracking:o.deliveredLabels,
+      ...saleEvidence(records.get(key),now),...issueEvidence(o,records.get(key),now)}));
+  const deliveredOpen = deliveredLabels.filter(r => !r.reviewState);
+  // A delivered shared label may have no watch row of its own. Prefer the
+  // actual outstanding shipment if we also have one for the same order.
+  const setAside = new Map([...deliveredLabels,...packing,...rows.filter(r=>r.delivery==='not_confirmed')]
+    .filter(r=>r.reviewState).map(r=>[r.key,r]));
+  for (const r of setAside.values()) {
+    const due = r.issues.filter(i=>i.action_required).map(i=>Date.parse(i.due_at)).filter(Number.isFinite);
+    if (due.length) r.actionDue=Math.min(...due);
+  }
+  const shippingReview = [
+    ['handoff','Shipping handoff',r=>r.openPacking || ['awaiting','unknown'].includes(r.stage)],
+    ['transit','Carrier accepted',r=>r.inTransit],
+    ['delivered','Delivered label still open',r=>r.stage==='delivered_open'],
+    ['unverified','Issue checks unavailable',()=>true]
+  ].map(([key,label,match])=>{
+    const items=[...setAside.values()].filter(r=>r.reviewState===(key==='unverified'?'unverified':'issue') && match(r));
+    return {key,label,rows:items,...group(items)};
+  }).filter(g=>g.orders);
   const waiting = rows.filter(r => r.followupGroup === 'waiting');
   const selectedGroup = selected => group(selected, new Set(selected.flatMap(r => byOrder.get(r.key).map(p => p.id))).size);
   const breakdown = ['accepted', 'awaiting', 'unknown'].map(stage => {
-    const selected = rows.filter(r => r.stage === stage);
-    const count = live.filter(p => !delivered(p) && packageStage(p) === stage).length;
+    const selected = undelivered.filter(r => r.stage === stage);
+    const count = regularPackages.filter(p => packageStage(p) === stage).length;
     const labels = stage === 'awaiting' ? scanDeadlines : stage === 'unknown' ? trackingChecks : {};
     const reviews = Object.entries(labels).map(([key,label]) => {
       const items = selected.filter(r => r.scanCategory === key);
@@ -201,26 +232,29 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
   const pendingAcceptance = undelivered.filter(r => !r.inTransit);
   // Packing and tracked rows are disjoint. Add their order values in cents,
   // keeping the separate "Check before shipping" list outside the four cards.
-  const handoff = group([...packing.filter(r => r.stage !== 'handoff_review'), ...pendingAcceptance]);
+  const handoff = group([...packing.filter(r => !r.reviewState && r.stage !== 'handoff_review'), ...pendingAcceptance]);
   const carrierBreakdown = [...new Set(pendingAcceptance.map(r => r.carriers))].sort().map(carrier => ({carrier,
     ...group(pendingAcceptance.filter(r => r.carriers === carrier), new Set(pendingAcceptance.filter(r => r.carriers === carrier).flatMap(r => r.packageIds)).size)}));
+  const regularRows = rows.filter(r=>!r.reviewState && !r.exclusions.length);
+  const deliveredRows = regularRows.filter(r=>r.delivery==='delivered');
   return {
     generatedAt: new Date(now).toISOString(), rows, breakdown, carrierBreakdown, packing, packingGroups, handoff,
-    acceptanceUnconfirmed: group(pendingAcceptance, live.filter(p => !delivered(p) && !accepted(p,now)).length),
-    inTransit: group(transit, live.filter(p => !delivered(p) && accepted(p,now)).length),
+    shippingReview, deliveredLabels,
+    acceptanceUnconfirmed: group(pendingAcceptance, regularPackages.filter(p => !accepted(p,now)).length),
+    inTransit: group(transit, regularPackages.filter(p => accepted(p,now)).length),
     scanQueue: {open:queueGroup('open'), closed:queueGroup('closed'), unknown:queueGroup('unknown'),
       deliveredOpen:{...group(deliveredOpen), rows:deliveredOpen}},
-    undelivered: group(undelivered, live.filter(p => !delivered(p)).length),
+    undelivered: group(undelivered, regularPackages.length),
     waitingHeld: {...selectedGroup(waiting), timeline: waitingTimeline(waiting)},
     overdueHeld: selectedGroup(rows.filter(r => r.followupGroup === 'overdue')),
     authenticationHeld: selectedGroup(rows.filter(r => r.followupStatus === 'authentication')),
     excludedHeld: selectedGroup(rows.filter(r => r.followupStatus === 'excluded_issue')),
     unverifiedIssues: selectedGroup(rows.filter(r => r.followupStatus === 'verify_issues')),
     followupNeedsVerification: selectedGroup(rows.filter(r => r.followupGroup === 'verification')),
-    allDelivered: group(rows.filter(r => r.delivery === 'delivered'), live.filter(delivered).length),
-    total: group(rows, live.length),
+    allDelivered: selectedGroup(deliveredRows),
+    total: selectedGroup(regularRows),
     stoppedPackages: packages.length - live.length,
-    splitDeliveryOrders: rows.filter(r => r.splitDelivery).length,
+    splitDeliveryOrders: regularRows.filter(r => r.splitDelivery).length,
   };
 }
 
@@ -231,7 +265,11 @@ export function reportCsv(rows) {
     return '"' + text.replaceAll('"', '""') + '"';
   };
   return [
-    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Hours since delivery', '48 hours after delivery UTC', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link', 'Pending Orders status', 'Shared label match', 'Shipping handoff review'],
-    ...rows.map(r => [r.platform, r.order_number, r.openPacking ? 'Open in Pending Orders' : r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, updateLabels[r.trackingReason] || shipmentLabels[r.stage] || accountGroupLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.elapsedHours, r.followupDueAt, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '', r.queueState || '', r.sharedLabel ? 'Verify contents' : '', r.review || '']),
+    ['Marketplace', 'Order', 'Delivery evidence', 'Carrier acceptance confirmed', 'Split delivery', 'Net item value USD', 'Funds status', 'Held USD', 'Payment checked', 'Payment source', 'Payment evidence older than 24h or missing', 'Shipment status', 'Carrier', 'Tracking number', 'Oldest saved tracking check', 'Buyer', 'Last package delivered', 'Delivery date New York', 'Hours since delivery', '48 hours after delivery UTC', 'Payment follow-up', 'Exclusion reasons', 'eBay hold explanation', 'Issues checked', 'eBay shipping status', 'eBay status checked', 'eBay tracking at last check', 'Order link', 'Pending Orders status', 'Shared label match', 'Shipping handoff review', 'Shipping queue', 'Open cases'],
+    ...rows.map(r => [r.platform, r.order_number, r.openPacking ? 'Open in Pending Orders' : r.delivery === 'delivered' ? 'Delivery confirmed' : 'Delivery not confirmed', r.inTransit, r.splitDelivery, r.sales === null ? '' : r.sales / 100, r.fundStatus, r.heldCents === null ? '' : r.heldCents / 100, r.checked, r.source, r.stale, updateLabels[r.trackingReason] || shipmentLabels[r.stage] || accountGroupLabels[r.stage], r.carriers, r.tracking, r.trackingChecked, r.buyer, r.deliveredAt, r.deliveryDay, r.elapsedHours, r.followupDueAt, r.followupStatus, (r.exclusions || []).join('; '), r.holdMemo, r.issuesChecked, r.ebay?.label || '', r.ebay?.checked || '', r.ebay?.tracking || '', r.platform === 'ebay' ? ebayOrderLink(r.order_number) : '', r.queueState || '', r.sharedLabel ? 'Verify contents' : '', r.review || '',
+      r.reviewState==='issue' ? 'Set aside · order issue' : r.reviewState==='unverified' ? 'Set aside · checks unavailable'
+        : r.stage==='handoff_review' ? 'Check before shipping' : r.stage==='delivered_open' ? 'Delivered label still open'
+        : r.delivery==='delivered' ? '' : r.inTransit ? 'Carrier accepted' : 'Shipping handoff',
+      (r.issues || []).map(i=>[i.kind,i.reference,i.status].filter(Boolean).join(' ')).join(' | ')]),
   ].map(row => row.map(cell).join(',')).join('\r\n');
 }
