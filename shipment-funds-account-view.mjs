@@ -1,5 +1,5 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import {accountGroupLabels} from './shipment-funds-account.mjs?v=20261223-queue';
+import {accountGroupLabels} from './shipment-funds-account.mjs?v=20261223-stages';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const usd=cents=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100);
 const stamp=value=>new Date(value).toLocaleString('en-US',{timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'});

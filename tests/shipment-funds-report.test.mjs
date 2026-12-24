@@ -125,7 +125,7 @@ test('delivery-pending categories reconcile without treating missing tracking as
   assert.equal(r.acceptanceUnconfirmed.orders,3);assert.equal(r.acceptanceUnconfirmed.itemValue,900);
   assert.equal(r.rows.find(r=>r.key==='c').delivery,'not_confirmed');
   assert.equal(r.carrierBreakdown.find(g=>g.carrier==='fedex').itemValue,300);
-  assert.match(reportCsv(r.rows),/Tracking status unconfirmed/);assert.doesNotMatch(reportCsv(r.rows),/undelivered/);
+  assert.match(reportCsv(r.rows),/Tracking requires verification/);assert.doesNotMatch(reportCsv(r.rows),/undelivered/);
 });
 
 test('mixed package evidence keeps unique-order values additive across the categories', () => {
@@ -133,6 +133,39 @@ test('mixed package evidence keeps unique-order values additive across the categ
   assert.deepEqual(r.breakdown.map(g=>g.orders),[1,0,1]);
   assert.equal(r.breakdown.reduce((n,g)=>n+g.itemValue,0),300);
   assert.equal(r.breakdown.reduce((n,g)=>n+g.packages,0),3);
+});
+
+test('each missing scan falls into one Eastern deadline group and each uncertain order into one review group', () => {
+  const waiting = (id,orders,due_at) => pkg(id,orders,{accepted_at:null,state:'awaiting',due_at});
+  const packages = [
+    waiting('shared',['a','b'],'2026-12-04T04:59:59Z'), // still Dec 3 in New York
+    waiting('cutoff',['a'],'2026-12-04T02:00Z'),
+    waiting('tomorrow',['c'],'2026-12-04T05:00Z'),
+    waiting('undated',['d'],null),
+    waiting('clear',['e'],'2026-12-03T19:00Z'),
+    pkg('missing',['e','f'],{accepted_at:null,state:'unavailable'}),
+    pkg('moving',['f']),
+    pkg('done',['b'],{state:'delivered',due_at:'2026-11-25T01:00Z'}),
+    pkg('stopped',['b'],{state:'stopped',due_at:'2026-11-25T01:00Z'}),
+  ];
+  const r=buildShipmentFundsReport(packages,[],new Map(['a','b','c','d','e','f'].map((id,i)=>[id,rec(10+i,5)])),now);
+  const [accepted,awaiting,review]=r.breakdown;
+  assert.deepEqual([accepted.orders,awaiting.orders,review.orders],[1,4,1]);
+  assert.deepEqual(awaiting.reviews.map(g=>[g.key,g.orders,g.itemValue]),[
+    ['late',1,10],['today',1,11],['later',1,12],['undated',1,13]]);
+  assert.deepEqual(review.reviews.map(g=>[g.key,g.orders,g.itemValue]),[['unavailable',1,14]]);
+  assert.deepEqual(review.reviews[0].rows[0].reviewPackages.map(p=>p.id),['missing']);
+  assert.deepEqual(awaiting.reviews[1].rows[0].reviewPackages.map(p=>p.id),['shared']);
+  assert.equal(r.breakdown.reduce((sum,g)=>sum+g.itemValue,0),75);
+  assert.equal(r.undelivered.orders,6);
+});
+
+test('first scan deadlines use Eastern summer time and never treat an unverified value as money', () => {
+  const packages = ['03:59','04:00'].map((t,i)=>pkg('package'+i,['o'+i],{
+    state:'awaiting',accepted_at:null,due_at:'2026-07-18T'+t+'Z'}));
+  const r=buildShipmentFundsReport(packages,[],new Map(),Date.parse('2026-07-18T03:00Z'));
+  const first=r.breakdown.find(g=>g.stage==='awaiting');
+  assert.deepEqual(first.reviews.map(g=>[g.key,g.orders,g.itemValueKnown]),[['late',0,0],['today',1,0],['later',1,0]]);
 });
 
 test('one carrier delivery preserves separate eBay states and separates authentication from the call list', () => {

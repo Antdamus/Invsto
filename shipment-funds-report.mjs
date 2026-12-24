@@ -1,7 +1,7 @@
 import { ebayShipping, ebayOrderLink } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
 import { deliveryWindow, verifiedTime } from './shipment-delivery-window.mjs?v=20261218-48h';
-import { holdExclusions } from './shipment-funds-account.mjs?v=20261223-queue';
+import { accountGroupLabels, holdExclusions } from './shipment-funds-account.mjs?v=20261223-stages';
 import { accepted, delivered } from './shipment-funds-scan-queue.mjs?v=20261223-queue';
 
 const cents = value => Math.round(Number(value) * 100);
@@ -50,10 +50,29 @@ export function heldOrderGroups(rows, sort = 'largest') {
 }
 export const shipmentLabels = {
   accepted: 'Carrier accepted · delivery pending',
-  awaiting: 'Awaiting first carrier scan',
-  unknown: 'Tracking status unconfirmed',
+  awaiting: accountGroupLabels.awaiting,
+  unknown: accountGroupLabels.unknown,
   delivered: 'Delivery confirmed',
 };
+const easternDay = new Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York'});
+const scanDeadlines = {late:'Overdue', today:'Due today', later:'Due later', undated:'Deadline unavailable'};
+const trackingChecks = {
+  needs_carrier:'Confirm carrier', review:'Check label', unverified:'Not checked yet',
+  unavailable:'Tracking unavailable or stale', exception:'Carrier exception', other:'Check tracking details'
+};
+function scanCategory(stage, packages, now) {
+  if (stage === 'unknown') {
+    const states = new Set(packages.map(p => p.state));
+    const state = packages[0].state;
+    return states.size === 1 && Object.hasOwn(trackingChecks, state) ? state : 'other';
+  }
+  if (stage !== 'awaiting') return null;
+  // Shipment Watch assigns one deadline per package, even on shared labels.
+  const due = Math.min(...packages.map(p => Date.parse(p.due_at)).filter(Number.isFinite));
+  if (due <= now || packages.some(p => p.state === 'overdue')) return 'late';
+  if (!Number.isFinite(due)) return 'undated';
+  return easternDay.format(due) === easternDay.format(now) ? 'today' : 'later';
+}
 const netCents = record => record?.sales_complete && known(record.net_sales) && record.currency === 'USD' ? cents(record.net_sales) : null;
 export function buildShipmentFundsReport(packages, orderRows, records, now = Date.now()) {
   const byOrder = new Map();
@@ -92,8 +111,12 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const followupGroup = followupStatus.startsWith('verify_') ? 'verification' : followupStatus;
     const stage = !open.length ? 'delivered' : open.some(p => packageStage(p) === 'accepted') ? 'accepted'
       : open.some(p => packageStage(p) === 'unknown') ? 'unknown' : 'awaiting';
+    // Link the order to the package that needs attention, never a delivered sibling.
+    const reviewPackages = stage === 'awaiting' || stage === 'unknown'
+      ? open.filter(p => packageStage(p) === stage) : [];
     return {
       key, ...identities.get(key), packages: linked.length,
+      reviewPackages, scanCategory:scanCategory(stage, reviewPackages, now),
       delivery: open.length ? 'not_confirmed' : 'delivered', stage,
       carriers: [...new Set((open.length ? open : linked).map(p => p.carrier || 'unconfirmed'))].sort().join(' / '),
       tracking: [...new Set(linked.map(p => String(p.tracking_number ?? '').trim().toUpperCase()).filter(Boolean))].sort(byTracking).join(' / '),
@@ -139,8 +162,16 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     .map(([key,o]) => ({...o,key,scanTracking:o.deliveredLabels,sales:netCents(records.get(key))}));
   const waiting = rows.filter(r => r.followupGroup === 'waiting');
   const selectedGroup = selected => group(selected, new Set(selected.flatMap(r => byOrder.get(r.key).map(p => p.id))).size);
-  const breakdown = ['accepted', 'awaiting', 'unknown'].map(stage => ({stage, label:shipmentLabels[stage],
-    ...group(rows.filter(r => r.stage === stage), live.filter(p => !delivered(p) && packageStage(p) === stage).length)}));
+  const breakdown = ['accepted', 'awaiting', 'unknown'].map(stage => {
+    const selected = rows.filter(r => r.stage === stage);
+    const count = live.filter(p => !delivered(p) && packageStage(p) === stage).length;
+    const labels = stage === 'awaiting' ? scanDeadlines : stage === 'unknown' ? trackingChecks : {};
+    const reviews = Object.entries(labels).map(([key,label]) => {
+      const items = selected.filter(r => r.scanCategory === key);
+      return {key,label,rows:items,...group(items,new Set(items.flatMap(r => r.reviewPackages.map(p => p.id))).size)};
+    }).filter(g => g.orders || ['late','today'].includes(g.key));
+    return {stage,label:shipmentLabels[stage],...group(selected,count),reviews};
+  });
   const pendingAcceptance = undelivered.filter(r => !r.inTransit);
   const carrierBreakdown = [...new Set(pendingAcceptance.map(r => r.carriers))].sort().map(carrier => ({carrier,
     ...group(pendingAcceptance.filter(r => r.carriers === carrier), new Set(pendingAcceptance.filter(r => r.carriers === carrier).flatMap(r => r.packageIds)).size)}));

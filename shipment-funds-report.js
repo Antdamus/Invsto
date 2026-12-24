@@ -1,9 +1,9 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv, shipmentLabels } from './shipment-funds-report.mjs?v=20261223-queue';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261223-stages';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
-import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261223-queue';
-import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261223-queue';
+import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261223-stages';
+import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261223-stages';
 import { orderWorkspaceLink, shipmentOrders } from './shipment-funds-scan-queue.mjs?v=20261223-queue';
 const $ = id => document.getElementById(id);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -113,64 +113,93 @@ function renderTable() {
   $('report-prev').hidden = page === 0;
   $('report-next').hidden = (page + 1) * 50 >= heldRows.length;
 }
+function itemValue(group) {
+  if (group.orders && !group.itemValueKnown) return 'Unverified';
+  return money(group.itemValue) + (group.itemValueKnown < group.orders ? ' · partial' : '');
+}
+function scanPart(key, label, group, expanded, highlight, note, renderRow) {
+  const count = group.orders.toLocaleString() + (group.orders === 1 ? ' order' : ' orders');
+  const title = `<span>${label}<small>${count}</small></span><b>${itemValue(group)}</b>`;
+  const attr = `data-queue="${key}" class="scan-part${group.orders && highlight ? ' needs-review' : ''}"`;
+  if (!group.orders) return `<div ${attr}><div>${title}</div></div>`;
+  const sorted = [...group.rows].sort((a,b)=>(b.sales ?? -1)-(a.sales ?? -1) || a.key.localeCompare(b.key));
+  return `<details ${attr}${expanded.has(key) ? ' open' : ''}>
+    <summary>${title}</summary>
+    <p>${note}${group.itemValueKnown < group.orders ? ' Only verified values are included.' : ''}</p>
+    <ul>${sorted.map(renderRow).join('')}</ul>
+  </details>`;
+}
+const orderValue = r => r.sales === null ? 'Unverified' : money(r.sales/100);
+const destinations = {ebay:'eBay',tiktok:'TikTok',whatnot:'Whatnot'};
 function scanSplit(groups, unavailable, expanded) {
   if (unavailable) return '<p class="report-warning">Pending Orders could not be checked. Reload the report to see the split and any delivered labels still open.</p>';
   const label = {open:'Still open in Pending Orders',closed:'Not open in Pending Orders',
     unknown:'Queue status unverified',deliveredOpen:'Delivered label · still open'};
-  const destinations = {ebay:'eBay',tiktok:'TikTok',whatnot:'Whatnot'};
   function part(state) {
     const g = groups[state];
     if (!g.orders && (state === 'deliveredOpen' || state === 'unknown')) return '';
-    const partial = g.itemValueKnown < g.orders;
-    const total = !g.itemValueKnown && g.orders ? 'Unverified' : money(g.itemValue) + (partial ? ' · partial' : '');
-    const count = g.orders.toLocaleString() + (g.orders === 1 ? ' order' : ' orders');
-    const title = `<span>${label[state]}<small>${count}</small></span><b>${total}</b>`;
-    const attr = `data-queue="${state}" class="scan-part${g.orders && state !== 'closed' ? ' needs-review' : ''}"`;
-    if (!g.orders) return `<div ${attr}><div>${title}</div></div>`;
     const open = state === 'open' || state === 'deliveredOpen';
     const note = open ? 'Open the order to review its remaining items. Verify the packing photo before closing it.'
       : state === 'unknown' ? 'Reload to check these orders. They are excluded from both amounts.' : 'Open an order to see its history.';
-    const items = [...g.rows].sort((a,b)=>(b.sales ?? -1)-(a.sales ?? -1) || a.key.localeCompare(b.key));
-    return `<details ${attr}${expanded.has(state) ? ' open' : ''}>
-      <summary>${title}</summary>
-      <p>${note}${partial ? ' Only verified values are included.' : ''}</p>
-      <ul>${items.map(r=>{
-        const href = state === 'unknown' ? '' : orderWorkspaceLink(r,open);
-        const id = escape(r.order_number);
-        return `<li><div>${href ? `<a href="${escape(href)}" target="_blank" rel="noopener">${id} ↗</a>` : id}
-          <b>${r.sales === null ? 'Unverified' : money(r.sales/100)}</b></div>
-          <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}</small>
-          <small>${escape(r.scanTracking || 'Tracking unavailable')}${r.sharedLabel ? ' · Shared label' : ''}</small></li>`;
-      }).join('')}</ul>
-    </details>`;
+    return scanPart(state,label[state],g,expanded,state !== 'closed',note,r => {
+      const href = state === 'unknown' ? '' : orderWorkspaceLink(r,open);
+      const id = escape(r.order_number);
+      return `<li><div>${href ? `<a href="${escape(href)}" target="_blank" rel="noopener">${id} ↗</a>` : id}
+        <b>${orderValue(r)}</b></div>
+        <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}</small>
+        <small>${escape(r.scanTracking || 'Tracking unavailable')}${r.sharedLabel ? ' · Shared label' : ''}</small></li>`;
+    });
   }
   const unclassified = groups.unknown.orders && !groups.open.orders && !groups.closed.orders;
   return `<div class="scan-split">${unclassified ? '' : part('open') + part('closed')}${part('unknown')}
     <small>Each order counts once at its full net item value. One pending item keeps the order open.</small>
     ${groups.deliveredOpen.orders ? `<div class="scan-delivered"><small>Outside the in-transit total</small>${part('deliveredOpen')}</div>` : ''}</div>`;
 }
+function scanReview(group, expanded) {
+  const awaiting = group.stage === 'awaiting';
+  if (!group.orders) return `<div class="scan-reviews"><small>${awaiting ? 'No orders are waiting for a first scan.' : 'No tracking issues to verify.'}</small></div>`;
+  const text = awaiting ? 'The carrier shows pre-transit. No acceptance scan is on file.'
+    : 'Tracking is missing, out of date or needs review. Carrier pickup is uncertain.';
+  const note = awaiting ? 'Open a package to see its scan history and deadline source.'
+    : 'Open a package to check the carrier and tracking history.';
+  function row(r) {
+    return `<li><div><b>${escape(r.order_number)}</b><b>${orderValue(r)}</b></div>
+      <small>${escape(destinations[r.platform])}</small>
+      ${r.reviewPackages.map(p => {
+        const link = 'shipment-watch.html?shipment=' + encodeURIComponent(p.id || r.order_number);
+        return `<small><a href="${escape(link)}" target="_blank" rel="noopener">${escape((p.carrier || 'Carrier unknown').toUpperCase())} · ${escape(p.tracking_number || 'View package')} ↗</a></small>
+          ${awaiting && Number.isFinite(Date.parse(p.due_at)) ? `<small>Due ${escape(date(p.due_at))} ET</small>` : ''}
+          <small>${p.last_checked_at ? 'Last check '+escape(date(p.last_checked_at))+' ET' : 'No saved tracking check'}</small>`;
+      }).join('')}</li>`;
+  }
+  return `<div class="scan-reviews"><small>${text}</small>
+    ${group.reviews.map(g => scanPart(g.key, g.label, g, expanded,
+      !awaiting || g.key !== 'later', note, row)).join('')}
+    ${awaiting ? '<small>Shipment Watch uses the earliest package deadline in Eastern time. It uses an INVSTO estimate when eBay has no ship-by date.</small>' : ''}
+  </div>`;
+}
 function render(result, failed, automatic, queueUnavailable) {
   const expanded = new Map(automatic ? [...$('report-summary').querySelectorAll('details[data-queue][open]')]
     .map(d => [d.dataset.queue,d.querySelector('ul').scrollTop]) : []);
   const selection = automatic && $('waiting-holds')?.querySelector('.hold-timeline')?.dataset.selectedAt;
-  const reviewing = automatic && $('report-breakdown').querySelector('details[open]');
+  const stageIds = {accepted:'carrier-scans', awaiting:'first-scan', unknown:'tracking-review'};
   const cards = [
-    ['Carrier accepted · delivery pending', result.inTransit],
-    ['Delivery not confirmed · total', result.undelivered],
+    ...result.breakdown.map(g => [g.label, g]),
     [accountGroupLabels.waiting, result.waitingHeld, 'waiting', 'View waiting orders'],
     [accountGroupLabels.overdue, result.overdueHeld, 'overdue', 'View eBay call list']
   ];
   $('report-summary').innerHTML = cards.map(([title, g, view, action]) => {
     const known = view ? g.heldAmountKnown : g.itemValueKnown;
-    const amount = money(view ? g.heldAmount : g.itemValue);
-    return `<article${view ? ` id="${view}-holds"` : g === result.inTransit ? ' id="carrier-scans"' : ''}>
+    const amount = view ? money(g.heldAmount) + (known < g.orders ? ' · partial' : '') : itemValue(g);
+    const id = view ? view+'-holds' : stageIds[g.stage];
+    return `<article id="${id}" class="${view ? 'hold-card' : 'shipment-card'}">
       <h2>${title}</h2><strong>${g.orders.toLocaleString()} ${g.orders === 1 ? 'order' : 'orders'}</strong>
       <small>${g.packages.toLocaleString()} tracked ${g.packages === 1 ? 'package' : 'packages'}</small>
-      <strong class="amount">${amount}${known < g.orders ? ' · partial' : ''}</strong>
-      <small>${view ? 'Confirmed held dollars' : 'Net item value'} · ${known} of ${g.orders} amounts verified</small>
+      <strong class="amount">${amount}</strong>
+      <small>${view ? 'Confirmed held dollars' : 'Net item value'}${g.orders ? ` · ${known} of ${g.orders} ${g.orders === 1 ? 'amount' : 'amounts'} verified` : ''}</small>
       ${view ? `<button type="button" data-held-view="${view}">${action}</button>`
-        : `<small>${g.heldOrders} ${g.heldOrders === 1 ? 'order has' : 'orders have'} held funds · ${g.unknownFunds} payment ${g.unknownFunds === 1 ? 'status' : 'statuses'} unconfirmed</small>`}
-      ${g === result.inTransit ? scanSplit(result.scanQueue, queueUnavailable, expanded) : ''}
+        : `<small>${g.heldOrders} ${g.heldOrders === 1 ? 'order has' : 'orders have'} held funds${g.unknownFunds ? ` · ${g.unknownFunds} with unverified payment status` : ''}</small>
+           ${g.stage === 'accepted' ? scanSplit(result.scanQueue, queueUnavailable, expanded) : scanReview(g, expanded)}`}
     </article>`;
   }).join('');
   for (const d of $('report-summary').querySelectorAll('details[data-queue][open]')) {
@@ -183,11 +212,17 @@ function render(result, failed, automatic, queueUnavailable) {
   holdControls.hidden = $('report-account').hidden;
   $('holds-checked').textContent = verifiedAt ? `Seller Hub checked ${date(verifiedAt)} ET` : 'No verified Seller Hub list available';
   const checks = result.rows.map(r => Date.parse(r.checked)).filter(Number.isFinite);
-  const gap = result.acceptanceUnconfirmed;
-  $('report-breakdown').innerHTML = `<h2>Why the shipment totals differ</h2><p><strong>${gap.orders} orders · ${money(gap.itemValue)}${gap.itemValueKnown < gap.orders ? ' verified so far' : ''}</strong> have no confirmed carrier acceptance in the saved evidence. ${gap.itemValueKnown} of ${gap.orders} item values verified. Missing tracking does not prove a package was never shipped or delivered.</p><div class="report-table-wrap"><table><thead><tr><th>Saved shipment evidence</th><th>Orders</th><th>Packages</th><th>Net item value</th></tr></thead><tbody>${result.breakdown.map(g => `<tr><td>${escape(g.label)}</td><td>${g.orders}</td><td>${g.packages}</td><td>${money(g.itemValue)}${g.itemValueKnown < g.orders ? ' · partial' : ''}</td></tr>`).join('')}<tr class="report-total"><td>Delivery not confirmed · total</td><td>${result.undelivered.orders}</td><td>${result.undelivered.packages}</td><td>${money(result.undelivered.itemValue)}${result.undelivered.itemValueKnown < result.undelivered.orders ? ' · partial' : ''}</td></tr></tbody></table></div><p>Awaiting first scan means the latest usable carrier response is pre-transit. Unconfirmed status means tracking is missing, unavailable, outdated, or requires review.</p>${result.carrierBreakdown.length ? `<p><strong>Orders without confirmed acceptance, by carrier:</strong> ${result.carrierBreakdown.map(g => `${escape(g.carrier.toUpperCase())}: ${g.orders} orders, ${money(g.itemValue)}${g.itemValueKnown < g.orders ? ' verified so far' : ''}`).join(' · ')}.</p>` : ''}<details><summary>Review the ${gap.orders} orders without confirmed acceptance</summary><div class="report-table-wrap"><table><thead><tr><th>Order</th><th>Shipment evidence</th><th>Carrier / tracking</th><th>Net item value</th><th>Last tracking check</th></tr></thead><tbody>${result.rows.filter(r => r.delivery === 'not_confirmed' && !r.inTransit).sort((a,b) => (b.sales ?? -1) - (a.sales ?? -1)).map(r => `<tr><td><a href="shipment-watch.html?shipment=${encodeURIComponent(r.packageIds[0] || r.order_number)}" target="_blank" rel="noopener">${escape(r.order_number)}</a><small>${escape(r.platform)}</small></td><td>${escape(shipmentLabels[r.stage])}</td><td>${escape(r.carriers.toUpperCase())}<small>${escape(r.tracking || 'Needs verification')}</small></td><td>${r.sales === null ? 'Needs verification' : money(r.sales/100)}</td><td>${escape(date(r.trackingChecked))}</td></tr>`).join('')}</tbody></table></div></details>`;
-  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} active tracked packages. ${result.stoppedPackages} stopped packages excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>Carrier accepted means at least one package awaiting delivery has an acceptance scan, including stalled or exception shipments. This is a subset of delivery not confirmed, which also includes missing or unavailable tracking. Orders are counted once: carrier accepted first, then unconfirmed status, then awaiting first scan. Packages are grouped by their own evidence.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders have all tracked packages delivered; ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
+  $('report-breakdown').innerHTML = `<h2>Shipment totals by status</h2>
+    <div class="report-table-wrap"><table>
+      <thead><tr><th>Shipment status</th><th>Orders</th><th>Packages</th><th>Net item value</th></tr></thead>
+      <tbody>${result.breakdown.map(g => `<tr><td>${escape(g.label)}</td><td>${g.orders}</td><td>${g.packages}</td><td>${itemValue(g)}</td></tr>`).join('')}
+        <tr class="report-total"><td>Total across the three shipment cards</td><td>${result.undelivered.orders}</td><td>${result.undelivered.packages}</td><td>${itemValue(result.undelivered)}</td></tr>
+      </tbody></table></div>
+    ${result.carrierBreakdown.length ? `<p><strong>Awaiting a scan or tracking verification by carrier</strong><br>
+      ${result.carrierBreakdown.map(g => `${escape(g.carrier.toUpperCase())} · ${g.orders} ${g.orders === 1 ? 'order' : 'orders'} · ${itemValue(g)}`).join('<br>')}</p>` : ''}
+    <p>Missing tracking does not prove a package was never shipped or delivered. Expand a group in the shipment cards above to check individual orders.</p>`;
+  $('report-coverage').innerHTML = `<p><strong>Snapshot: ${escape(date(result.generatedAt))} ET</strong></p><p>${result.total.orders} unique orders across ${result.total.packages} active tracked packages. ${result.stoppedPackages} stopped packages excluded. ${result.splitDeliveryOrders} orders have both delivered and delivery-pending packages; delivery remains unconfirmed for the whole order.</p><p>An order counts once. If any outstanding package has a carrier acceptance scan, the order appears under Carrier accepted, even when stalled. Otherwise, tracking that needs verification takes priority over awaiting a first scan. Package counts reflect individual tracking records.</p><p>Net item value excludes tax and shipping and is not a payout or held-funds balance. Reload saved report uses stored records. Refresh eBay holds checks Seller Hub and keeps the saved delivery dates.</p><p>Saved payment checks: ${checks.length ? `${escape(date(Math.min(...checks)))} – ${escape(date(Math.max(...checks)))} ET` : 'Not available'}. ${result.total.stalePayments} orders have checks older than 24 hours or missing.</p><p>${result.allDelivered.orders} orders have all tracked packages delivered; ${result.allDelivered.unknownFunds} of those have unconfirmed payment status.</p>${failed ? `<p class="report-warning">Financial loading failed for ${failed} orders. Their amounts and statuses remain unverified; refresh to retry.</p>` : ''}`;
   $('report-followup-notes').textContent = `${result.excludedHeld.orders} delivered orders with returns, disputes, claims, cancellations or refunds are excluded. ${result.authenticationHeld.orders} awaiting authentication are shown separately. ${result.followupNeedsVerification.orders} need verification, including ${result.unverifiedIssues.orders} with missing or stale issue checks. Both payment groups require a verified delivery date and held amount, plus payment and issue checks from the last 24 hours.`;
-  if (reviewing) $('report-breakdown').querySelector('details')?.setAttribute('open', '');
   if (!automatic) page = 0;
   renderTable();
 }
@@ -353,7 +388,7 @@ async function refresh(checkHolds = false, automatic = false) {
       holdMessage(overdueChange(oldTotal, report.overdueHeld));
       $('report-status').textContent = 'eBay holds refreshed. Delivery dates use saved tracking.';
       button.scrollIntoView({block:'nearest'});
-    } else if (!oldTotal && ['#carrier-scans','#waiting-holds','#held-orders','#overdue-holds'].includes(location.hash)) {
+    } else if (!oldTotal && ['#carrier-scans','#first-scan','#tracking-review','#waiting-holds','#held-orders','#overdue-holds'].includes(location.hash)) {
       $(location.hash.slice(1)).scrollIntoView({block:location.hash === '#overdue-holds' ? 'center' : 'start'});
     }
   } catch (error) {

@@ -8,7 +8,7 @@ export const accountGroupLabels = {
  accepted_closed:'Carrier scanned · not open in Pending Orders',
  accepted_unknown:'Carrier scanned · queue status unverified',
  awaiting:'Awaiting first carrier scan',
- unknown:'Tracking status unconfirmed',
+ unknown:'Tracking requires verification',
  pending_no_label:'Pending orders · awaiting label',
  pending_label:'Label saved · packing not completed',
  outside:'Closed or unmatched shipment · needs tracking review',

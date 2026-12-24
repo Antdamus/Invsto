@@ -175,6 +175,61 @@ test('live holds use only the signed-in holds reader, keep the prior list on fai
  await expect.poll(()=>helper.isClosed()).toBe(true);
  assert.deepEqual(errors,[]);
 });
+for(const width of [390,820,1366])test(`shipment cards keep scanned, pre-transit and verification orders separate at ${width}px`,async t=>{
+ const context=await browser.newContext({viewport:{width,height:960}});t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.install({time:new Date('2026-12-04T02:00Z')});
+ await page.addInitScript(()=>{
+  const orders=['scanned','late','today','later','check'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
+  window.fixture=async(name,args)=>{
+   if(name==='shipment_funds_account')return {data:null};
+   if(name==='shipment_watch_index')return {data:{settings:{can_finance:true},orders,packages:orders.map(({order_id:id},i)=>({
+    id:'p-'+id,orders:['ebay:'+id],carrier:'fedex',tracking_number:'00123'+i,
+    state:i===4?'unavailable':i===0?'moving':'awaiting',
+    accepted_at:i===0 || (window.pickedUp && id==='today')?'2026-12-04T01:00Z':null,
+    due_at:[null,'2026-12-04T00:30Z','2026-12-04T04:30Z','2026-12-04T05:30Z',null][i],
+    last_checked_at:'2026-12-04T01:55Z'
+   }))}};
+   if(name==='shipment_funds_scan_queue')return {data:orders.map(o=>({...o,package_id:'p-'+o.order_id,is_open:false}))};
+   if(name==='shipment_watch_financials')return {data:args._orders.map(({order_id:id})=>({
+    key:'ebay:'+id,currency:'USD',sales_complete:true,net_sales:({scanned:900,late:100,today:220,later:11,check:70})[id]
+   }))};
+   throw Error(name);
+  };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+   body:'window.supabaseClient={rpc:window.fixture,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:()=>{}}};'}));
+ await page.goto(origin+'/shipment-funds-report.html#first-scan');
+ const stage=page.locator('#first-scan'),review=page.locator('#tracking-review'),scanned=page.locator('#carrier-scans');
+ await expect(stage).toBeInViewport();
+ await expect(page.locator('.shipment-card .amount')).toHaveText(['$900.00','$331.00','$70.00']);
+ await expect(stage.locator('summary b')).toHaveText(['$100.00','$220.00','$11.00']);
+ await expect(page.locator('#report-breakdown .report-total')).toContainText('$1,301.00');
+ await expect(stage).not.toContainText('order-check');
+ await expect(review).not.toContainText('order-today');
+ await expect(scanned).not.toContainText('order-today');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ if(width===1366){
+   await mkdir(new URL('../outputs/shipment-funds-report/',import.meta.url),{recursive:true});
+   await page.screenshot({path:new URL('../outputs/shipment-funds-report/stages.png',import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
+ }
+ await stage.getByText('Due today',{exact:false}).click();
+ await expect(stage.getByRole('link')).toHaveAttribute('href','shipment-watch.html?shipment=p-today');
+ await page.locator('#report-jumps a[href="#tracking-review"]').click();
+ await expect(review).toBeInViewport();
+ await review.locator('summary').click();
+ await expect(review.getByRole('link')).toHaveAttribute('href','shipment-watch.html?shipment=p-check');
+ await page.evaluate(()=>window.pickedUp=true);
+ await page.clock.fastForward(60000);
+ await expect(page.locator('.shipment-card .amount')).toHaveText(['$1,120.00','$111.00','$70.00']);
+ await expect(stage).not.toContainText('order-today');
+ await expect(scanned).toContainText('order-today');
+ await expect(review.getByRole('link')).toBeVisible();
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ assert.deepEqual(errors,[]);
+});
+
 for(const width of [390,1366])test(`shipment report renders accurate totals and exports all unique orders at ${width}px`,async t=>{
  const context=await browser.newContext({viewport:{width,height:950}});t.after(()=>context.close());
  await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
@@ -182,20 +237,26 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await page.clock.install({time:new Date('2026-12-04T02:00Z')});
  await page.goto(origin+'/shipment-funds-report.html');await expect(page.locator('#report-status')).toContainText('Report ready');
  const cards=page.locator('#report-summary article');await expect(cards.nth(0)).toContainText('1 order');await expect(cards.nth(0)).toContainText('$100.00');
- await expect(cards.nth(1)).toContainText('2 orders');await expect(cards.nth(1)).toContainText('$400.00');
- await expect(cards.nth(1)).toContainText('Delivery not confirmed');
- await expect(page.locator('#report-breakdown')).toContainText('1 orders · $300.00');
- await expect(page.locator('#report-breakdown')).toContainText('Tracking status unconfirmed');
+ const waitingCard=page.locator('#waiting-holds'),overdueCard=page.locator('#overdue-holds');
+ await expect(cards).toHaveCount(5);
+ await expect(page.locator('#report-summary')).not.toContainText('Delivery not confirmed');
+ await expect(page.locator('#first-scan')).toContainText('Awaiting first carrier scan');
+ await expect(page.locator('#first-scan .amount')).toHaveText('$0.00');
+ await expect(page.locator('#first-scan details')).toHaveCount(0);
+ await expect(page.locator('#tracking-review')).toContainText('Tracking requires verification');
+ await expect(page.locator('#tracking-review .amount')).toHaveText('$300.00');
+ await expect(page.locator('#report-breakdown .report-total')).toContainText('$400.00');
+ await expect(page.locator('#report-breakdown')).toContainText('Tracking requires verification');
  await expect(page.locator('#report-breakdown')).toContainText('Missing tracking does not prove');
- await expect(cards.nth(2)).toContainText('Delivered · under 2 days');
- await expect(cards.nth(3)).toContainText('2 days after delivery · still on hold');
- await expect(cards.nth(2)).toContainText('$20.00');await expect(cards.nth(2)).toContainText('1 of 1 amounts verified');
- await expect(cards.nth(2).locator('output')).toContainText('$20.00 · 1 order');
- await expect(cards.nth(2).locator('output')).toContainText('Dec 5, 8:00:00 AM EST');
- await expect(cards.nth(2).locator('.hold-readout button:visible')).toHaveCount(0);
- await expect(cards.nth(3).locator('.hold-timeline')).toHaveCount(0);
+ await expect(waitingCard).toContainText('Delivered · under 2 days');
+ await expect(overdueCard).toContainText('2 days after delivery · still on hold');
+ await expect(waitingCard).toContainText('$20.00');await expect(waitingCard).toContainText('1 of 1 amount verified');
+ await expect(waitingCard.locator('output')).toContainText('$20.00 · 1 order');
+ await expect(waitingCard.locator('output')).toContainText('Dec 5, 8:00:00 AM EST');
+ await expect(waitingCard.locator('.hold-readout button:visible')).toHaveCount(0);
+ await expect(overdueCard.locator('.hold-timeline')).toHaveCount(0);
  await expect(page.locator('#report-coverage')).toContainText('1 stopped packages excluded');
- await expect(cards.nth(3)).toContainText('$40.00');await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(1);
+ await expect(overdueCard).toContainText('$40.00');await expect(page.locator('#report-held-rows tr:not(.tracking-group)')).toHaveCount(1);
  await expect(page.locator('#report-held-rows .tracking-group')).toContainText('No tracking number');
  await expect(page.locator('#report-followup-notes')).toContainText('1 delivered orders with returns');
  const callDownload=page.waitForEvent('download');await page.locator('#report-call-export').click();const callCsv=await readFile(await(await callDownload).path(),'utf8');
@@ -209,7 +270,7 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-call-export')).toBeEnabled();
  assert.match(callCsv,/order-b/);assert.doesNotMatch(callCsv,/order-f/);assert.equal(callCsv.split('\r\n').length,2);
  await expect(page.locator('#report-missing-tracking')).toBeHidden();
- await cards.nth(2).getByRole('button',{name:'View waiting orders'}).click();
+ await waitingCard.getByRole('button',{name:'View waiting orders'}).click();
  await expect(page.locator('#report-held-view')).toHaveValue('waiting');
  await expect(page.locator('#report-held-count')).toContainText('1 unique order · $20.00');
  await expect(page.locator('#report-held-rows')).toContainText('order-g');
@@ -229,7 +290,7 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  await expect(page.locator('#report-held-rows')).toContainText('order-d');
  await expect(page.locator('#report-held-rows')).toContainText('Needs verification');
  await expect(page.locator('#report-held-rows .tracking-group')).toContainText('Amount unverified');
- await cards.nth(3).getByRole('button',{name:'View eBay call list'}).click();
+ await overdueCard.getByRole('button',{name:'View eBay call list'}).click();
  await expect(page.locator('#report-held-view')).toHaveValue('overdue');
  await expect(page.locator('#report-held-count')).toContainText('1 unique order · $40.00');
  await expect(page.locator('#report-held-rows')).not.toContainText('order-f');
@@ -240,9 +301,10 @@ for(const width of [390,1366])test(`shipment report renders accurate totals and 
  assert.equal(csv.split('\r\n').length,7);assert.doesNotMatch(csv,/order-c/);assert.match(csv,/excluded_issue/);
  assert.deepEqual([...new Set(await page.evaluate(()=>calls.map(c=>c.name)))],['shipment_funds_account','shipment_watch_index','shipment_funds_scan_queue','shipment_watch_financials','shipment_funds_followup']);
  await page.evaluate(()=>window.failFollowup=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified');
- await expect(cards.nth(2)).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
+ await expect(waitingCard).toContainText('0 orders');await expect(page.locator('#report-call-export')).toBeDisabled();
  await expect(page.locator('.hold-timeline')).toHaveCount(0);
  await page.evaluate(()=>window.failFinance=true);await page.locator('#report-refresh').click();await expect(page.locator('#report-status')).toContainText('unverified amounts');
+ await expect(page.locator('#tracking-review .amount')).toHaveText('Unverified');
  await expect(page.locator('#report-coverage')).toContainText('Financial loading failed for 6 orders');assert.deepEqual(errors,[]);
 });
 test('the timeline tracks saved deliveries and issues, fails closed, and rolls off on the exact cutoff',async t=>{
