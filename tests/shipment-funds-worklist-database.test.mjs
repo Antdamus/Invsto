@@ -14,7 +14,8 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  create table employees(user_id uuid, active boolean, role text);
  insert into employees values(auth.uid(),true,'admin');
  create table shipment_watch_packages(id text primary key,carrier text,tracking_number text,last_checked_at timestamptz,last_error text,
-   due_at timestamptz, accepted_at timestamptz,delivered_at timestamptz,marketplace_delivered boolean default false,stopped_at timestamptz);
+   due_at timestamptz, accepted_at timestamptz,delivered_at timestamptz,marketplace_delivered boolean default false,stopped_at timestamptz,
+   last_movement_at timestamptz,movement_checked_at timestamptz);
  create table shipment_watch_items(package_id text,platform text,order_id text,order_number text);
  create function shipment_watch_state(shipment_watch_packages) returns text language sql as $$
    select case when ($1).delivered_at is not null or ($1).marketplace_delivered then 'delivered' else 'awaiting' end $$;
@@ -73,10 +74,14 @@ test('live report only skips delivered releases and reacts to a changing hold, c
    insert into whatnot_order_lines values('wl','w2','wtr','pending',null,null);
  `);
  await db.exec(await migration('20261224010500_shipment_funds_check_result.sql'));
- await db.exec("update shipment_watch_packages set last_error='carrier check error' where id='shipped'");
+ await db.exec(await migration('20261226212000_shipment_funds_movement.sql'));
+ await db.exec("update shipment_watch_packages set last_error='carrier check error',last_movement_at='2026-12-24T01:00Z',movement_checked_at='2026-12-25T03:00Z' where id='shipped'");
  const work=async(market='all')=>(await db.query('select shipment_funds_worklist($1) as result',[market])).rows[0].result;
  const ids=async(market)=>(await work(market)).orders.map(o=>o.order_id).sort();
  const scoped=await work();
+ const shipped=scoped.packages.find(p=>p.id==='shipped');
+ assert.equal(Date.parse(shipped.last_movement_at),Date.parse('2026-12-24T01:00Z'));
+ assert.equal(Date.parse(shipped.movement_checked_at),Date.parse('2026-12-25T03:00Z'));
  assert.equal(scoped.packages.find(p=>p.id==='shipped').check_failed,true);
  assert.equal(scoped.packages.find(p=>p.id==='held').check_failed,false);
  assert.ok(scoped.packages.every(p=>!('last_error' in p)));

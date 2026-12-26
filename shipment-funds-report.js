@@ -1,5 +1,5 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261224-shared-labels';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261226-movement';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
@@ -118,12 +118,33 @@ function itemValue(group) {
   if (group.orders && !group.itemValueKnown) return 'Unverified';
   return money(group.itemValue) + (group.itemValueKnown < group.orders ? ' · partial' : '');
 }
+const movementLabels = {pickup:'Scanned once · no movement for 24h+',later:'Moved, then stalled for 24h+',verify:'Needs tracking check'};
+function movementSummary(groups) {
+  if (!groups) return '';
+  const line = (key,label) => {
+    const g = groups[key];
+    const count = g.orders + (g.orders === 1 ? ' order' : ' orders');
+    return `<span class="movement-line movement-${key}${key === 'pickup' && g.orders ? ' movement-alert' : ''}"><span>${label}${key === 'pickup' ? `<span class="movement-count">${count}</span>` : ' · ' + count}</span><span>${itemValue(g)}</span></span>`;
+  };
+  return `<span class="movement-summary">${line('pickup',movementLabels.pickup)}
+    ${line('later',movementLabels.later)}
+    ${groups.total.orders ? line('total','Total stalled for 24h+') : ''}
+    ${groups.verify.orders ? line('verify',movementLabels.verify) : ''}</span>`;
+}
+function movementNotes(row) {
+  return (row.movementChecks || []).map(c => {
+    const detail = c.status === 'verify' ? '' : ` · Last scan ${escape(date(c.last))} ET · Checked ${escape(date(c.checked))} ET`;
+    const label = row.scanTracking !== c.tracking ? ' · ' + escape(c.tracking || 'Tracking unavailable') : '';
+    return `<small class="movement-note">${movementLabels[c.status]}${label}${detail}</small>`;
+  }).join('');
+}
 function scanPart(key, label, group, expanded, highlight, note, renderRow) {
   const count = group.orders.toLocaleString() + (group.orders === 1 ? ' order' : ' orders');
-  const title = `<span>${label}<small>${count}</small></span><b>${itemValue(group)}</b>`;
+  const title = `<span>${label}<small>${count}</small></span><b>${itemValue(group)}</b>${movementSummary(group.movement)}`;
   const attr = `data-queue="${key}" class="scan-part${group.orders && highlight ? ' needs-review' : ''}"`;
   if (!group.orders) return `<div ${attr}><div>${title}</div></div>`;
-  const sorted = [...group.rows].sort((a,b)=>(a.actionDue ?? Infinity)-(b.actionDue ?? Infinity) ||
+  const priority = r => group.movement ? ({pickup:0,later:1,verify:2}[r.movement] ?? 3) : 0;
+  const sorted = [...group.rows].sort((a,b)=>(a.actionDue ?? Infinity)-(b.actionDue ?? Infinity) || priority(a)-priority(b) ||
     (b.sales ?? -1)-(a.sales ?? -1) || a.key.localeCompare(b.key));
   return `<details ${attr}${expanded.has(key) ? ' open' : ''}>
     <summary>${title}</summary>
@@ -150,6 +171,7 @@ function scanSplit(groups, unavailable, expanded) {
         <b>${orderValue(r)}</b></div>
         <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}</small>
         <small>${escape(r.scanTracking || 'Tracking unavailable')}${r.sharedLabel ? ' · Shared label' : ''}</small>
+        ${movementNotes(r)}
         ${open && r.marketplaceDelivery ? '<small>Marketplace reports delivery</small>' : ''}
         ${open && (r.labelOnly || r.sharedLabel) ? '<small>Verify contents · no packing scan for this order on this label</small>' : ''}
         ${open && r.packingNote ? '<small class="report-warning">'+escape(r.packingNote)+'</small>' : ''}</li>`;
@@ -157,7 +179,7 @@ function scanSplit(groups, unavailable, expanded) {
   }
   const unclassified = groups.unknown.orders && !groups.open.orders && !groups.closed.orders;
   return `<div class="scan-split">${unclassified ? '' : part('open') + part('closed')}${part('unknown')}
-    <small>Each order counts once at its full net item value. One pending item keeps the order open.</small>
+    <small>Each order counts once at its full net item value. One pending item keeps the order open. For split orders, “Scanned once” takes priority.</small>
     ${groups.deliveredOpen.orders ? `<div class="scan-delivered"><small>Outside the in-transit total</small>${part('deliveredOpen')}</div>` : ''}</div>`;
 }
 const checkNotes = {
@@ -279,7 +301,9 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
       <small>${view ? 'Confirmed held dollars' : 'Net item value'}${g.orders && (view || known < g.orders || g.stage === 'accepted') ? ` · ${known} of ${g.orders} ${g.orders === 1 ? 'amount' : 'amounts'} verified` : ''}</small>
       ${view ? `<button type="button" data-held-view="${view}">${action}</button>`
         : `<small>${g.heldOrders} ${g.heldOrders === 1 ? 'order has' : 'orders have'} held funds${g.unknownFunds ? ` · ${g.unknownFunds} with unverified payment status` : ''}</small>
-           ${g.stage === 'accepted' ? scanSplit(result.scanQueue, queueUnavailable, expanded) : scanReview(g, expanded, Date.parse(result.generatedAt))}`}
+           ${g.stage === 'accepted' ? movementSummary(result.inTransit.movement) +
+             '<small>“Scanned once” means no movement since carrier acceptance. The 24 hours include weekends. Stalled orders are already in the totals above.</small>' +
+             scanSplit(result.scanQueue, queueUnavailable, expanded) : scanReview(g, expanded, Date.parse(result.generatedAt))}`}
     </article>`;
   });
   const [missing,packing,review] = result.packingGroups;

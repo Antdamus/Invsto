@@ -70,6 +70,21 @@ function deadlineGroup(packages, now, day = easternDay) {
   return day.format(due) === day.format(now) ? 'today' : 'later';
 }
 const netCents = record => record?.sales_complete && known(record.net_sales) && record.currency === 'USD' ? cents(record.net_sales) : null;
+// Unlike Shipment Watch's next-weekday alert, this card uses elapsed hours.
+// Only a full history check after the cutoff can confirm the absence of scans.
+const DAY = 24 * 3600000;
+function movementStatus(p, now) {
+  if (!verifiedTime(p.accepted_at,now)) return 'verify';
+  const first = Date.parse(p.accepted_at);
+  if (now - first < DAY) return null;
+  const last = Date.parse(p.last_movement_at);
+  if (!verifiedTime(p.last_movement_at,now) || last < first) return 'verify';
+  if (now - last < DAY) return null;
+  const checked = Date.parse(p.movement_checked_at);
+  if (p.check_failed || p.last_error || ['review','unavailable','unverified','needs_carrier'].includes(p.state)
+      || !verifiedTime(p.movement_checked_at,now) || now - checked > DAY / 2 || checked < last + DAY) return 'verify';
+  return last === first ? 'pickup' : 'later';
+}
 function saleEvidence(record,now) {
   const payment = record?.payment || {};
   const fundStatus = funds(record).group;
@@ -132,6 +147,11 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const trackingReason = Object.keys(updateLabels).find(key => reasons.includes(key));
     const scanCategory = stage === 'awaiting' ? deadlineGroup(reviewPackages,now)
       : trackingReason === 'pending' ? 'pending_' + deadlineGroup(reviewPackages,now) : trackingReason || null;
+    const scanned = open.filter(p => accepted(p,now));
+    const movementChecks = scanned.map(p => ({status:movementStatus(p,now),tracking:p.tracking_number,
+      last:p.last_movement_at,checked:p.movement_checked_at})).filter(check => check.status);
+    // A split order contributes its full value once, even across multiple delayed labels.
+    const movement = ['pickup','later','verify'].find(status => movementChecks.some(c => c.status === status));
     return {
       key, ...identities.get(key), packages: linked.length,
       reviewPackages, scanCategory, trackingReason,
@@ -141,7 +161,8 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       packageIds: open.map(p => p.id),
       trackingChecked: open.map(p => p.last_checked_at).filter(Boolean).sort()[0] || '',
       inTransit: stage === 'accepted',
-      scanTracking: open.filter(p => accepted(p,now)).map(p => p.tracking_number).filter(Boolean).join(' / '),
+      scanTracking: scanned.map(p => p.tracking_number).filter(Boolean).join(' / '),
+      movement, movementChecks,
       queueState: identities.get(key)?.queueState || (stage === 'accepted' ? 'unknown' : null),
       splitDelivery: open.length > 0 && linked.some(delivered),
       ...sale, buyer:followup?.buyer || identities.get(key)?.buyer || '', deliveredAt,
@@ -188,10 +209,16 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     return {stage,label:accountGroupLabels[stage],rows:items,reviews,...group(items,0)};
   });
   const transit = undelivered.filter(r => r.inTransit);
+  function movementTotals(selected) {
+    const pickup = selected.filter(r => r.movement === 'pickup');
+    const later = selected.filter(r => r.movement === 'later');
+    return {total:group([...pickup,...later]),pickup:group(pickup),later:group(later),
+      verify:group(selected.filter(r => r.movement === 'verify'))};
+  }
   const queueGroup = state => {
     const selected = transit.filter(r => r.queueState === state);
     const ids = new Set(selected.flatMap(r => byOrder.get(r.key).filter(p => !delivered(p) && accepted(p,now)).map(p => p.id)));
-    return {...group(selected, ids.size), rows:selected};
+    return {...group(selected, ids.size), rows:selected, movement:movementTotals(selected)};
   };
   // Delivered labels are a separate operational check, never an extra sale
   // or a new source of evidence for 48-hour funds release.
@@ -241,7 +268,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     generatedAt: new Date(now).toISOString(), rows, breakdown, carrierBreakdown, packing, packingGroups, handoff,
     shippingReview, deliveredLabels,
     acceptanceUnconfirmed: group(pendingAcceptance, regularPackages.filter(p => !accepted(p,now)).length),
-    inTransit: group(transit, regularPackages.filter(p => accepted(p,now)).length),
+    inTransit: {...group(transit, regularPackages.filter(p => accepted(p,now)).length), movement:movementTotals(transit)},
     scanQueue: {open:queueGroup('open'), closed:queueGroup('closed'), unknown:queueGroup('unknown'),
       deliveredOpen:{...group(deliveredOpen), rows:deliveredOpen}},
     undelivered: group(undelivered, regularPackages.length),

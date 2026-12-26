@@ -7,6 +7,7 @@ let server,browser,origin;
 const root=new URL('../',import.meta.url);
 const orders=['a','b','c','d','e','f','g'].map(order_id=>({platform:'ebay',order_id,order_number:'order-'+order_id}));
 const packages=orders.map((o,i)=>({id:'package-'+i,tracking_number:i===0?'9400000000000000000000':null,orders:['ebay:'+o.order_id],state:i===2?'stopped':[1,3,5,6].includes(i)?'delivered':'moving',accepted_at:i===4?null:'2026-12-01',marketplace_delivered:[1,3,5,6].includes(i),delivered_at:i===6?'2026-12-03T13:00Z':[1,3,5].includes(i)?'2026-11-20T15:00Z':null,stopped_at:i===2?'2026-12-03':null}));
+Object.assign(packages[0],{accepted_at:'2026-12-01T01:00Z',last_movement_at:'2026-12-02T22:00Z',movement_checked_at:'2026-12-04T01:00Z'});
 const financials=orders.map((o,i)=>({key:'ebay:'+o.order_id,...o,currency:'USD',net_sales:[100,50,0,200,300,65,25][i],sales_complete:true,payment:i===4?{}:{fund:'held',credit:[90,40,0,170,270,60,20][i],held:i===3?null:[90,40,0,170,270,60,20][i],checked:'2026-12-03T23:00:00Z',source:'Finances API'}}));
 const followup=orders.map(o=>({key:'ebay:'+o.order_id,buyer:'buyer-'+o.order_id,ebay_shipping:{status:o.order_id==='b'?'label_created':'no_tracking',checked:'2026-12-04T00:00:00Z'},issues_checked_at:'2026-12-04T01:00Z',exclusions:o.order_id==='f'?['Open return']:[],hold_memos:['Estimated release on Dec 4']}));
 before(async()=>{
@@ -197,6 +198,49 @@ for(const width of [375,1366])test(`shipping handoff separates packing, pickup a
  await expect(page.locator('#report-account .account-amount')).toHaveText('$45.00');
  assert.deepEqual(errors,[]);
 });
+for(const width of [375,1366])test(`first-scan delays lead the list, pending checks stay separate and new movement clears the alert at ${width}px`,async t=>{
+ const context=await browser.newContext({viewport:{width,height:950}});t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage();
+ await page.clock.install({time:new Date('2026-12-26T19:59Z')});
+ await page.clock.pauseAt(new Date('2026-12-26T20:00Z'));
+ await page.addInitScript(()=>{
+   const order=id=>({platform:'ebay',order_id:id,order_number:'order-'+id});
+   const ids=['expensive','later','pickup','check','closed'];
+   const checked='2026-12-26T19:55Z',first='2026-12-25T14:00Z';
+   window.rpc=async(name,args)=>{
+     if(name==='shipment_funds_account')return {data:null};
+     if(name==='shipment_funds_worklist')return {data:{settings:{can_finance:true},orders:ids.map(order),packing:[],
+       packages:ids.map(id=>({id,carrier:'usps',tracking_number:'USPS-'+id,orders:['ebay:'+id],state:'moving',
+         accepted_at:first,last_checked_at:checked,movement_checked_at:id==='check'?null:checked,
+         last_movement_at:id==='expensive'||(id==='pickup'&&window.moved)?'2026-12-26T19:25Z':id==='later'?'2026-12-25T17:15Z':first})),
+       queue:ids.map(id=>({...order(id),package_id:id,is_open:id!=='closed'}))}};
+     if(name==='shipment_watch_financials')return {data:args._orders.map(o=>({...o,key:'ebay:'+o.order_id,currency:'USD',
+       sales_complete:true,net_sales:[20000,3750,215,470,1550][ids.indexOf(o.order_id)],payment:{fund:'held',held:175,checked}}))};
+     if(name==='shipment_funds_followup')return {data:args._orders.map(o=>({key:'ebay:'+o.order_id,issues_checked_at:checked}))};
+     throw Error(name);
+   };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+   body:'window.supabaseClient={rpc:window.rpc,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:()=>{}}};'}));
+ await page.goto(origin+'/shipment-funds-report.html#carrier-scans');
+ const card=page.locator('#carrier-scans'),main=card.locator(':scope > .movement-summary'),open=card.locator('[data-queue=open]');
+ await expect(main.locator('.movement-alert > span:last-child')).toHaveText('$1,765.00');
+ await expect(main.locator('.movement-total > span:last-child')).toHaveText('$5,515.00');
+ await expect(open.locator('.movement-alert > span:last-child')).toHaveText('$215.00');
+ await expect(open.locator('.movement-verify > span:last-child')).toHaveText('$470.00');
+ await expect(card.locator('[data-queue=closed] .movement-alert > span:last-child')).toHaveText('$1,550.00');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await mkdir(new URL('../outputs/shipment-funds-report/',import.meta.url),{recursive:true});
+ await card.screenshot({path:new URL(`../outputs/shipment-funds-report/movement-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
+ await open.locator('summary').click();
+ await expect(open.locator('li').first()).toContainText('order-pickup');
+ await expect(open.locator('li').nth(1)).toContainText('order-later');
+ await page.evaluate(()=>window.moved=true);await page.clock.fastForward(60000);
+ await expect(open.locator('.movement-alert')).toHaveCount(0);
+ await expect(main.locator('.movement-alert > span:last-child')).toHaveText('$1,550.00');
+ await expect(open.locator('li').first()).toContainText('order-later');
+});
 for(const width of [375,1366])test(`carrier totals and order links follow live queue changes independently of payment reloads at ${width}px`,async t=>{
  const context=await browser.newContext({viewport:{width,height:950}});t.after(()=>context.close());
  await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
@@ -216,6 +260,11 @@ for(const width of [375,1366])test(`carrier totals and order links follow live q
  const panel=page.locator('.scan-split'),open=panel.locator('[data-queue="open"]'),closed=panel.locator('[data-queue="closed"]');
  await expect(open.locator('summary b')).toHaveText('$400.00');await expect(closed).toContainText('$0.00');
  const delivered=panel.locator('[data-queue="deliveredOpen"]');
+ await expect(page.locator('#carrier-scans > .movement-summary .movement-total')).toContainText('Total stalled for 24h+ · 2 orders');
+ await expect(open.locator('.movement-total span:last-child')).toHaveText('$400.00');
+ await expect(open.locator('.movement-later span:last-child')).toHaveText('$400.00');
+ await expect(closed.locator('.movement-pickup > span:last-child')).toHaveText('$0.00');
+ await expect(delivered.locator('.movement-summary')).toHaveCount(0);
  await expect(delivered.locator('summary b')).toHaveText('$50.00');
  await delivered.locator('summary').click();
  await expect(delivered.getByRole('link')).toHaveAttribute('href','pending-orders.html?orderId=order-b');
@@ -230,6 +279,9 @@ for(const width of [375,1366])test(`carrier totals and order links follow live q
  await page.evaluate(()=>{window.queue[0].is_open=false;});
  await page.clock.fastForward(60000);
  await expect(open.locator('summary b')).toHaveText('$300.00');
+ await expect(open.locator('.movement-total span:last-child')).toHaveText('$300.00');
+ await expect(closed.locator('.movement-total span:last-child')).toHaveText('$100.00');
+ await expect(open.locator('.movement-note')).toContainText('Moved, then stalled for 24h+ · Last scan');
  await expect(open).toContainText('9400000000000000000000');
  await expect(closed.locator('summary b')).toHaveText('$100.00');
  await expect(open.getByRole('link')).toBeVisible();
@@ -250,6 +302,7 @@ for(const width of [375,1366])test(`carrier totals and order links follow live q
  await expect(page.locator('#report-summary')).toContainText('Pending Orders could not be checked');
  await expect(page.locator('#report-account [data-stage="accepted_unknown"] summary')).toContainText('$90.00');
  await expect(panel).toHaveCount(0);
+ await expect(page.locator('#carrier-scans > .movement-summary .movement-total span:last-child')).toHaveText('$100.00');
  await page.evaluate(()=>window.signOut());await expect(page.locator('#report-summary')).toBeEmpty();
  assert.deepEqual(errors,[]);
 });

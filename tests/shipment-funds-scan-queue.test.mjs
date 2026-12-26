@@ -16,6 +16,48 @@ const build = (index,checks,finance=records,market='all') => {
   const {orders,packages} = shipmentOrders(index,market,checks,now);
   return buildShipmentFundsReport(packages,orders,finance,now);
 };
+test('24h inactivity splits unique order values by queue, with pickup-only first across split labels',()=>{
+  const scan = {last_movement_at:'2026-12-22T18:20Z',movement_checked_at:'2026-12-23T19:45Z'};
+  const later = {...scan,last_movement_at:'2026-12-22T19:45Z'};
+  const index = {orders:['a','b','c','d','e'].map(id=>order(id)),packages:[
+    pkg('p',['ebay:a','ebay:a','ebay:b','ebay:e'],scan),
+    pkg('l',['ebay:a','ebay:c'],later),
+    pkg('new',['ebay:d'],{...scan,last_movement_at:'2026-12-23T18:00Z'}),
+    pkg('done',['ebay:d'],{...scan,marketplace_delivered:true}),
+    pkg('stop',['ebay:d'],{...scan,state:'stopped'}),
+    pkg('unscanned',['ebay:d'],{...scan,accepted_at:null})]};
+  const finance=new Map(records);
+  finance.set('ebay:e',{...records.get('ebay:e'),net_sales:2500,refunded:1});
+  const checks=[check('a','p',true),check('a','l',false),check('b','p',false),check('c','l',false)];
+  const {inTransit,scanQueue}=build(index,checks,finance);
+  const {total,pickup, later:moved,verify}=inTransit.movement;
+  assert.deepEqual([total.orders,total.itemValue,total.itemValueKnown],[3,66.59,3]);
+  assert.deepEqual([pickup.itemValue,moved.itemValue,verify.orders],[15.56,51.03,0]);
+  assert.equal(scanQueue.open.movement.total.itemValue,14.55);
+  assert.equal(scanQueue.closed.movement.total.itemValue,52.04);
+  assert.equal(scanQueue.unknown.movement.total.orders,0);
+  assert.equal(scanQueue.deliveredOpen.movement,undefined);
+  finance.set('ebay:c',{...records.get('ebay:c'),sales_complete:false});
+  assert.equal(build(index,checks,finance).inTransit.movement.total.itemValueKnown,2);
+});
+test('Friday to Saturday is 24 hours, and only fresh history at or after the exact cutoff confirms a delay',()=>{
+  const at=Date.parse('2026-12-26T20:00:00Z');
+  const first='2026-12-25T20:00:00Z';
+  const report=fields=>buildShipmentFundsReport([pkg('p',['a'],{
+    accepted_at:first,last_movement_at:first,movement_checked_at:new Date(at).toISOString(),state:'moving',...fields
+  })],[],new Map(),at).inTransit.movement;
+  assert.equal(report({}).pickup.orders,1);
+  for(const fields of [{movement_checked_at:'2026-12-26T19:59:59Z'}, {movement_checked_at:null},
+    {movement_checked_at:'2026-12-26T20:00:01Z'}, {state:'unavailable'}, {check_failed:true},
+    {last_movement_at:null}, {last_movement_at:'2026-12-25T19:00:00Z'},
+    {accepted_at:'2026-12-24T18:00Z',last_movement_at:'2026-12-24T19:00Z',movement_checked_at:'2026-12-26T07:59Z'}]){
+    const result=report(fields);
+    assert.equal(result.total.orders,0);
+    assert.equal(result.verify.orders,1);
+  }
+  const reset=report({last_movement_at:'2026-12-25T20:00:01Z',state:'stalled'});
+  assert.equal(reset.total.orders+reset.verify.orders,0);
+});
 test('saved labels move out of handoff only on independent evidence and never duplicate payment review',()=>{
   const saved=(id,fields={})=>pkg(id,['ebay:'+id],{label_orders:['ebay:'+id],...fields});
   const index={orders:['a','b','c','d'].map(i=>order(i)),packages:[
