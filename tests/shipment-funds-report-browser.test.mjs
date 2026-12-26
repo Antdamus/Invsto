@@ -238,6 +238,8 @@ for(const width of [375,1366])test(`first-scan delays lead the list, pending che
  await expect(open.locator('li').first()).toContainText('order-pickup');
  await expect(open.locator('li').nth(1)).toContainText('order-later');
  await expect(open.locator('.movement-age')).toHaveText(['1 day 6 hr since last scan','1 day 2 hr 45 min since last scan']);
+ await expect(open.locator('.movement-status .invsto-state')).toHaveText(['Invsto · Open','Invsto · Open']);
+ await expect(open.locator('li > .invsto-state')).toHaveText(['Invsto · Open','Invsto · Open']);
  await expect(open.locator('.movement-age').nth(1)).toHaveAttribute('datetime','PT1605M');
  await expect(open.locator('.movement-times').nth(1)).toContainText('Last scan Dec 25, 2026, 12:15 PM ET');
  await expect(open.locator('.movement-times').nth(1)).toContainText('Checked Dec 26, 2026, 2:55 PM ET');
@@ -249,6 +251,8 @@ for(const width of [375,1366])test(`first-scan delays lead the list, pending che
  await expect(open.locator('.movement-age')).toHaveText(['1 day 2 hr 46 min since last scan']);
  await card.locator('[data-queue=closed] summary').click();
  await expect(card.locator('[data-queue=closed] .movement-age')).toHaveText('12 days 7 hr 18 min since last scan');
+ await expect(card.locator('[data-queue=closed] .movement-status .invsto-state')).toHaveText('Invsto · Closed');
+ await card.locator('[data-queue=closed]').screenshot({path:new URL(`../outputs/shipment-funds-report/closed-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
  await expect(main.locator('.movement-alert > span:last-child')).toHaveText('$1,550.00');
  await expect(open.locator('li').first()).toContainText('order-later');
 });
@@ -279,9 +283,11 @@ for(const width of [375,1366])test(`carrier totals and order links follow live q
  await expect(delivered.locator('summary b')).toHaveText('$50.00');
  await delivered.locator('summary').click();
  await expect(delivered.getByRole('link')).toHaveAttribute('href','pending-orders.html?orderId=order-b');
+ await expect(delivered.locator('.invsto-state')).toHaveText('Invsto · Open');
  await delivered.locator('summary').click();
  await open.locator('summary').click();
  await expect(open.getByRole('link',{name:/order-e/})).toHaveAttribute('href','pending-orders.html?orderId=order-e');
+ await expect(open.locator('.invsto-state')).toHaveText(['Invsto · Open','Invsto · Open']);
  await expect(open.locator('img')).toHaveCount(0);
  const credit=page.locator('#report-account [data-stage="accepted_open"]');
  await expect(credit.locator('summary')).toContainText('$156.00');
@@ -306,9 +312,13 @@ for(const width of [375,1366])test(`carrier totals and order links follow live q
  await page.locator('#carrier-scans').screenshot({path:new URL(`../outputs/shipment-funds-report/queue-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
  await closed.locator('summary').click();
  await expect(closed.getByRole('link')).toHaveAttribute('href','ebay-order-history.html?focusOrder=order-a&allDates=1');
+ await expect(open.locator('.invsto-state')).toHaveText('Invsto · Open');
+ await expect(closed.locator('.invsto-state')).toHaveText('Invsto · Closed');
  await page.evaluate(()=>window.queue=[]);
  await page.clock.fastForward(60000);
  await expect(panel.locator('[data-queue="unknown"]')).toContainText('Queue status unverified');
+ await panel.locator('[data-queue=unknown] summary').click();
+ await expect(panel.locator('[data-queue=unknown] .invsto-state')).toHaveText('Invsto · Unverified');
  await expect(closed).toHaveCount(0);
  await page.evaluate(()=>window.failQueue=true);
  await page.clock.fastForward(60000);

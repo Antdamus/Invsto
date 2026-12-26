@@ -136,17 +136,24 @@ function movementAge(last, now) {
   const minutes = Math.floor((now - Date.parse(last)) / 60000);
   if (!Number.isFinite(minutes) || minutes < 0) return '';
   const days = Math.floor(minutes / 1440), hours = Math.floor(minutes / 60) % 24;
-  const elapsed = [days && `${days} ${days === 1 ? 'day' : 'days'}`, hours && `${hours} hr`,
-    minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' ');
+  const elapsed = [days && `${days}\u00a0${days === 1 ? 'day' : 'days'}`, hours && `${hours}\u00a0hr`,
+    minutes % 60 && `${minutes % 60}\u00a0min`].filter(Boolean).join(' ');
   return `<time class="movement-age" datetime="PT${minutes}M">${elapsed} since last scan</time>`;
 }
 function movementNotes(row, now) {
-  return (row.movementChecks || []).map(c => {
+  // One Invsto status per order, even when several tracking numbers have stalled.
+  const state = row.queueState === 'open' ? 'Open' : row.queueState === 'closed' ? 'Closed' : 'Unverified';
+  const badge = `<span class="invsto-state invsto-${state.toLowerCase()}">Invsto · ${state}</span>`;
+  const checks = row.movementChecks || [];
+  const firstTimed = checks.find(c => c.status !== 'verify');
+  const notes = checks.map(c => {
     const label = row.scanTracking !== c.tracking ? ' · ' + escape(c.tracking || 'Tracking unavailable') : '';
-    const detail = c.status === 'verify' ? '' : `${movementAge(c.last, now)}
+    const detail = c.status === 'verify' ? '' : `
+      <span class="movement-status">${movementAge(c.last, now)}${c === firstTimed ? badge : ''}</span>
       <span class="movement-times">Last scan ${escape(date(c.last))} ET<br>Checked ${escape(date(c.checked))} ET</span>`;
     return `<small class="movement-note">${movementLabels[c.status]}${label}${detail}</small>`;
   }).join('');
+  return firstTimed ? notes : badge + notes;
 }
 function scanPart(key, label, group, expanded, highlight, note, renderRow) {
   const count = group.orders.toLocaleString() + (group.orders === 1 ? ' order' : ' orders');
