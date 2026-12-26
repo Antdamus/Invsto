@@ -177,4 +177,6 @@
 #carrier-scans .movement-verify{border-top:1px dashed #385e453b;margin-top:2px;padding-top:6px}
 #carrier-scans .movement-verify,.scan-part .movement-note{color:#864119}
 .scan-part .movement-note{font-weight:600}
+.scan-part .movement-age{display:block;width:fit-content;max-width:100%;box-sizing:border-box;margin:4px 0;padding:3px 8px;border-radius:6px;background:#fff0df;color:#7c350e;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.scan-part .movement-times{display:block;font-size:13px;font-weight:400;color:#53645c}
 @media print{.scan-part ul{max-height:none;overflow:visible}}

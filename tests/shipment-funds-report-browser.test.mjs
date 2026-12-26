@@ -213,7 +213,8 @@ for(const width of [375,1366])test(`first-scan delays lead the list, pending che
      if(name==='shipment_funds_worklist')return {data:{settings:{can_finance:true},orders:ids.map(order),packing:[],
        packages:ids.map(id=>({id,carrier:'usps',tracking_number:'USPS-'+id,orders:['ebay:'+id],state:'moving',
          accepted_at:first,last_checked_at:checked,movement_checked_at:id==='check'?null:checked,
-         last_movement_at:id==='expensive'||(id==='pickup'&&window.moved)?'2026-12-26T19:25Z':id==='later'?'2026-12-25T17:15Z':first})),
+         last_movement_at:id==='expensive'||(id==='pickup'&&window.moved)?'2026-12-26T19:25Z':id==='later'?'2026-12-25T17:15Z':first,
+         ...(id==='closed'?{accepted_at:'2026-12-14T12:43Z',last_movement_at:'2026-12-14T12:43Z'}:{})})),
        queue:ids.map(id=>({...order(id),package_id:id,is_open:id!=='closed'}))}};
      if(name==='shipment_watch_financials')return {data:args._orders.map(o=>({...o,key:'ebay:'+o.order_id,currency:'USD',
        sales_complete:true,net_sales:[20000,3750,215,470,1550][ids.indexOf(o.order_id)],payment:{fund:'held',held:175,checked}}))};
@@ -236,8 +237,18 @@ for(const width of [375,1366])test(`first-scan delays lead the list, pending che
  await open.locator('summary').click();
  await expect(open.locator('li').first()).toContainText('order-pickup');
  await expect(open.locator('li').nth(1)).toContainText('order-later');
+ await expect(open.locator('.movement-age')).toHaveText(['1 day 6 hr since last scan','1 day 2 hr 45 min since last scan']);
+ await expect(open.locator('.movement-age').nth(1)).toHaveAttribute('datetime','PT1605M');
+ await expect(open.locator('.movement-times').nth(1)).toContainText('Last scan Dec 25, 2026, 12:15 PM ET');
+ await expect(open.locator('.movement-times').nth(1)).toContainText('Checked Dec 26, 2026, 2:55 PM ET');
+ await expect(open.locator('li').filter({hasText:'order-check'}).locator('.movement-age')).toHaveCount(0);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ await open.screenshot({path:new URL(`../outputs/shipment-funds-report/elapsed-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
  await page.evaluate(()=>window.moved=true);await page.clock.fastForward(60000);
  await expect(open.locator('.movement-alert')).toHaveCount(0);
+ await expect(open.locator('.movement-age')).toHaveText(['1 day 2 hr 46 min since last scan']);
+ await card.locator('[data-queue=closed] summary').click();
+ await expect(card.locator('[data-queue=closed] .movement-age')).toHaveText('12 days 7 hr 18 min since last scan');
  await expect(main.locator('.movement-alert > span:last-child')).toHaveText('$1,550.00');
  await expect(open.locator('li').first()).toContainText('order-later');
 });
@@ -281,7 +292,9 @@ for(const width of [375,1366])test(`carrier totals and order links follow live q
  await expect(open.locator('summary b')).toHaveText('$300.00');
  await expect(open.locator('.movement-total span:last-child')).toHaveText('$300.00');
  await expect(closed.locator('.movement-total span:last-child')).toHaveText('$100.00');
- await expect(open.locator('.movement-note')).toContainText('Moved, then stalled for 24h+ · Last scan');
+ await expect(open.locator('.movement-note')).toContainText('Moved, then stalled for 24h+');
+ await expect(open.locator('.movement-age')).toHaveText('1 day 4 hr 1 min since last scan');
+ await expect(closed.locator('.movement-age')).toHaveText('1 day 4 hr 1 min since last scan');
  await expect(open).toContainText('9400000000000000000000');
  await expect(closed.locator('summary b')).toHaveText('$100.00');
  await expect(open.getByRole('link')).toBeVisible();

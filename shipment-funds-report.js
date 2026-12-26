@@ -131,10 +131,20 @@ function movementSummary(groups) {
     ${groups.total.orders ? line('total','Total stalled for 24h+') : ''}
     ${groups.verify.orders ? line('verify',movementLabels.verify) : ''}</span>`;
 }
-function movementNotes(row) {
+// Use the same snapshot as the 24-hour test, even on a weekend or a DST change.
+function movementAge(last, now) {
+  const minutes = Math.floor((now - Date.parse(last)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 0) return '';
+  const days = Math.floor(minutes / 1440), hours = Math.floor(minutes / 60) % 24;
+  const elapsed = [days && `${days} ${days === 1 ? 'day' : 'days'}`, hours && `${hours} hr`,
+    minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(' ');
+  return `<time class="movement-age" datetime="PT${minutes}M">${elapsed} since last scan</time>`;
+}
+function movementNotes(row, now) {
   return (row.movementChecks || []).map(c => {
-    const detail = c.status === 'verify' ? '' : ` · Last scan ${escape(date(c.last))} ET · Checked ${escape(date(c.checked))} ET`;
     const label = row.scanTracking !== c.tracking ? ' · ' + escape(c.tracking || 'Tracking unavailable') : '';
+    const detail = c.status === 'verify' ? '' : `${movementAge(c.last, now)}
+      <span class="movement-times">Last scan ${escape(date(c.last))} ET<br>Checked ${escape(date(c.checked))} ET</span>`;
     return `<small class="movement-note">${movementLabels[c.status]}${label}${detail}</small>`;
   }).join('');
 }
@@ -154,7 +164,7 @@ function scanPart(key, label, group, expanded, highlight, note, renderRow) {
 }
 const orderValue = r => r.sales === null ? 'Unverified' : money(r.sales/100);
 const destinations = {ebay:'eBay',tiktok:'TikTok',whatnot:'Whatnot'};
-function scanSplit(groups, unavailable, expanded) {
+function scanSplit(groups, unavailable, expanded, now) {
   if (unavailable) return '<p class="report-warning">Pending Orders could not be checked. Reload the report to see the split and any delivered labels still open.</p>';
   const label = {open:'Still open in Pending Orders',closed:'Not open in Pending Orders',
     unknown:'Queue status unverified',deliveredOpen:'Delivered label · still open'};
@@ -171,7 +181,7 @@ function scanSplit(groups, unavailable, expanded) {
         <b>${orderValue(r)}</b></div>
         <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}</small>
         <small>${escape(r.scanTracking || 'Tracking unavailable')}${r.sharedLabel ? ' · Shared label' : ''}</small>
-        ${movementNotes(r)}
+        ${movementNotes(r, now)}
         ${open && r.marketplaceDelivery ? '<small>Marketplace reports delivery</small>' : ''}
         ${open && (r.labelOnly || r.sharedLabel) ? '<small>Verify contents · no packing scan for this order on this label</small>' : ''}
         ${open && r.packingNote ? '<small class="report-warning">'+escape(r.packingNote)+'</small>' : ''}</li>`;
@@ -284,6 +294,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
     .map(d => [d.dataset.queue,d.querySelector('ul').scrollTop]) : []);
   const selection = automatic && $('waiting-holds')?.querySelector('.hold-timeline')?.dataset.selectedAt;
   const stageIds = {accepted:'carrier-scans', awaiting:'first-scan', unknown:'tracking-review'};
+  const snapshot = Date.parse(result.generatedAt);
   $('report-jumps').querySelector('a[href="#tracking-review"]').textContent = result.breakdown.find(g => g.stage === 'unknown').label + ' ↓';
   const cards = [
     ...result.breakdown.map(g => [g.label, g]),
@@ -303,7 +314,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
         : `<small>${g.heldOrders} ${g.heldOrders === 1 ? 'order has' : 'orders have'} held funds${g.unknownFunds ? ` · ${g.unknownFunds} with unverified payment status` : ''}</small>
            ${g.stage === 'accepted' ? movementSummary(result.inTransit.movement) +
              '<small>“Scanned once” means no movement since carrier acceptance. The 24 hours include weekends. Stalled orders are already in the totals above.</small>' +
-             scanSplit(result.scanQueue, queueUnavailable, expanded) : scanReview(g, expanded, Date.parse(result.generatedAt))}`}
+             scanSplit(result.scanQueue, queueUnavailable, expanded, snapshot) : scanReview(g, expanded, snapshot)}`}
     </article>`;
   });
   const [missing,packing,review] = result.packingGroups;
