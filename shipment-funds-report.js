@@ -1,5 +1,5 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261226-movement';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261226-stalled-groups';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
@@ -119,17 +119,25 @@ function itemValue(group) {
   return money(group.itemValue) + (group.itemValueKnown < group.orders ? ' · partial' : '');
 }
 const movementLabels = {pickup:'Scanned once · no movement for 24h+',later:'Moved, then stalled for 24h+',verify:'Needs tracking check'};
-function movementSummary(groups) {
+function movementSummary(groups, expanded, now) {
   if (!groups) return '';
   const line = (key,label) => {
     const g = groups[key];
     const count = g.orders + (g.orders === 1 ? ' order' : ' orders');
     return `<span class="movement-line movement-${key}${key === 'pickup' && g.orders ? ' movement-alert' : ''}"><span>${label}${key === 'pickup' ? `<span class="movement-count">${count}</span>` : ' · ' + count}</span><span>${itemValue(g)}</span></span>`;
   };
-  return `<span class="movement-summary">${line('pickup',movementLabels.pickup)}
-    ${line('later',movementLabels.later)}
+  const tag = expanded ? 'div' : 'span';
+  const later = groups.later;
+  const count = later.trackingGroups.length;
+  const combined = expanded && count ? `<details class="scan-part stalled-view" data-queue="stalled-groups"${expanded.has('stalled-groups') ? ' open' : ''}>
+    <summary><span>${movementLabels.later}<small>${later.orders} ${later.orders === 1 ? 'order' : 'orders'} · ${count} tracking ${count === 1 ? 'group' : 'groups'}</small></span><b>${itemValue(later)}</b></summary>
+    <p>Open and closed orders together. Groups rank by the highest net item value of any one order. ${later.itemValueKnown < later.orders ? 'Totals include verified values only.' : ''}</p>
+    <div class="scan-orders">${trackingSections(later.trackingGroups,r => scanRow(r,now))}</div>
+  </details>` : '';
+  return `<${tag} class="movement-summary">${line('pickup',movementLabels.pickup)}
+    ${combined || line('later',movementLabels.later)}
     ${groups.total.orders ? line('total','Total stalled for 24h+') : ''}
-    ${groups.verify.orders ? line('verify',movementLabels.verify) : ''}</span>`;
+    ${groups.verify.orders ? line('verify',movementLabels.verify) : ''}</${tag}>`;
 }
 // Use the same snapshot as the 24-hour test, even on a weekend or a DST change.
 function movementAge(last, now) {
@@ -155,22 +163,55 @@ function movementNotes(row, now) {
   }).join('');
   return firstTimed ? notes : badge + notes;
 }
+function trackingSections(groups, renderRow) {
+  return groups.map(g => {
+    const highest = g.orders > 1 && g.itemValueKnown ? ` · Highest order ${orderValue(g.rows[0])}` : '';
+    return `<section class="stalled-group">
+      <header><h3>${g.tracking ? 'Tracking ' + escape(g.tracking) : 'Tracking unavailable'}</h3>
+        <div><span>${g.orders} ${g.orders === 1 ? 'order' : 'orders'}${highest}</span><b>Net total ${itemValue(g)}</b></div>
+      </header>
+      <ul>${g.rows.map(renderRow).join('')}</ul>
+    </section>`;
+  }).join('');
+}
 function scanPart(key, label, group, expanded, highlight, note, renderRow) {
   const count = group.orders.toLocaleString() + (group.orders === 1 ? ' order' : ' orders');
   const title = `<span>${label}<small>${count}</small></span><b>${itemValue(group)}</b>${movementSummary(group.movement)}`;
   const attr = `data-queue="${key}" class="scan-part${group.orders && highlight ? ' needs-review' : ''}"`;
   if (!group.orders) return `<div ${attr}><div>${title}</div></div>`;
-  const priority = r => group.movement ? ({pickup:0,later:1,verify:2}[r.movement] ?? 3) : 0;
-  const sorted = [...group.rows].sort((a,b)=>(a.actionDue ?? Infinity)-(b.actionDue ?? Infinity) || priority(a)-priority(b) ||
+  const groups = group.movement?.later.trackingGroups || [];
+  const priority = r => group.movement ? ({pickup:0,verify:1}[r.movement] ?? 2) : 0;
+  const sorted = group.rows.filter(r=>!groups.length || r.movement !== 'later')
+    .sort((a,b)=>(a.actionDue ?? Infinity)-(b.actionDue ?? Infinity) || priority(a)-priority(b) ||
     (b.sales ?? -1)-(a.sales ?? -1) || a.key.localeCompare(b.key));
+  const list = rows => rows.length ? `<ul>${rows.map(renderRow).join('')}</ul>` : '';
+  const rest = groups.length ? sorted.filter(r => r.movement !== 'pickup') : [];
+  const contents = groups.length
+    ? list(sorted.filter(r => r.movement === 'pickup')) + trackingSections(groups,renderRow)
+      + (rest.length ? '<h3 class="scan-remaining">Other orders</h3>' + list(rest) : '')
+    : list(sorted);
   return `<details ${attr}${expanded.has(key) ? ' open' : ''}>
     <summary>${title}</summary>
     <p>${note}${group.itemValueKnown < group.orders ? ' Only verified values are included.' : ''}</p>
-    <ul>${sorted.map(renderRow).join('')}</ul>
+    <div class="scan-orders">${contents}</div>
   </details>`;
 }
 const orderValue = r => r.sales === null ? 'Unverified' : money(r.sales/100);
 const destinations = {ebay:'eBay',tiktok:'TikTok',whatnot:'Whatnot'};
+function scanRow(r, now) {
+  const open = r.queueState === 'open';
+  const href = open || r.queueState === 'closed' ? orderWorkspaceLink(r,open) : '';
+  const id = escape(r.order_number);
+  const inHeading = r.movement === 'later' && r.movementChecks.length === 1 && r.movementChecks[0].tracking === r.scanTracking;
+  return `<li><div>${href ? `<a href="${escape(href)}" target="_blank" rel="noopener">${id} ↗</a>` : id}
+    <b>${orderValue(r)}</b></div>
+    <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}${r.sharedLabel ? ' · Shared label' : ''}</small>
+    ${inHeading ? '' : `<small>${escape(r.scanTracking || 'Tracking unavailable')}</small>`}
+    ${movementNotes(r, now)}
+    ${open && r.marketplaceDelivery ? '<small>Marketplace reports delivery</small>' : ''}
+    ${open && (r.labelOnly || r.sharedLabel) ? '<small>Verify contents · no packing scan for this order on this label</small>' : ''}
+    ${open && r.packingNote ? '<small class="report-warning">'+escape(r.packingNote)+'</small>' : ''}</li>`;
+}
 function scanSplit(groups, unavailable, expanded, now) {
   if (unavailable) return '<p class="report-warning">Pending Orders could not be checked. Reload the report to see the split and any delivered labels still open.</p>';
   const label = {open:'Still open in Pending Orders',closed:'Not open in Pending Orders',
@@ -181,18 +222,7 @@ function scanSplit(groups, unavailable, expanded, now) {
     const open = state === 'open' || state === 'deliveredOpen';
     const note = open ? 'Check the packing photo and any instructions before closing or reshipping. A scan confirms only the parcel.'
       : state === 'unknown' ? 'Reload to check these orders. They are excluded from both amounts.' : 'Open an order to see its history.';
-    return scanPart(state,label[state],g,expanded,state !== 'closed',note,r => {
-      const href = state === 'unknown' ? '' : orderWorkspaceLink(r,open);
-      const id = escape(r.order_number);
-      return `<li><div>${href ? `<a href="${escape(href)}" target="_blank" rel="noopener">${id} ↗</a>` : id}
-        <b>${orderValue(r)}</b></div>
-        <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}</small>
-        <small>${escape(r.scanTracking || 'Tracking unavailable')}${r.sharedLabel ? ' · Shared label' : ''}</small>
-        ${movementNotes(r, now)}
-        ${open && r.marketplaceDelivery ? '<small>Marketplace reports delivery</small>' : ''}
-        ${open && (r.labelOnly || r.sharedLabel) ? '<small>Verify contents · no packing scan for this order on this label</small>' : ''}
-        ${open && r.packingNote ? '<small class="report-warning">'+escape(r.packingNote)+'</small>' : ''}</li>`;
-    });
+    return scanPart(state,label[state],g,expanded,state !== 'closed',note,r => scanRow(r,now));
   }
   const unclassified = groups.unknown.orders && !groups.open.orders && !groups.closed.orders;
   return `<div class="scan-split">${unclassified ? '' : part('open') + part('closed')}${part('unknown')}
@@ -298,7 +328,7 @@ function reviewPanel(groups,expanded) {
 }
 function render(result, failed, automatic, queueUnavailable, packingAvailable) {
   const expanded = new Map(automatic ? [...$('report-summary').querySelectorAll('details[data-queue][open]')]
-    .map(d => [d.dataset.queue,d.querySelector('ul').scrollTop]) : []);
+    .map(d => [d.dataset.queue,d.querySelector('.scan-orders').scrollTop]) : []);
   const selection = automatic && $('waiting-holds')?.querySelector('.hold-timeline')?.dataset.selectedAt;
   const stageIds = {accepted:'carrier-scans', awaiting:'first-scan', unknown:'tracking-review'};
   const snapshot = Date.parse(result.generatedAt);
@@ -319,7 +349,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
       <small>${view ? 'Confirmed held dollars' : 'Net item value'}${g.orders && (view || known < g.orders || g.stage === 'accepted') ? ` · ${known} of ${g.orders} ${g.orders === 1 ? 'amount' : 'amounts'} verified` : ''}</small>
       ${view ? `<button type="button" data-held-view="${view}">${action}</button>`
         : `<small>${g.heldOrders} ${g.heldOrders === 1 ? 'order has' : 'orders have'} held funds${g.unknownFunds ? ` · ${g.unknownFunds} with unverified payment status` : ''}</small>
-           ${g.stage === 'accepted' ? movementSummary(result.inTransit.movement) +
+           ${g.stage === 'accepted' ? movementSummary(result.inTransit.movement, expanded, snapshot) +
              '<small>“Scanned once” means no movement since carrier acceptance. The 24 hours include weekends. Stalled orders are already in the totals above.</small>' +
              scanSplit(result.scanQueue, queueUnavailable, expanded, snapshot) : scanReview(g, expanded, snapshot)}`}
     </article>`;
@@ -347,7 +377,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
     'These orders are separate from the handoff list. Check for a previous shipment, payment issue or cancellation before shipping.',packingRow)}</div>` : ''}
   ${accepted}${reviewPanel(shippingReview,expanded)}${holds.join('')}`;
   for (const d of $('report-summary').querySelectorAll('details[data-queue][open]')) {
-    d.querySelector('ul').scrollTop = expanded.get(d.dataset.queue);
+    d.querySelector('.scan-orders').scrollTop = expanded.get(d.dataset.queue);
   }
   renderWaitingTimeline($('waiting-holds'), result, selection);
   $('report-jumps').hidden = false;

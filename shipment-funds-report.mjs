@@ -209,10 +209,31 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     return {stage,label:accountGroupLabels[stage],rows:items,reviews,...group(items,0)};
   });
   const transit = undelivered.filter(r => r.inTransit);
+  // Only the labels with a confirmed post-acceptance delay belong in the
+  // tracking key. Keep split orders together so their value is counted once.
+  function stalledTrackingGroups(later) {
+    const groups = new Map();
+    for (const row of later) {
+      const numbers = row.movementChecks.filter(c => c.status === 'later')
+        .map(c => String(c.tracking ?? '').trim().toUpperCase()).filter(Boolean);
+      const tracking = [...new Set(numbers)].sort(byTracking).join(' / ');
+      // An unknown tracking number cannot link two unrelated orders.
+      const key = tracking || Symbol();
+      if (!groups.has(key)) groups.set(key,{tracking,rows:[]});
+      groups.get(key).rows.push(row);
+    }
+    const byValue = (a,b) => (b.sales ?? -Infinity) - (a.sales ?? -Infinity);
+    return [...groups.values()].map(({tracking,rows}) => {
+      rows.sort((a,b) => byValue(a,b) || a.key.localeCompare(b.key));
+      return {tracking,rows,...group(rows)};
+    }).sort((a,b) => byValue(a.rows[0],b.rows[0]) || byTracking(a.tracking,b.tracking)
+      || a.rows[0].key.localeCompare(b.rows[0].key));
+  }
   function movementTotals(selected) {
     const pickup = selected.filter(r => r.movement === 'pickup');
     const later = selected.filter(r => r.movement === 'later');
-    return {total:group([...pickup,...later]),pickup:group(pickup),later:group(later),
+    return {total:group([...pickup,...later]),pickup:group(pickup),
+      later:{...group(later),trackingGroups:stalledTrackingGroups(later)},
       verify:group(selected.filter(r => r.movement === 'verify'))};
   }
   const queueGroup = state => {

@@ -24,6 +24,27 @@ test('default ranks tracking numbers by their largest hold, never the sum, and k
   assert.deepEqual(groups.map(g=>g.tracking),['T2','T1','T3']);
   assert.deepEqual(groups.flatMap(g=>g.rows.map(r=>r.heldCents/100)),[900,100,800,700,750]);
 });
+test('moved-then-stalled labels rank by top net order, keep split amounts once and never group missing labels together',()=>{
+  const stalled=(id,tracking_number,orders,extra={})=>pkg(id,orders,{tracking_number,last_movement_at:'2026-12-02T12:00Z',movement_checked_at:'2026-12-04T01:55Z',...extra});
+  const labels=[
+    stalled('A','T10',['a','b','c','b']),stalled('B',' t2 ',['d']),
+    stalled('C','T2',['e']),stalled('D','T3',['d'],{last_movement_at:'2026-12-04T01:00Z'}),
+    stalled('E','T7',['f','g']),stalled('F','T4',['g','f']),stalled('G','T4',['f']),
+    stalled('H','',['h']),stalled('I',null,['i']),stalled('J','T13',['j']),
+    stalled('K','T12',['k'],{movement_checked_at:null}),
+    stalled('L','T1',['l'],{last_movement_at:'2026-12-01T12:00Z'}),
+    stalled('M','T99',['m']),stalled('N','T9',['n'],{marketplace_delivered:true})];
+  const finance=new Map(Object.entries({a:90,b:95,c:null,d:100,e:1,f:95,g:30,h:2,i:3,j:null,k:200,l:300,m:400,n:500})
+    .map(([key,amount])=>[key,rec(amount,key==='a'?80:1,{sales_complete:amount!=null,cancelled:key==='m'?1:0})]));
+  const r=buildShipmentFundsReport(labels,[],finance,now);
+  const later=r.inTransit.movement.later;
+  assert.deepEqual(later.trackingGroups.map(g=>[g.tracking,g.rows.map(r=>r.key),g.itemValue,g.itemValueKnown]),[
+    ['T2',['d','e'],101,2],['T4 / T7',['f','g'],125,2],['T10',['b','a','c'],185,2],
+    ['', ['i'],3,1],['',['h'],2,1],['T13',['j'],0,0]]);
+  assert.deepEqual([later.orders,later.itemValue],[10,416]);
+  assert.equal(r.inTransit.movement.pickup.orders,1);
+  assert.equal(r.inTransit.movement.verify.orders,1);
+});
 test('a split order belongs to one set of tracking numbers and contributes only once',()=>{
   const packs=[pkg('a',['one','two'],{tracking_number:' T10 ',marketplace_delivered:true}),
     pkg('b',['one','two'],{tracking_number:'T2',marketplace_delivered:true})];
