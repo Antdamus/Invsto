@@ -1,0 +1,17 @@
+# CGL Stacks
+
+Open CGL Stacks in the Invsto menu. All active employees can open a session, including through its URL after sign-in. A session is a set of numbered physical piles for one sale or sorting area.
+
+1. Choose New session. Name it and set a limit of 1 to 500 cards per pile.
+2. Tap Start camera in a secure browser, allow camera access and line up the printed SERIAL label and the whole value in the guide. The first scan downloads the English reader. The camera stays on until stopped, interrupted, or you leave the page.
+3. Wait for Saved and compare the value with the print. Put that certificate on top of the selected pile. Position 1 is the top. Move to the next card. When full, tap Start stack and begin a fresh pile.
+4. Use the serial or a partial serial to search the selected session. Count down from the top. Check the certificate, take it out, then confirm the pull. Only cards below it in the same stack move up.
+5. Use Undo for the most recent scan, pull, or rebuild on a stack. For a mixed-up pile, choose Rebuild stack. Scan onto a fresh pile, review and replace it, or cancel to keep the original. The replacement draft survives a refresh. For a full restart, close the session and make a new one.
+
+Two matching high-confidence reads can add automatically. Check any proposed serial against the card when the camera pauses. A single close-up always needs confirmation. Avoid glare, keep the whole identifier visible and check similar letters and digits. Photo and manual entry are available when the camera is blocked. Only the normalized serial is sent with a scan. Camera frames and selected photos stay on the device.
+
+Use separate piles if scanning simultaneously. Latest positions are checked on the server. If someone changed your pile, recheck its physical order before continuing. The Live indicator tracks the Realtime channel. Periodic refresh also checks for missed changes. If disconnected, stop moving cards and confirm the saved positions after reconnecting.
+
+## Local checks
+
+Install the project dependencies and Playwright browsers. Run `node --test tests/cgl-serial.test.mjs tests/cgl-stacks-database.test.mjs tests/cgl-stacks-browser.test.mjs`. Tests use PGlite, two simulated employee accounts, local files, and simulated notifications. Chromium uses a canvas video source. Set `INVSTO_ITEM_BROWSER=webkit` for WebKit. Set `CGL_TEST_PHOTO` and `CGL_TEST_SERIAL` to exercise a local portrait close-up with the serial line centered. Keep real photos and identifiers outside the repository.

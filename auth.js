@@ -80,6 +80,16 @@ function setLoginLoadingState(isLoading) {
 }
 
 
+// Keep a direct CGL link through sign-in. Only a fixed local page is allowed.
+function openRequestedCglSession(role) {
+  const params = new URLSearchParams(location.search);
+  if (params.get("open") !== "cgl-stacks" || !["admin", "seller", "manager", "employee"].includes(role)) return false;
+  const id = params.get("session");
+  const validId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
+  location.replace("cgl-stacks.html" + (validId ? "?session=" + id : ""));
+  return true;
+}
+
 async function routeUser(session) {
   const sb = await waitForSupabaseReady();
 
@@ -101,6 +111,7 @@ async function routeUser(session) {
 
   const role = String(emp.role || "").toLowerCase();
 
+  if (openRequestedCglSession(role)) return;
   if (role === "admin") {
     window.location.href = "dashboard.html";
   } else if (role === "seller") {
@@ -220,6 +231,7 @@ if (feedback) {
     }
 
     setTimeout(() => {
+      if (openRequestedCglSession(role)) return;
       if (role === "admin") window.location.href = "dashboard.html";
       else if (role === "seller") window.location.href = "seller-dashboard.html";
       else if (role === "employee" || role === "manager") window.location.href = "worker-dashboard.html";

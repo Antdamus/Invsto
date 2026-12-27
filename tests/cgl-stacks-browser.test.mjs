@@ -1,0 +1,230 @@
+import {before,after,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {chromium,webkit,expect} from '@playwright/test';
+import {testStore} from './cgl-stacks-fixture.mjs';
+
+const root=new URL('../',import.meta.url);
+const webkitMode=process.env.INVSTO_ITEM_BROWSER==='webkit';
+let store,browser;
+const pages=new Set(),errors=[];
+const fixture=process.env.CGL_TEST_PHOTO;
+const shot=async(page,name)=>{
+  if(process.env.CGL_SCREENSHOTS)await page.screenshot({path:process.env.CGL_SCREENSHOTS+'/'+name+'.png',fullPage:true});
+};
+before(async()=>{
+  store=await testStore();
+  browser=await (webkitMode?webkit:chromium).launch();
+});
+after(async()=>{
+  await browser?.close();await store?.db.close();
+  assert.deepEqual(errors,[]);
+});
+
+async function open(width,actor=store.ann,signIn=false){
+  const page=await browser.newPage({viewport:{width,height:844},isMobile:width<600,hasTouch:width<600});
+  pages.add(page);
+  page.setDefaultTimeout(7000);
+  page.on('pageerror',err=>errors.push(err.message));
+  page.on('close',()=>pages.delete(page));
+  await page.exposeFunction('storeRequest',async (name,args)=>{
+    try{
+      if(name==='headers')return {data:await store.act(actor,'select * from cgl_stack_sessions order by updated_at desc')};
+      if(name==='read_cgl_stacks')return {data:await store.read(args._session,actor)};
+      assert.equal(name,'change_cgl_stack');
+      const data=await store.change(args,actor);
+      for(const p of pages) void p.evaluate(()=>window.notifyStacks?.()).catch(()=>{});
+      return {data};
+    }catch(e){return {error:{message:e.message}};}
+  });
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.protocol==='blob:')return route.continue();
+    if(url.hostname==='cdn.jsdelivr.net'||url.pathname==='/initSupabase.js'){
+      return route.fulfill({contentType:'text/javascript',body:''});
+    }
+    if(url.hostname!=='stacks.test')return route.abort();
+    if(url.pathname==='/close.jpg'&&fixture)return route.fulfill({path:fixture});
+    const file=url.pathname.slice(1);
+    if(!file.startsWith('cgl-')&&!file.startsWith('vendor/cgl-ocr/')&&!['index.html','auth.js'].includes(file))return route.abort();
+    await route.fulfill({path:new URL(file,root).pathname.replace(/^\/([A-Z]:)/,'$1')});
+  });
+  await page.addInitScript(({actor,role,signIn})=>{
+    const session={user:{id:actor}};
+    window.supabase={
+      auth:{
+        getSession:async()=>({data:{session:signIn&&!sessionStorage.signedIn?null:session}}),
+        signInWithPassword:async()=>{sessionStorage.signedIn='1';return {data:{session}};},
+        onAuthStateChange:()=>{}
+      },
+      from(table){
+        return {select(){return this;},eq(){return this;},maybeSingle:async()=>({data:{role,active:true}}),
+          order:()=>window.storeRequest('headers')};
+      },
+      rpc:(name,args)=>window.storeRequest(name,args),
+      channel(){return {on(type,filter,cb){
+        if(type==='postgres_changes'&&filter.table==='cgl_stack_sessions')window.notifyStacks=cb;
+        return this;
+      },subscribe(cb){cb('SUBSCRIBED');return this;}};},
+      removeChannel:()=>{}
+    };
+  },{actor,role:actor===store.ann?'seller':'employee',signIn});
+  await page.goto('https://stacks.test/cgl-stacks.html'+(signIn?'?session='+signIn:''));
+  if(signIn){
+    await page.fill('#email','seller@example.test');await page.fill('#password','test-password');
+    await page.click('#login-submit');
+  }
+  await expect(page.locator('#new-session')).toBeEnabled();
+  return page;
+}
+async function create(page,name,height){
+  await page.locator('#new-session').click();
+  await page.fill('#name',name);await page.fill('#height',String(height));
+  await page.click('#save-session');
+  await expect(page.locator('#title')).toHaveText(name);
+}
+async function add(page,serial){
+  await page.fill('#serial',serial);await page.click('#add');
+  await expect(page.locator('#list .entry strong').first()).toHaveText(serial);
+}
+async function confirm(page,id){
+  await page.click(id);await page.click('#yes');
+}
+async function fits(page){
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+}
+test('two employees, real SQL with simulated realtime, correct reindex, rebuild through refresh, archive and new session',async()=>{
+  const phone=await open(390),desk=await open(1280,store.bill);
+  await expect(phone.locator('#back')).toHaveAttribute('href','seller-dashboard.html');
+  await expect(desk.locator('#back')).toHaveAttribute('href','worker-dashboard.html');
+  await shot(phone,'empty');
+  await create(phone,'Sunday watch sale',4);
+  await expect(desk.locator('#title')).toHaveText('Sunday watch sale',{timeout:3500});
+  await add(phone,'X01001');
+  await phone.click('#new-stack');await expect(phone.locator('#pile-title')).toContainText('Stack 2');
+  await add(phone,'X01002');
+  await phone.click('#new-stack');await expect(phone.locator('#pile-title')).toContainText('Stack 3');
+  for(const s of ['4072000001AX','4072000002DY','4072000003CX','4072000004BX'])await add(phone,s);
+  await expect(phone.locator('#next')).toBeVisible();
+  await expect(desk.locator('#stats')).toContainText('6 certificates',{timeout:3000});
+  await desk.fill('#find','0002dy');
+  await expect(desk.locator('#results')).toContainText('Stack 3 · Position 3');
+  await desk.locator('#results button').click();
+  await expect(desk.locator('#confirm-title')).toHaveText('Stack 3 · Position 3');
+  await desk.click('#yes');
+  await expect(phone.locator('#list .entry')).toHaveCount(3,{timeout:3000});
+  await expect(phone.locator('#list .entry:nth-child(3) strong')).toHaveText('4072000001AX');
+  await expect(phone.locator('#latest')).toContainText('Bill');
+  await shot(desk,'desktop');await shot(phone,'phone');await fits(phone);
+  await phone.click('#undo');await expect(phone.locator('#confirm-text')).toContainText('back at position 3');
+  await phone.click('#yes');await expect(phone.locator('#list .entry')).toHaveCount(4);
+  await confirm(phone,'#rebuild');await expect(phone.locator('#rebuild-bar')).toBeVisible();
+  await add(phone,'4072000001AX');
+  await phone.reload();await expect(phone.locator('#rebuild-bar')).toBeVisible();
+  await expect(phone.locator('#list .entry')).toHaveCount(1);
+  await add(phone,'4072000002DY');
+  await phone.click('#finish');await expect(phone.locator('#changes')).toContainText('4072000003CX');
+  await phone.click('#yes');await expect(phone.locator('#rebuild-bar')).toBeHidden();
+  await phone.fill('#serial','4072000001AX');await phone.click('#add');
+  await expect(phone.locator('#feedback')).toContainText('already in stack 3');
+  await phone.fill('#serial','X01002');await phone.click('#add');
+  await expect(phone.locator('#feedback')).toContainText('already in stack 2');
+  await phone.setViewportSize({width:320,height:640});await fits(phone);
+  await confirm(phone,'#archive');await expect(phone.locator('#scanner')).toBeHidden();
+  await expect(desk.locator('#archive')).toHaveText('Reopen session');
+  await create(phone,'Fresh pile',10);
+  await expect(phone.locator('#sessions option')).toHaveCount(2);
+  await expect(phone.locator('#list .entry')).toHaveCount(0);
+  await phone.close();await desk.close();
+});
+
+test('stale pull dialog is rejected after another user changes the stack',async()=>{
+  const a=await open(375),b=await open(1024,store.bill);
+  await create(a,'Two pickers',5);await add(a,'B12345');
+  await b.locator('#sessions').selectOption(await a.locator('#sessions').inputValue());
+  await expect(b.locator('#list .entry')).toHaveCount(1);
+  await a.click('[data-pull="B12345"]');
+  await add(b,'C12345');
+  await a.click('#yes');
+  await expect(a.locator('#banner')).toContainText('Stack changed');
+  await expect(a.locator('#list .entry')).toHaveCount(2);
+  await a.close();await b.close();
+});
+
+test('camera permission failure leaves manual scanning available',async()=>{
+  const p=await open(360);await create(p,'Camera access',8);
+  await p.evaluate(()=>Object.defineProperty(navigator,'mediaDevices',{value:{
+    getUserMedia:async()=>{throw new DOMException('Blocked','NotAllowedError');}
+  }}));
+  await p.click('#camera');await expect(p.locator('#feedback')).toContainText('Allow camera');
+  await add(p,'C960310');await fits(p);await p.close();
+});
+
+test('opening a shared phone link returns to its session through sign-in',async()=>{
+  const page=await open(390);await create(page,'Shared by link',8);
+  const id=await page.locator('#sessions').inputValue();
+  await create(page,'A different session',10);
+  const other=await open(390,store.bill,id);
+  await expect(other.locator('#title')).toHaveText('Shared by link');
+  await page.close();await other.close();
+});
+
+test('real browser OCR of a printed serial on a simulated rear-camera stream, duplicate hold and camera stop',{skip:webkitMode},async()=>{
+  const p=await open(390);await create(p,'Close-up test',2);
+  const expected=fixture?process.env.CGL_TEST_SERIAL:'4072000012DY';
+  assert.ok(expected,'Set CGL_TEST_SERIAL alongside CGL_TEST_PHOTO');
+  await p.evaluate(async usePhoto=>{
+    const canvas=document.createElement('canvas');canvas.width=960;canvas.height=1280;
+    const g=canvas.getContext('2d');
+    window.printTest=serial=>{
+      g.fillStyle='#f4f1e3';g.fillRect(0,0,960,1280);g.fillStyle='#161618';g.font='bold 35px Arial';
+      g.fillText('ORIGINAL SUISSE',130,600);g.fillText('MOVEMENT. SERIAL : '+serial,130,657);
+      g.fillText('Natural Diamonds',130,710);
+    };
+    if(usePhoto){
+      const img=new Image();img.src='/close.jpg';await img.decode();
+      g.imageSmoothingQuality='high';g.drawImage(img,0,0,960,1280);
+    }else window.printTest('4072000012DY');
+    const frame=g.getImageData(0,0,960,1280);
+    window.feed=canvas.captureStream(10);
+    g.putImageData(frame,0,0);
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async constraints=>{
+      if(constraints.video.facingMode.ideal!=='environment'||constraints.audio!==false)throw Error('Unexpected camera');
+      return window.feed;
+    }});
+  },!!fixture);
+  await p.click('#camera');
+  await expect(p.locator('#list .entry strong').first()).toHaveText(expected,{timeout:18000});
+  await expect(p.locator('#reading')).toContainText('next certificate',{timeout:10000});
+  await expect(p.locator('#list .entry')).toHaveCount(1);
+  await shot(p,'camera');await fits(p);
+  await p.evaluate(()=>window.printTest('4072000034AX'));
+  await expect(p.locator('#list .entry strong').first()).toHaveText('4072000034AX',{timeout:15000});
+  await expect(p.locator('#reading')).toContainText('Stack full');
+  await p.click('#next');
+  await expect(p.locator('#scan-title')).toContainText('stack 2');
+  await expect(p.locator('#reading')).toContainText('next certificate',{timeout:10000});
+  await expect(p.locator('#list .entry')).toHaveCount(0);
+  await p.evaluate(()=>window.printTest('4072000017DY'));
+  await expect(p.locator('#list .entry strong').first()).toHaveText('4072000017DY',{timeout:15000});
+  await p.click('#camera');
+  await expect(p.locator('#viewfinder')).toBeHidden();
+  assert.equal(await p.evaluate(()=>window.feed.getTracks()[0].readyState),'ended');
+  await p.close();
+});
+
+test('choose a single close-up and check before adding it',async()=>{
+  const p=await open(390);await create(p,'Single photo',10);
+  const image=fixture?await readFile(fixture):Buffer.from(await p.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=1000;canvas.height=640;
+    const g=canvas.getContext('2d');g.fillStyle='white';g.fillRect(0,0,1000,640);
+    g.fillStyle='black';g.font='32px Arial';g.fillText('MOVEMENT. SERIAL : 4072000012DY',148,326);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }),'base64');
+  await p.locator('#photo').setInputFiles({name:fixture?'close.jpg':'sample.png',mimeType:fixture?'image/jpeg':'image/png',buffer:image});
+  await expect(p.locator('#feedback')).not.toContainText('Reading photo',{timeout:30000});
+  await expect(p.locator('#serial'),await p.locator('#feedback').innerText()).toHaveValue(fixture?process.env.CGL_TEST_SERIAL:'4072000012DY');
+  await expect(p.locator('#list .entry')).toHaveCount(0);
+  await p.click('#add');await expect(p.locator('#list .entry')).toHaveCount(1);
+  await p.close();
+});

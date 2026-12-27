@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#153d35">
+  <meta name="referrer" content="no-referrer">
+  <title>CGL Stacks · Invsto</title>
+  <link rel="stylesheet" href="cgl-stacks.css">
+</head>
+<body>
+  <header class="top"><div class="wrap row">
+    <a href="index.html" id="back" aria-label="Back to dashboard"><span aria-hidden="true">‹</span> Invsto</a>
+    <span class="brand">CGL Stacks</span>
+    <button id="sync" type="button" title="Refresh shared sessions"><span class="dot"></span><span id="sync-label">Connecting</span></button>
+  </div></header>
+  <main class="wrap">
+    <div id="banner" role="alert" hidden></div>
+    <div class="sessions row">
+      <label class="grow">Shared sessions
+        <select id="sessions" disabled><option>Loading sessions…</option></select>
+      </label>
+      <button id="new-session" class="dark" disabled>+ New session</button>
+    </div>
+    <section id="welcome" hidden>
+      <svg viewBox="0 0 180 132" fill="none" aria-hidden="true">
+        <g stroke="#215b4b" stroke-width="1.8" stroke-linejoin="round">
+          <path fill="#bed9cc" d="M12 80 87 45l81 32-76 42z"/>
+          <path fill="#d6e8de" d="M12 64 87 29l81 32-76 42z"/>
+          <path fill="#fff" d="M12 48 87 13l81 32-76 42z"/>
+          <path stroke="#9fbdb2" stroke-width="3" d="m53 47 36-17m-24 23 49-23M79 59l47-23"/>
+        </g>
+        <circle cx="113" cy="57" r="9" fill="#dfb76d"/>
+      </svg>
+      <h1>Start your first stack</h1>
+      <p>Name a session and choose how many certificates go in each pile. Everyone signed in to Invsto can pick up where you left off.</p>
+      <button id="first" class="dark">Create session</button>
+    </section>
+    <section id="workspace" hidden>
+      <div class="session-head row">
+        <div class="grow"><h1 id="title"></h1><p id="stats"></p></div>
+        <button id="archive" class="quiet">Close session</button>
+      </div>
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input id="find" type="search" aria-label="Find a watch serial across this session" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Find a watch serial or its last digits">
+      </label>
+      <section id="results" hidden aria-label="Serial search results"></section>
+      <div id="board">
+        <div class="tabs row">
+          <nav class="grow" id="stacks" aria-label="Select a stack"></nav>
+          <select class="grow" id="mobile-stack" aria-label="Select a stack"></select>
+          <button id="new-stack">+ Stack</button>
+        </div>
+        <div id="rebuild-bar" class="row" hidden>
+          <div class="grow"><strong id="rebuild-title"></strong><p id="rebuild-info"></p></div>
+          <button id="cancel-rebuild">Cancel rebuild</button><button class="dark" id="finish">Review &amp; replace</button>
+        </div>
+        <div class="workgrid">
+          <section class="panel" id="scanner">
+            <div class="row"><h2 class="grow" id="scan-title">Add to stack</h2><span id="remaining"></span></div>
+            <p id="hint">Aim at the printed <strong> SERIAL </strong> line. After each save, place the card on top.</p>
+            <div id="viewfinder" hidden>
+              <video id="capture" playsinline muted autoplay aria-label="Serial camera"></video>
+              <div id="guide"></div><span id="reading" role="status"></span>
+              <button id="resume" hidden>Resume camera</button>
+            </div>
+            <div id="camera-row" class="row">
+              <button id="camera" class="dark grow" type="button" aria-pressed="false">Start camera</button>
+              <label class="file-control">Photo<input type="file" id="photo" accept="image/*" aria-label="Choose a close-up of one serial"></label>
+            </div>
+            <button id="next" class="dark" hidden>Start next stack</button>
+            <form id="manual">
+              <label for="serial">Watch serial</label>
+              <div class="row">
+                <input id="serial" class="grow" maxlength="48" placeholder="Enter or check serial" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                <button id="add" type="submit">Add</button>
+              </div>
+            </form>
+            <div id="feedback" role="status" aria-live="polite" hidden></div>
+          </section>
+          <section class="panel" id="pile">
+            <div class="row"><h2 class="grow" id="pile-title"></h2><strong class="count" id="count"></strong></div>
+            <progress id="fill" value="0" max="1" aria-label="Stack fill"></progress>
+            <p id="latest"></p>
+            <div class="row options"><button id="undo">Undo last change</button><button id="rebuild">Rebuild stack</button></div>
+            <div id="list"></div>
+            <details id="original" hidden><summary>Original stack</summary><div id="old-list"></div></details>
+          </section>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog id="create" aria-labelledby="create-title">
+    <form id="create-form">
+      <h2 id="create-title">New shared session</h2>
+      <p>Use one session for each sale or sorting area.</p>
+      <label>Session name<input id="name" required maxlength="80" placeholder="e.g. Sunday watch sale" autocomplete="off"></label>
+      <label>Certificates per stack<input id="height" type="number" min="1" max="500" required value="10" inputmode="numeric"></label>
+      <p>Position 1 is always the top card. Start a new pile when the stack is full.</p>
+      <div class="actions row"><button type="button" id="dismiss">Cancel</button><button class="dark" id="save-session" type="submit">Create session</button></div>
+    </form>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p><div id="changes"></div>
+    <div class="actions row"><button id="no">Go back</button><button class="dark" id="yes"></button></div>
+  </dialog>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="initSupabase.js"></script>
+  <script src="cgl-serial.js"></script>
+  <script src="cgl-camera.js"></script>
+  <script src="cgl-stacks.js"></script>
+</body>
+</html>
