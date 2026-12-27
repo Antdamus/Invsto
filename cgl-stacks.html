@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#153d35">
   <meta name="referrer" content="no-referrer">
   <title>CGL Stacks · Invsto</title>
-  <link rel="stylesheet" href="cgl-stacks.css?v=20261227-limit">
+  <link rel="stylesheet" href="cgl-stacks.css?v=20261227-repeat">
 </head>
 <body>
   <header class="top"><div class="wrap row">
@@ -67,6 +67,7 @@
           <section class="panel" id="scanner">
             <div class="row"><h2 class="grow" id="scan-title">Add to stack</h2><span id="remaining"></span></div>
             <p id="hint">Aim at the printed <strong> SERIAL </strong> line. After each save, place the card on top.</p>
+            <button id="next" class="dark" hidden>Start next stack</button>
             <div id="viewfinder" hidden>
               <video id="capture" playsinline muted autoplay aria-label="Serial camera"></video>
               <div id="guide"></div><span id="reading" role="status"></span>
@@ -76,7 +77,7 @@
               <button id="camera" class="dark grow" type="button" aria-pressed="false">Start camera</button>
               <label class="file-control">Photo<input type="file" id="photo" accept="image/*" aria-label="Choose a close-up of one serial"></label>
             </div>
-            <button id="next" class="dark" hidden>Start next stack</button>
+            <button id="again" type="button" hidden></button>
             <form id="manual">
               <label for="serial">Watch serial</label>
               <div class="row">
@@ -123,10 +124,23 @@
     <p id="confirm-text"></p><div id="changes"></div>
     <div class="actions row"><button id="no">Go back</button><button class="dark" id="yes"></button></div>
   </dialog>
+  <dialog id="repeat" aria-labelledby="repeat-where" aria-describedby="repeat-info">
+    <form method="dialog">
+      <span class="repeat-label">Repeated serial</span>
+      <h2 id="repeat-where"></h2>
+      <strong id="repeat-value"></strong>
+      <p id="repeat-info"></p>
+      <p id="repeat-impact"></p>
+      <div class="actions row">
+        <button id="skip-copy" value="cancel" autofocus>Skip</button>
+        <button class="dark" id="place-copy" value="placed">I placed the copy</button>
+      </div>
+    </form>
+  </dialog>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="initSupabase.js"></script>
   <script src="cgl-serial.js"></script>
-  <script src="cgl-camera.js?v=20261227-limit"></script>
-  <script src="cgl-stacks.js?v=20261227-limit"></script>
+  <script src="cgl-camera.js?v=20261227-repeat"></script>
+  <script src="cgl-stacks.js?v=20261227-repeat"></script>
 </body>
 </html>

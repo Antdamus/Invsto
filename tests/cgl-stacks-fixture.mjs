@@ -14,6 +14,7 @@ export async function testStore() {
     grant usage on schema auth,public to authenticated;`);
   await db.exec(await readFile(new URL('../supabase/migrations/20261227232000_cgl_stacks.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../supabase/migrations/20261227234100_cgl_stack_limit.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../supabase/migrations/20261227235200_cgl_repeated_serials.sql',import.meta.url),'utf8'));
   const act = async (user, sql, params=[]) => db.transaction(async tx => {
     await tx.exec('set local role authenticated');
     await tx.query("select set_config('test.actor',$1,true)",[user]);

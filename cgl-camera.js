@@ -46,12 +46,13 @@
     const {data}=await worker.recognize(canvas,{}, {text:true,blocks:true});
     return CglSerial.candidate(data,canvas.width);
   }
-  function mount({onSerial,canScan,onFeedback}){
+  function mount({onSerial,canScan,full,onFeedback}){
     const el=id=>document.getElementById(id);
     const video=el('capture'), stage=el('viewfinder'), start=el('camera'), photo=el('photo');
     const message=(text,state='')=>{el('reading').textContent=text;stage.dataset.state=state;};
     let stream=null, engine=null, generation=0, timer=0, pass=0, pending=false, suspended=false;
-    let gate=CglSerial.tracker();
+    let gate=CglSerial.tracker(),blocked=false;
+    function hold(value){gate.accept(value);blocked=false;}
     const enabled=()=>stream!==null;
     function stop(){
       generation++;clearTimeout(timer);
@@ -61,7 +62,7 @@
       start.setAttribute('aria-pressed','false');
       pending=suspended=false;start.disabled=!canScan();photo.disabled=!canScan();
       el('camera-row').hidden=el('manual').hidden;
-      gate=CglSerial.tracker();
+      gate=CglSerial.tracker();blocked=false;
     }
     function problem(e){
       stop();
@@ -85,17 +86,23 @@
         const hit=await recognize(worker,frame(video,pass++));
         if (token!==generation||suspended) return;
         if (!canScan()) return later(token,250);
+        if(blocked&&!full())hold('');
         const state=gate.observe(hit);
-        if (state==='held') message('Move to the next certificate','saved');
-        if (state==='looking') message('Center SERIAL and the full number');
+        if (state==='held') message(full()?'Stack full · Scan a repeat or start a new stack':'Move to the next certificate',blocked?'':'saved');
+        if (state==='looking') message(full()?'Stack full · Scan a repeat or start a new stack':'Center SERIAL and the full number');
         if (state==='reading') message('Checking '+hit.value+'…','reading');
         if (state==='ready' || state==='review'){
-          gate.accept(hit.value);
-          message(state==='ready'?'Saving '+hit.value+'…':'Check '+hit.value,'reading');
+          hold(hit.value);
+          message('Checking '+hit.value+'…','reading');
           const saved=await onSerial(hit.value,state==='review');
           if (token!==generation) return;
           if (!saved){pause();return;}
-          message('Saved '+hit.value+(canScan()?' · Next certificate':' · Stack full'),'saved');
+          if(saved==='skipped'||saved==='full'){
+            blocked=saved==='full';
+            message(blocked?'Stack full · Start a new stack':'Skipped · Next certificate');
+            return later(token,600);
+          }
+          message((saved==='copy'?'Copy saved · ':'Saved ')+hit.value+(full()?' · Stack full':' · Next certificate'),'saved');
           navigator.vibrate?.(65);
           return later(token,600);
         }
@@ -173,11 +180,12 @@
     }
     function limitChanged(full){
       if(!stream)return;
-      el('resume').hidden=full||!suspended;
-      if(full)message('Stack full','saved');
-      else message(suspended?'Paused · Check the serial below':'Center SERIAL in the frame');
+      el('resume').hidden=!suspended;
+      if(suspended)message('Paused · Check the serial below');
+      else if(full)message('Stack full · Scan a repeat or start a new stack','saved');
+      else message('Center SERIAL in the frame');
     }
-    return {stop,pause,resume,update,enabled,limitChanged,active:()=>!!stream||pending};
+    return {stop,pause,resume,update,enabled,hold,limitChanged,active:()=>!!stream||pending};
   }
   window.CglCamera={mount,frame,reader,recognize};
 })();

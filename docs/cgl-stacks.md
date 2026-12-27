@@ -8,7 +8,15 @@ Open CGL Stacks in the Invsto menu. All active employees can open a session, inc
 4. Use the serial or a partial serial to search the selected session. Count down from the top. Check the certificate, take it out, then confirm the pull. Only cards below it in the same stack move up.
 5. Use Undo for the most recent scan, pull, or rebuild on a stack. For a mixed-up pile, choose Rebuild stack. Scan onto a fresh pile, review and replace it, or cancel to keep the original. The replacement draft survives a refresh. For a full restart, close the session and make a new one.
 
-To switch from 10 to 5 during a sale, tap **Change limit** under the session name, enter **5** and tap **Save limit**. This changes the limit for everyone in this session. Piles and rebuild drafts retain every card in order. A pile of seven shows 7 / 5 and is full. Start a fresh pile for the next scan, or keep pulling cards. Once there are fewer than five, you can add to that pile again.
+To switch from 10 to 5 during a sale, tap **Change limit** under the session name, enter **5** and tap **Save limit**. This changes the limit for everyone in this session. Piles and rebuild drafts retain every card in order. A pile of seven shows 7 / 5 and is full. Start a fresh pile for a new serial, or keep pulling cards. Once there are fewer than five, you can add new serials to that pile again.
+
+## Repeated serials
+
+Scan or enter the serial, even if the pile is full. For two identical serials in a row you can tap **Another copy** beneath the camera. A full serial search also offers **Add another copy**. Check the serial against both physical certificates.
+
+If Invsto shows Stack 3 · Position 3, find the third card counting from the top of stack 3. Slide the new certificate immediately above it, then tap **I placed the copy**. The copy takes position 3 and the previous card moves to position 4. Cards below move down one. A full stack may now show 6 / 5. Continue scanning in the stack you had selected. If it was an accidental rescan, tap **Skip**.
+
+Copies stay together, with the newest on top of the group. Search lists each physical position. Pull removes just the selected copy. Use **Undo copy** on the receiving stack to reverse its latest insertion. During a rebuild, add copies to the replacement pile after scanning the first matching card there.
 
 Two matching high-confidence reads can add automatically. Check any proposed serial against the card when the camera pauses. A single close-up always needs confirmation. Avoid glare, keep the whole identifier visible and check similar letters and digits. Photo and manual entry are available when the camera is blocked. Only the normalized serial is sent with a scan. Camera frames and selected photos stay on the device.
 

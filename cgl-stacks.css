@@ -61,6 +61,14 @@ button:disabled,.file-control:has(input:disabled),input:disabled{cursor:default;
 .file-control{position:relative;overflow:hidden;min-height:50px}
 .file-control input{position:absolute;inset:0;opacity:0;cursor:pointer}
 #manual label{margin-bottom:6px}
+#again,#repeat-search{margin-top:12px;min-height:44px;color:var(--accent);width:100%;overflow-wrap:anywhere}
+.repeat-label{display:block;font-size:13px;font-weight:700;color:var(--accent);margin-bottom:7px}
+#repeat-value{display:block;font:600 20px/1.4 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;margin-top:12px}
+#repeat-info{color:var(--ink);font-size:16px}
+#repeat-impact{background:var(--tint);color:var(--deep);padding:12px;border-radius:10px}
+#repeat-impact.error{background:#fff0e7;color:var(--warn)}
+#repeat .actions{justify-content:space-between}
+#repeat button{min-height:46px}
 #serial{text-transform:uppercase}
 #serial::placeholder{text-transform:none}
 #add{background:var(--tint);color:#164d40}

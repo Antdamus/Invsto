@@ -3,7 +3,7 @@
   const $=id=>document.getElementById(id);
   const {normalize,valid}=CglSerial;
   const actions={
-    create:'Created session',new_stack:'Started stack',add:'Added',pull:'Pulled',
+    create:'Created session',new_stack:'Started stack',add:'Added',pull:'Pulled',insert_repeat:'Added copy of',
     rebuild:'Started rebuild',cancel_rebuild:'Cancelled rebuild',
     finish_rebuild:'Replaced stack',undo:'Undid last change'
   };
@@ -13,7 +13,10 @@
   const current=()=>state.session?.stacks.find(s=>s.number===state.number);
   const cards=stack=>stack.draft??stack.serials;
   const canEdit=()=>state.ready&&!state.busy&&!!current()&&!state.session.closed;
-  const canScan=()=>canEdit()&&cards(current()).length<state.session.capacity&&!$('board').hidden&&!$('resize').open;
+  const full=()=>!!current()&&cards(current()).length>=state.session.capacity;
+  // A full pile still needs its reader to locate repeat certificates.
+  const canScan=()=>canEdit()&&!$('board').hidden&&!$('resize').open&&!$('repeat').open;
+  let placement=null;
   const text=(id,value)=>{$(id).textContent=value;};
   function node(tag,content,cls){
     const result=document.createElement(tag);
@@ -42,7 +45,9 @@
     $('edit-limit').disabled=$('save-limit').disabled=!canEdit();
     if(current()){
       const edit=canEdit(),scan=canScan();
-      for(const id of ['serial','add'])$(id).disabled=!scan;
+      for(const id of ['serial','add','again'])$(id).disabled=!scan;
+      if($('repeat-search'))$('repeat-search').disabled=!edit;
+      if(placement)checkPlacement();
       for(const id of ['new-stack','undo','rebuild','next','cancel-rebuild'])$(id).disabled=!edit;
       $('finish').disabled=!edit||!current().draft?.length;
       document.querySelectorAll('[data-pull]').forEach(b=>b.disabled=!edit);
@@ -103,9 +108,13 @@
     if(mode==='search'){
       info.append(node('small',location+(s.draft?' · Rebuilding':'')+(i===0?' · Top':'')));
     }else if(i===0)info.append(node('small','Top of stack'));
+    const pile=mode==='list'?cards(s):s.serials;
+    const first=pile.indexOf(serial),last=pile.lastIndexOf(serial);
+    if(first!==last)info.append(node('small','Copy '+(i-first+1)+' of '+(last-first+1)));
     if(!state.session.closed && !s.draft && mode!=='old'){
       const pull=node('button','Pull');
       pull.dataset.pull=serial;
+      pull.dataset.position=String(i+1);
       pull.setAttribute('aria-label','Pull '+serial+' from '+location);
       pull.onclick=()=>askPull(s,serial,i);
       el.append(pull);
@@ -126,6 +135,13 @@
     out.append(node('h2',hits.length===1?'1 certificate':hits.length+' certificates'));
     if(!hits.length)out.append(node('p','No match in this session. Check the serial or try another session.'));
     else out.append(...hits);
+    const exact=state.session.stacks.find(s=>!s.draft&&s.serials.includes(q));
+    if(exact&&!state.session.closed){
+      const button=node('button','Add another copy of '+q);
+      button.id='repeat-search';
+      button.onclick=()=>confirmCopy(exact,q,true);
+      out.append(button);
+    }
     if(state.session.stacks.some(s=>s.draft))out.append(node('p','Rebuilding stacks show original positions until the replacement is confirmed.'));
   }
   function render(){
@@ -153,22 +169,26 @@
     $('original').hidden=!rebuilding;
     text('rebuild-title','Rebuilding stack '+s.number);
     text('rebuild-info','Place each card on top of a fresh pile as you scan. The original '+s.serials.length+' positions are protected.');
-    text('scan-title',rebuilding?'Rebuild stack '+s.number:'Add to stack '+s.number);
+    text('scan-title',rebuilding?'Rebuild stack '+s.number:free?'Add to stack '+s.number:'Stack '+s.number);
     text('remaining',free?free+' open':'Full');
-    text('hint',free?'Center the printed SERIAL line. After each save, place the card on top.':
-      rebuilding?'Replacement full. Check the order before saving.':
-      items.length>session.capacity?'All '+items.length+' cards stay in place. Start a new pile for the next card.':
-      'This stack is full. Set it aside and start a fresh pile.');
+    text('hint',free?'Center the printed SERIAL line. Place new serials on top. For repeats, follow the placement instructions.':
+      rebuilding?'Full. You can still scan repeated serials or review the replacement.':
+      'Scan or enter a repeated serial here. Start a new stack for a new serial.');
     $('next').hidden=free>0||rebuilding;
     text('next','Start stack '+(quantity+1));
-    $('manual').hidden=!free;
-    $('camera-row').hidden=!free&&!camera.enabled();
+    text('add',free?'Add':'Check');
+    const again=$('again');
+    again.hidden=!['add','insert_repeat'].includes(s.last)||!items.includes(s.last_serial);
+    if(!again.hidden){
+      again.textContent='+ Another copy of '+s.last_serial;
+      again.onclick=()=>confirmCopy(s,s.last_serial);
+    }
     text('pile-title',(rebuilding?'New order':'Stack '+s.number)+' · top first');
     text('count',items.length+' / '+session.capacity);
     $('fill').max=session.capacity;$('fill').value=Math.min(items.length,session.capacity);
     text('latest',[actions[s.last],s.last_serial,'·',s.by].filter(Boolean).join(' '));
-    $('undo').hidden=session.closed||!['add','pull','cancel_rebuild','finish_rebuild'].includes(s.last);
-    text('undo',s.last==='pull'?'Undo pull':s.last==='add'?'Undo last scan':'Undo rebuild');
+    $('undo').hidden=session.closed||!['add','insert_repeat','pull','cancel_rebuild','finish_rebuild'].includes(s.last);
+    text('undo',s.last==='pull'?'Undo pull':s.last==='insert_repeat'?'Undo copy':s.last==='add'?'Undo last scan':'Undo rebuild');
     $('rebuild').hidden=session.closed||rebuilding||!items.length;
     const list=$('list');
     list.replaceChildren(...items.map((v,i)=>entry(s,v,i,'list')));
@@ -200,7 +220,7 @@
     history.replaceState(null,'',url);
     render();
     if(resized){
-      camera.limitChanged(cards(current()).length>=snapshot.capacity);
+      camera.limitChanged(full());
       if(!snapshot.closed&&prior?.revision===current().revision&&!$('serial').value){
         feedback('Limit updated to '+snapshot.capacity+' per stack. Card positions are unchanged.');
       }
@@ -296,28 +316,101 @@
       if(ok)feedback('Pulled '+value+'. Stack '+s.number+' is up to date.');
     });
   }
+  function checkPlacement(){
+    const {session,stack,serial,index}=placement;
+    const live=state.session?.stacks.find(t=>t.number===stack.number);
+    const stale=session!==state.session?.id||state.session.closed||!live||
+      live.revision!==stack.revision||cards(live).indexOf(serial)!==index;
+    const after=cards(stack).length+1,limit=state.session?.capacity;
+    const ready=canEdit()&&!stale;
+    $('place-copy').disabled=!ready;
+    const note=stale?'Stack changed. Skip and find the serial again. If you already placed the new card, take it back out.':
+      !state.ready?'Sync paused. Wait for a connection before placing this card.':
+      'The existing card moves to position '+(index+2)+'. Stack '+stack.number+' will hold '+after+' / '+limit+
+      (after>limit?'. Repeated serials can go over the limit.':'.');
+    message('repeat-impact',note,!ready);
+    return ready;
+  }
+  async function confirmCopy(stack,serial,fromSearch=false){
+    if(!canEdit()||placement)return false;
+    if(camera.active()&&!camera.enabled())camera.stop();
+    const index=cards(stack).indexOf(serial);
+    if(index===-1)return false;
+    const dialog=$('repeat'),where='Stack '+stack.number+' · Position '+(index+1);
+    placement={session:state.session.id,stack,serial,index};
+    text('repeat-where',where+(stack.draft?' · Rebuild':''));
+    text('repeat-value',serial);
+    text('repeat-info','Count from the top. Place the new certificate directly above the matching card at position '+
+      (index+1)+'. If you scanned the same card twice, tap Skip.');
+    dialog.returnValue='cancel';
+    checkPlacement();
+    await new Promise(resolve=>{
+      dialog.addEventListener('close',resolve,{once:true});
+      dialog.showModal();
+    });
+    const insert=dialog.returnValue==='placed'&&checkPlacement();
+    placement=null;
+    if(!insert){
+      if(!fromSearch)feedback('Skipped '+serial+'. No copy added.');
+      controls();
+      return 'skipped';
+    }
+    const ok=await change('insert_repeat',{...target(stack),_serial:serial,_position:index+1},
+      fromSearch?{reset:true,number:stack.number}:{});
+    if(!ok){
+      banner($('banner').textContent+' Check the saved order against the pile before continuing.');
+      return false;
+    }
+    $('serial').value='';
+    camera.hold(serial);
+    feedback('✓ Copy saved · '+serial+' · '+where+'.'+
+      (state.number!==stack.number?' Continue scanning into stack '+state.number+'.':''));
+    return 'copy';
+  }
   async function add(raw,review=false){
     if(!canScan())return false;
     const value=normalize(raw),s=current();
     if(!valid(value)){feedback('Check the watch serial. The 16-digit CGL report number is a separate field.',true);return false;}
-    for(const t of state.session.stacks){
-      const index=cards(t).indexOf(value);
-      if(index>=0||(t!==s&&t.serials.includes(value))){
-        feedback(value+' is already in stack '+t.number+(index>=0?' at position '+(index+1):' in the original order')+'. No card added.',true);
-        return false;
-      }
-    }
+    const match=state.session.stacks.find(t=>cards(t).includes(value)||(t!==s&&t.serials.includes(value)));
     if(review){
       $('serial').value=value;
-      feedback('Check '+value+' against the print. Correct it if needed, then tap Add.',true);
+      const possible=match&&cards(match).includes(value)?
+        'Possible repeat in stack '+match.number+', position '+(cards(match).indexOf(value)+1)+'. ':'';
+      feedback(possible+'Check '+value+' against the print. Correct it if needed, then tap '+$('add').textContent+'.',true);
       return false;
+    }
+    if(match){
+      if(match.draft&&match!==s){
+        feedback(value+' is in stack '+match.number+', which is being rebuilt. Finish that rebuild or select its replacement pile first.',true);
+        return false;
+      }
+      return confirmCopy(match,value);
+    }
+    // An overfull rebuild can still restore an original displaced by a repeat.
+    const restoring=s.draft&&s.serials.includes(value)&&s.draft.length<s.serials.length&&
+      new Set(s.draft).size<state.session.capacity;
+    if(full()&&!restoring){
+      feedback(value+' is a new serial. Stack '+s.number+' is full. '+
+        (s.draft?'Check the rebuild before adding more cards.':'Start a new stack and scan it again.'),true);
+      return 'full';
     }
     const ok=await change('add',{...target(s),_serial:value});
     if(ok){
       $('serial').value='';
+      camera.hold(value);
       feedback('✓ Saved '+value+' · Stack '+s.number+', position 1');
     }else $('serial').value=value;
     return ok;
+  }
+  function unmatched(source,other){
+    const counts=new Map();
+    for(const serial of other)counts.set(serial,(counts.get(serial)||0)+1);
+    return source.filter(serial=>{
+      const left=counts.get(serial)||0;
+      if(left===0)return true;
+      counts.set(serial,left-1);
+      return false;
+    });
   }
   function rebuildAction(op){
     const s=current();
@@ -329,8 +422,8 @@
     }else if(op==='finish_rebuild'){
       title='Replace stack '+s.number+'?';action='Replace stack';
       description='Check all '+s.draft.length+' positions against the physical pile, starting at the top.';
-      const missing=s.serials.filter(v=>!s.draft.includes(v));
-      const added=s.draft.filter(v=>!s.serials.includes(v));
+      const missing=unmatched(s.serials,s.draft);
+      const added=unmatched(s.draft,s.serials);
       if(missing.length)details.push('Removed · '+missing.join(', '));
       if(added.length)details.push('Added · '+added.join(', '));
       if(!details.length)details.push('Same certificates · '+s.draft.length+' scanned');
@@ -340,6 +433,7 @@
     }else{
       title='Undo the last change to stack '+s.number+'?';action='Undo change';
       description=s.last==='pull'?'Put '+s.last_serial+' back at position '+s.last_position+', counting from the top, before confirming.':
+        s.last==='insert_repeat'?'Remove only the new copy of '+s.last_serial+' at position '+s.last_position+', counting from the top.':
         s.last==='add'?'Remove '+s.last_serial+' from the top before confirming.':
         s.last==='finish_rebuild'?'Restore the original stack order for everyone.':'Resume the cancelled rebuild.';
     }
@@ -382,7 +476,7 @@
     field.select();
   }
   function wire(){
-    camera=CglCamera.mount({onSerial:add,canScan,onFeedback:feedback});
+    camera=CglCamera.mount({onSerial:add,canScan,full,onFeedback:feedback});
     $('sessions').onchange=e=>switchSession(e.target.value);
     $('new-session').onclick=$('first').onclick=()=>{
       camera.stop();$('create-form').reset();$('create').showModal();
@@ -408,7 +502,8 @@
     $('new-stack').onclick=$('next').onclick=newStack;
     $('manual').onsubmit=async e=>{
       e.preventDefault();
-      if(await add($('serial').value)){
+      const result=await add($('serial').value);
+      if(result&&result!=='full'){
         if(camera.enabled())camera.resume();else if(canScan())$('serial').focus();
       }
     };
