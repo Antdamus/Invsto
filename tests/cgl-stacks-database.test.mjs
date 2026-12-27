@@ -26,6 +26,7 @@ test('active team can share a session, unauthenticated and inactive actors canno
     assert.deepEqual(await act(actor,'select * from cgl_stack_sessions'),[]);
     await assert.rejects(read(session,actor),/active Invsto/);
     await assert.rejects(cmd('new_stack',1,{},actor),/active Invsto/);
+    await assert.rejects(store.resize({_session:session,_request:randomUUID(),_previous_capacity:4,_capacity:5},actor),/active Invsto/);
   }
   await db.query('update employees set active=true where user_id=$1',[bill]);
 });
@@ -86,4 +87,33 @@ test('two competing edits cannot both succeed, undo cannot resurrect a duplicate
   assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
   await cmd('new_stack',3);await scan('A100',1,2);
   await assert.rejects(cmd('undo',3),/already in stack 2/);
+});
+
+test('adjusting the shared limit preserves piles, drafts and undo even above the new limit',async()=>{
+  const resize=(_previous_capacity,_capacity,_request=randomUUID())=>store.resize({
+    _session:session,_request,_previous_capacity,_capacity
+  },store.bill);
+  for(const n of [0,-1,501,null])await assert.rejects(resize(4,n),/1 to 500/);
+  for(let i=1;i<=4;i++)await scan('AX00'+i,i);
+  await cmd('new_stack',5);
+  await scan('BY001',1,2);
+  await cmd('rebuild',2,{_stack:2});
+  await scan('BY001',3,2);await scan('BY002',4,2);
+  const before=await store.read(session),request=randomUUID();
+  const result=await resize(4,1,request);
+  assert.equal(result.capacity,1);
+  assert.equal(result.revision,before.revision+1);
+  assert.deepEqual(result.stacks,before.stacks);
+  assert.deepEqual(await resize(4,1,request),result);
+  assert.deepEqual(await resize(1,1),result);
+  await assert.rejects(resize(4,8),/Someone changed/);
+  await assert.rejects(scan('AX005',5),/full/);
+  await assert.rejects(scan('BY003',5,2),/full/);
+  await cmd('pull',5,{_serial:'AX002',_position:3});
+  assert.equal((await cmd('undo',6)).stacks[0].serials[2],'AX002');
+  await resize(1,5);
+  assert.equal((await scan('AX005',7)).stacks[0].serials.length,5);
+  const cancelled=await cmd('cancel_rebuild',5,{_stack:2});
+  await cmd('close',cancelled.revision);
+  await assert.rejects(resize(5,10),/Reopen/);
 });

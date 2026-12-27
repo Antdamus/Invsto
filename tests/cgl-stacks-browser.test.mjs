@@ -31,8 +31,8 @@ async function open(width,actor=store.ann,signIn=false){
     try{
       if(name==='headers')return {data:await store.act(actor,'select * from cgl_stack_sessions order by updated_at desc')};
       if(name==='read_cgl_stacks')return {data:await store.read(args._session,actor)};
-      assert.equal(name,'change_cgl_stack');
-      const data=await store.change(args,actor);
+      assert.ok(['change_cgl_stack','set_cgl_stack_limit'].includes(name));
+      const data=await (name==='set_cgl_stack_limit'?store.resize:store.change)(args,actor);
       for(const p of pages) void p.evaluate(()=>window.notifyStacks?.()).catch(()=>{});
       return {data};
     }catch(e){return {error:{message:e.message}};}
@@ -86,6 +86,12 @@ async function create(page,name,height){
 async function add(page,serial){
   await page.fill('#serial',serial);await page.click('#add');
   await expect(page.locator('#list .entry strong').first()).toHaveText(serial);
+}
+async function setLimit(page,n){
+  await page.click('#edit-limit');
+  await page.fill('#limit-value',String(n));
+  await page.click('#save-limit');
+  await expect(page.locator('#stats')).toContainText('Limit '+n+' per stack');
 }
 async function confirm(page,id){
   await page.click(id);await page.click('#yes');
@@ -151,6 +157,35 @@ test('stale pull dialog is rejected after another user changes the stack',async(
   await a.close();await b.close();
 });
 
+test('change 10 to 5 mid-session across users, preserve all positions and use the new limit on new piles',async()=>{
+  const phone=await open(390),desk=await open(1200,store.bill);
+  await create(phone,'Resize in progress',10);
+  await desk.locator('#sessions').selectOption(await phone.locator('#sessions').inputValue());
+  for(let i=1;i<=7;i++)await add(phone,'T0000'+i);
+  await phone.click('#edit-limit');await expect(phone.locator('#limit-value')).toHaveValue('10');
+  await phone.fill('#limit-value','0');await phone.click('#save-limit');
+  await expect(phone.locator('#resize')).toBeVisible();await phone.click('#cancel-limit');
+  await expect(phone.locator('#stats')).toContainText('Limit 10');
+  await phone.click('#edit-limit');await phone.fill('#limit-value','5');
+  await expect(phone.locator('#limit-preview')).toHaveText('Stack 1 · 7 / 5 · Full');
+  await shot(phone,'limit');await phone.click('#save-limit');
+  await expect(desk.locator('#stats')).toContainText('Limit 5');
+  await expect(desk.locator('#manual')).toBeHidden();
+  await expect(phone.locator('#count')).toHaveText('7 / 5');
+  await expect(phone.locator('#next')).toBeVisible();await shot(phone,'full-pile');
+  await desk.fill('#find','T00005');await expect(desk.locator('#results')).toContainText('Stack 1 · Position 3');
+  await phone.reload();await expect(phone.locator('#count')).toHaveText('7 / 5');
+  await phone.click('#next');await expect(phone.locator('#count')).toHaveText('0 / 5');
+  await add(phone,'T00008');await phone.locator('#mobile-stack').selectOption('1');
+  await confirm(phone,'[data-pull="T00005"]');
+  await expect(phone.locator('#count')).toHaveText('6 / 5');
+  await expect(phone.locator('#list .entry:nth-child(3) strong')).toHaveText('T00004');
+  await setLimit(phone,8);await expect(phone.locator('#remaining')).toHaveText('2 open');
+  await add(phone,'T00009');await phone.setViewportSize({width:320,height:670});await fits(phone);
+  await confirm(phone,'#archive');await expect(phone.locator('#edit-limit')).toBeHidden();
+  await phone.close();await desk.close();
+});
+
 test('camera permission failure leaves manual scanning available',async()=>{
   const p=await open(360);await create(p,'Camera access',8);
   await p.evaluate(()=>Object.defineProperty(navigator,'mediaDevices',{value:{
@@ -170,7 +205,7 @@ test('opening a shared phone link returns to its session through sign-in',async(
 });
 
 test('real browser OCR of a printed serial on a simulated rear-camera stream, duplicate hold and camera stop',{skip:webkitMode},async()=>{
-  const p=await open(390);await create(p,'Close-up test',2);
+  const p=await open(390);await create(p,'Close-up test',10);
   const expected=fixture?process.env.CGL_TEST_SERIAL:'4072000012DY';
   assert.ok(expected,'Set CGL_TEST_SERIAL alongside CGL_TEST_PHOTO');
   await p.evaluate(async usePhoto=>{
@@ -198,6 +233,10 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await expect(p.locator('#reading')).toContainText('next certificate',{timeout:10000});
   await expect(p.locator('#list .entry')).toHaveCount(1);
   await shot(p,'camera');await fits(p);
+  await setLimit(p,1);
+  await expect(p.locator('#reading')).toContainText('Stack full');
+  await setLimit(p,2);
+  await expect(p.locator('#camera')).toHaveText('Stop camera');
   await p.evaluate(()=>window.printTest('4072000034AX'));
   await expect(p.locator('#list .entry strong').first()).toHaveText('4072000034AX',{timeout:15000});
   await expect(p.locator('#reading')).toContainText('Stack full');

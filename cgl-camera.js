@@ -171,7 +171,13 @@
       start.disabled=pending&&!stream&&stage.hidden;
       photo.disabled=!!stream||pending;
     }
-    return {stop,pause,resume,update,enabled,active:()=>!!stream||pending};
+    function limitChanged(full){
+      if(!stream)return;
+      el('resume').hidden=full||!suspended;
+      if(full)message('Stack full','saved');
+      else message(suspended?'Paused · Check the serial below':'Center SERIAL in the frame');
+    }
+    return {stop,pause,resume,update,enabled,limitChanged,active:()=>!!stream||pending};
   }
   window.CglCamera={mount,frame,reader,recognize};
 })();

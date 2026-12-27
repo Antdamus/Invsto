@@ -31,8 +31,12 @@ button:disabled,.file-control:has(input:disabled),input:disabled{cursor:default;
 :focus-visible,.file-control:focus-within{outline:3px solid #b28135;outline-offset:2px}
 .sessions{align-items:flex-end;max-width:555px}
 .sessions select,dialog input{margin-top:6px}
-.session-head{margin:25px 0 18px;flex-wrap:wrap}
-#stats{font-variant-numeric:tabular-nums}
+.session-head{margin:25px 0 0;flex-wrap:wrap}
+.session-meta{margin:3px 0 16px;justify-content:space-between}
+#stats{font-variant-numeric:tabular-nums;margin:0}
+#stats span+span::before{content:" · "}
+#edit-limit{gap:6px;min-height:42px;color:var(--accent);font-size:13px;padding:8px 12px}
+#limit-preview{padding:12px;background:var(--tint);border-radius:10px;color:var(--deep);font-weight:600}
 .search{position:relative}
 .search svg{width:20px;position:absolute;top:16px;left:17px;color:var(--muted)}
 #find{padding-left:48px;appearance:auto;height:52px}
@@ -104,7 +108,11 @@ dialog .actions{margin-top:24px;justify-content:flex-end;flex-wrap:wrap}
   .brand{font-size:18px;padding-left:10px}
   #back{font-size:14px}
   #sync{font-size:12px}
-  .session-head{margin:18px 0 14px}
+  .session-head{margin:14px 0 0}
+  .session-meta{margin:2px 0 12px}
+  #stats span{display:block}
+  #stats span+span::before{content:none}
+  #edit-limit{padding:8px;min-height:44px}
   .session-head .grow{min-width:175px}
   .quiet{padding:6px 1px;font-size:13px}
   .tabs{padding:8px 0 12px}

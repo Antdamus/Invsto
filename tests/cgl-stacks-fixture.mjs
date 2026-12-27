@@ -13,6 +13,7 @@ export async function testStore() {
       select id from employees where user_id=auth.uid() and active is distinct from false limit 1$$;
     grant usage on schema auth,public to authenticated;`);
   await db.exec(await readFile(new URL('../supabase/migrations/20261227232000_cgl_stacks.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../supabase/migrations/20261227234100_cgl_stack_limit.sql',import.meta.url),'utf8'));
   const act = async (user, sql, params=[]) => db.transaction(async tx => {
     await tx.exec('set local role authenticated');
     await tx.query("select set_config('test.actor',$1,true)",[user]);
@@ -23,5 +24,9 @@ export async function testStore() {
     'select change_cgl_stack($1,$2,$3,$4,$5,$6,$7,$8,$9) as data',
     ['_session','_request','_op','_stack','_expected','_serial','_name','_capacity','_position'].map(k=>args[k]??null)
   ))[0].data;
-  return {db,ann,bill,act,read,change};
+  const resize = async (args,actor=ann) => (await act(actor,
+    'select set_cgl_stack_limit($1,$2,$3,$4) as data',
+    [args._session,args._request,args._previous_capacity,args._capacity]
+  ))[0].data;
+  return {db,ann,bill,act,read,change,resize};
 }

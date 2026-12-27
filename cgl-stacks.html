@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#153d35">
   <meta name="referrer" content="no-referrer">
   <title>CGL Stacks · Invsto</title>
-  <link rel="stylesheet" href="cgl-stacks.css">
+  <link rel="stylesheet" href="cgl-stacks.css?v=20261227-limit">
 </head>
 <body>
   <header class="top"><div class="wrap row">
@@ -38,8 +38,15 @@
     </section>
     <section id="workspace" hidden>
       <div class="session-head row">
-        <div class="grow"><h1 id="title"></h1><p id="stats"></p></div>
+        <h1 class="grow" id="title"></h1>
         <button id="archive" class="quiet">Close session</button>
+      </div>
+      <div class="session-meta row">
+        <p class="grow" id="stats"></p>
+        <button id="edit-limit" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 5l5 5M4 20l4-1L21 6l-3-3L5 16z"/></svg>
+          Change limit
+        </button>
       </div>
       <label class="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
@@ -101,6 +108,16 @@
       <div class="actions row"><button type="button" id="dismiss">Cancel</button><button class="dark" id="save-session" type="submit">Create session</button></div>
     </form>
   </dialog>
+  <dialog id="resize" aria-labelledby="resize-title">
+    <form id="limit-form">
+      <h2 id="resize-title">Change stack limit</h2>
+      <p id="limit-scope"></p>
+      <label>Certificates per stack<input id="limit-value" type="number" min="1" max="500" step="1" required inputmode="numeric" autofocus></label>
+      <p>All cards keep their positions. Stacks at or above the new limit stay full.</p>
+      <p id="limit-preview" role="status"></p>
+      <div class="actions row"><button type="button" id="cancel-limit">Cancel</button><button class="dark" id="save-limit">Save limit</button></div>
+    </form>
+  </dialog>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <h2 id="confirm-title"></h2>
     <p id="confirm-text"></p><div id="changes"></div>
@@ -109,7 +126,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="initSupabase.js"></script>
   <script src="cgl-serial.js"></script>
-  <script src="cgl-camera.js"></script>
-  <script src="cgl-stacks.js"></script>
+  <script src="cgl-camera.js?v=20261227-limit"></script>
+  <script src="cgl-stacks.js?v=20261227-limit"></script>
 </body>
 </html>

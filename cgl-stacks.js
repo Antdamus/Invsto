@@ -13,7 +13,7 @@
   const current=()=>state.session?.stacks.find(s=>s.number===state.number);
   const cards=stack=>stack.draft??stack.serials;
   const canEdit=()=>state.ready&&!state.busy&&!!current()&&!state.session.closed;
-  const canScan=()=>canEdit()&&cards(current()).length<state.session.capacity&&!$('board').hidden;
+  const canScan=()=>canEdit()&&cards(current()).length<state.session.capacity&&!$('board').hidden&&!$('resize').open;
   const text=(id,value)=>{$(id).textContent=value;};
   function node(tag,content,cls){
     const result=document.createElement(tag);
@@ -39,6 +39,7 @@
     $('sessions').disabled=locked||!state.headers.length;
     $('mobile-stack').disabled=locked;
     $('archive').disabled=locked;
+    $('edit-limit').disabled=$('save-limit').disabled=!canEdit();
     if(current()){
       const edit=canEdit(),scan=canScan();
       for(const id of ['serial','add'])$(id).disabled=!scan;
@@ -135,10 +136,18 @@
     const count=session.stacks.reduce((sum,t)=>sum+t.serials.length,0);
     const quantity=session.stacks.length;
     text('title',session.name);
-    text('stats',quantity+(quantity===1?' stack':' stacks')+' · '+count+(count===1?' certificate':' certificates')+' · Limit '+session.capacity+' per stack'+(session.closed?' · Closed':''));
+    $('stats').replaceChildren(
+      node('span',quantity+(quantity===1?' stack':' stacks')+' · '+count+(count===1?' certificate':' certificates')),
+      node('span','Limit '+session.capacity+' per stack'+(session.closed?' · Closed':''))
+    );
     text('archive',session.closed?'Reopen session':'Close session');
+    $('edit-limit').hidden=session.closed;
+    if($('resize').open){
+      if(session.closed)$('resize').close();
+      else previewLimit();
+    }
     search();renderTabs();
-    const items=cards(s), rebuilding=!!s.draft, free=session.capacity-items.length;
+    const items=cards(s), rebuilding=!!s.draft, free=Math.max(0,session.capacity-items.length);
     $('scanner').hidden=$('new-stack').hidden=session.closed;
     $('rebuild-bar').hidden=!rebuilding;
     $('original').hidden=!rebuilding;
@@ -147,14 +156,16 @@
     text('scan-title',rebuilding?'Rebuild stack '+s.number:'Add to stack '+s.number);
     text('remaining',free?free+' open':'Full');
     text('hint',free?'Center the printed SERIAL line. After each save, place the card on top.':
-      rebuilding?'Replacement full. Check the order before saving.':'This stack is full. Set it aside and start a fresh pile.');
+      rebuilding?'Replacement full. Check the order before saving.':
+      items.length>session.capacity?'All '+items.length+' cards stay in place. Start a new pile for the next card.':
+      'This stack is full. Set it aside and start a fresh pile.');
     $('next').hidden=free>0||rebuilding;
     text('next','Start stack '+(quantity+1));
     $('manual').hidden=!free;
     $('camera-row').hidden=!free&&!camera.enabled();
     text('pile-title',(rebuilding?'New order':'Stack '+s.number)+' · top first');
     text('count',items.length+' / '+session.capacity);
-    $('fill').max=session.capacity;$('fill').value=items.length;
+    $('fill').max=session.capacity;$('fill').value=Math.min(items.length,session.capacity);
     text('latest',[actions[s.last],s.last_serial,'·',s.by].filter(Boolean).join(' '));
     $('undo').hidden=session.closed||!['add','pull','cancel_rebuild','finish_rebuild'].includes(s.last);
     text('undo',s.last==='pull'?'Undo pull':s.last==='add'?'Undo last scan':'Undo rebuild');
@@ -168,6 +179,7 @@
 
   function apply(snapshot,selected,external=false){
     const same=state.session?.id===snapshot.id;
+    const resized=same&&state.session.capacity!==snapshot.capacity;
     if(same&&snapshot.revision<state.session.revision)return;
     const prior=current();
     state.session=snapshot;
@@ -187,6 +199,12 @@
     url.searchParams.set('session',snapshot.id);
     history.replaceState(null,'',url);
     render();
+    if(resized){
+      camera.limitChanged(cards(current()).length>=snapshot.capacity);
+      if(!snapshot.closed&&prior?.revision===current().revision&&!$('serial').value){
+        feedback('Limit updated to '+snapshot.capacity+' per stack. Card positions are unchanged.');
+      }
+    }
   }
   function changed(){
     dirty=true;clearTimeout(refreshTimer);
@@ -240,9 +258,11 @@
     if(state.busy||!state.ready)return false;
     ++epoch;state.busy=true;controls();banner('');
     const session=state.session;
-    const command={_request:crypto.randomUUID(),_session:session?.id,_op:op,...args};
+    const command={_request:crypto.randomUUID(),_session:session?.id,...args};
+    const rpc=op==='resize'?'set_cgl_stack_limit':'change_cgl_stack';
+    if(op!=='resize')command._op=op;
     try {
-      const {data,error}=await state.db.rpc('change_cgl_stack',command);
+      const {data,error}=await state.db.rpc(rpc,command);
       if(error)throw error;
       if(options.reset)resetTools();
       apply(data,op==='new_stack'?data.stacks.at(-1).number:options.number);
@@ -335,6 +355,32 @@
       if(keepCamera)camera.resume();
     }
   }
+  function previewLimit(){
+    const field=$('limit-value'),s=current(),n=field.valueAsNumber;
+    const count=cards(s).length;
+    text('limit-scope','Applies to everyone in “'+state.session.name+'”. Current limit is '+state.session.capacity+'.');
+    text('limit-preview',!field.validity.valid?'Enter a whole number from 1 to 500.':
+      (s.draft?'Rebuild for stack ':'Stack ')+s.number+' · '+count+' / '+n+
+      (count>=n?' · Full':' · '+(n-count)+' open'));
+  }
+  function editLimit(){
+    if(!canEdit())return;
+    if(camera.active()&&!camera.enabled())camera.stop();
+    const previous=state.session.capacity,field=$('limit-value');
+    field.value=String(previous);
+    field.oninput=previewLimit;
+    previewLimit();
+    $('limit-form').onsubmit=async e=>{
+      e.preventDefault();
+      const value=field.valueAsNumber;
+      $('resize').close();
+      if(value!==previous){
+        await change('resize',{_previous_capacity:previous,_capacity:value});
+      }
+    };
+    $('resize').showModal();
+    field.select();
+  }
   function wire(){
     camera=CglCamera.mount({onSerial:add,canScan,onFeedback:feedback});
     $('sessions').onchange=e=>switchSession(e.target.value);
@@ -342,6 +388,9 @@
       camera.stop();$('create-form').reset();$('create').showModal();
     };
     $('dismiss').onclick=()=>$('create').close();
+    $('edit-limit').onclick=editLimit;
+    $('cancel-limit').onclick=()=>$('resize').close();
+    $('resize').onclose=controls;
     $('no').onclick=()=>$('confirm').close();
     $('create-form').onsubmit=async e=>{
       e.preventDefault();
