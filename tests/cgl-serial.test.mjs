@@ -16,6 +16,24 @@ test('select only printed watch SERIAL on same line or below, never report, date
     'DATE 12.12.2026\nCGL 2750000000000000']) assert.equal(CGL.extract(invalid),null,invalid);
 });
 
+test('a leading colon on the row below SERIAL belongs to the label',()=>{
+  const read=mark=>{
+    const label={text:'SUISSE MOVEMENT. SERIAL'};
+    const text=mark+'4100234567DX';
+    const row={text,words:[{text,confidence:92,bbox:{x0:50,x1:340,y0:42,y1:75}}]};
+    return CGL.locate({blocks:[{paragraphs:[{lines:[label,row]}]}]},800);
+  };
+  for(const mark of [':','"',"'","”",'-']){
+    const result=read(mark);
+    assert.equal(result.wrapped,true);
+    assert.equal(result.hit.value,'4100234567DX');
+    assert.equal(result.hit.safe,mark===':');
+  }
+  for(const text of [':4100234567DX','SERIAL\n:2700000000000000','SERIAL\n"Natural Diamonds 3.00']){
+    assert.equal(CGL.extract(text),null);
+  }
+});
+
 test('confidence is taken from the value, ignoring terms in the next column',()=>{
   const word=(text,x,confidence=95)=>({text,bbox:{x0:x,x1:x+85,y0:5,y1:25},confidence});
   const read=conf=>CGL.candidate({blocks:[{paragraphs:[{lines:[

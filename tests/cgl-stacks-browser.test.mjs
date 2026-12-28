@@ -381,6 +381,36 @@ test('isolated initial needs visual confirmation and clipped groups wait for a b
   await p.close();
 });
 
+test('wrapped serials isolate punctuation and recheck the actual value before saving',async()=>{
+  const p=await open(390);
+  const results=await p.evaluate(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=600;canvas.height=180;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,600,180);
+    ctx.fillStyle='black';ctx.fillRect(50,90,5,5);ctx.fillRect(50,104,5,5);
+    ctx.fillRect(62,80,15,30);
+    const text='"41002345670X';
+    const row={text,words:[{text,confidence:0,bbox:{x0:50,y0:80,x1:380,y1:110},
+      symbols:[{bbox:{x1:55}},{bbox:{x0:62}}]}]};
+    const label={text:'SUISSE MOVEMENT. SERIAL'};
+    const read=(value,confidence,lines=[label,row])=>CglCamera.recognize({recognize(image,params){
+      if(image===canvas)return {data:{blocks:[{paragraphs:[{lines}]}]}};
+      if(params.tessedit_pageseg_mode!=='7')throw Error('Expected one line');
+      const pixels=image.getContext('2d').getImageData(0,0,image.width,image.height).data;
+      const left=pixels.findIndex((v,i)=>i%4===0 && v<128)/4%image.width;
+      if(left<18 || left>26)throw Error('Value missing or punctuation retained');
+      return {data:{text:value,confidence}};
+    }},canvas);
+    return [await read('4100234567DX',91),await read('4100234567DX',48),
+      await read('8522110000AB',98),await read('4100234567DX',95,[row])];
+  });
+  assert.deepEqual(results[0],{value:'4100234567DX',confidence:91,safe:true});
+  assert.equal(results[1].safe,false);
+  assert.equal(results[2].safe,false);
+  assert.equal(results[3],null);
+  await p.close();
+});
+
 test('real browser OCR of a printed serial on a simulated rear-camera stream, duplicate hold and camera stop',{skip:webkitMode},async()=>{
   const p=await open(390);await create(p,'Close-up test',10);
   const tones=await listen(p);
@@ -464,7 +494,8 @@ test('choose a single close-up and check before adding it',async()=>{
   const image=fixture?await readFile(fixture):Buffer.from(await p.evaluate(()=>{
     const canvas=document.createElement('canvas');canvas.width=1000;canvas.height=640;
     const g=canvas.getContext('2d');g.fillStyle='white';g.fillRect(0,0,1000,640);
-    g.fillStyle='black';g.font='32px Arial';g.fillText('MOVEMENT. SERIAL : 4072000012DY',148,326);
+    g.fillStyle='black';g.font='32px Arial';g.fillText('SUISSE MOVEMENT. SERIAL',148,297);
+    g.fillText(':4072000012DY',148,340);
     return canvas.toDataURL('image/png').split(',')[1];
   }),'base64');
   await p.locator('#photo').setInputFiles({name:fixture?'close.jpg':'sample.png',mimeType:fixture?'image/jpeg':'image/png',buffer:image});

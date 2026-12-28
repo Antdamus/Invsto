@@ -12,13 +12,17 @@
       if (!label) continue;
       const tail = lines[i].slice(label.index+label[0].length);
       const line = tail ? i : i+1;
-      const raw = (tail || lines[line] || '').split(/\s+(?:NATURAL|TOTAL|MODEL|CUT|CGL|WATCH|DATE|DIAMONDS|NO\s+REP\w*)\b/)[0]
+      const printed=tail || lines[line] || '';
+      // At the start of a new row the printed colon can look like a quote.
+      // Allow a proposed value, but require a second read before auto-saving.
+      const uncertainMark=!tail && /^["'‘’“”=-]/.test(printed);
+      const raw = (uncertainMark ? printed.slice(1) : printed).split(/\s+(?:NATURAL|TOTAL|MODEL|CUT|CGL|WATCH|DATE|DIAMONDS|NO\s+REP\w*)\b/)[0]
         .replace(/^[:;.\s]+|[.,;:\s]+$/g,'');
       if (/^(?:CGL|MODEL|DATE|REPORT|TOTAL|NATURAL|CUT|WATCH|SERIAL)/.test(raw)) continue;
       // Read one continuous identifier, allowing short gaps within a printed serial.
       const token = raw.match(/^[A-Z0-9]+(?:[./ -]+[A-Z0-9]+)*/)?.[0] || '';
       const value = normalize(token);
-      if (valid(value)) matches.push({value,line,raw:token,clean:token===raw});
+      if (valid(value)) matches.push({value,line,raw:token,clean:token===raw && !uncertainMark,wrapped:!tail});
     }
     return matches.length === 1 ? matches[0] : null;
   }
@@ -90,7 +94,7 @@
     const confidence=word?.confidence ?? data.confidence ?? 0;
     const inside=!!word?.bbox && word.bbox.x0>6 && word.bbox.x1<width-6;
     const safe=result.clean && inside && confidence>=80 && result.value.length>=6;
-    return {hit:{value:result.value,confidence,safe},line,word};
+    return {hit:{value:result.value,confidence,safe},line,word,wrapped:result.wrapped};
   }
   function candidate(data,width) {
     return locate(data,width)?.hit ?? null;

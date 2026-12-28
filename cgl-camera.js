@@ -26,20 +26,21 @@
   }
   // Match the guide to the visible center of object-fit:cover, including portrait video.
   // A photo can also be scanned in full when the center strip misses the label.
-  function frame(source,pass=0,full=false){
+  function frame(source,pass=0,full=false,includeAbove=false){
     const sw=source.videoWidth||source.naturalWidth,sh=source.videoHeight||source.naturalHeight;
     if (!sw||!sh) throw Error('No camera frame yet.');
     const aspect=source.videoWidth ? source.clientWidth/source.clientHeight : sw/sh;
     const cw=full ? sw : Math.min(sw,sh*aspect)*0.92;
     const ch=full ? sh : Math.min(sh,cw*.225);
+    const extra=includeAbove ? Math.min((sh-ch)/2,cw*.1) : 0;
     const canvas=document.createElement('canvas');
     // Vary the resampling so a single bad pixel alignment cannot decide the serial.
     const scale=full ? Math.min(1.8,1800/Math.max(sw,sh)) : [896,1024,832][pass%3]/cw;
     canvas.width=Math.round(cw*scale);
-    canvas.height=Math.round(ch*scale);
+    canvas.height=Math.round((ch+extra)*scale);
     const ctx=canvas.getContext('2d');
     ctx.imageSmoothingQuality='high';
-    ctx.drawImage(source,(sw-cw)/2,(sh-ch)/2,cw,ch,0,0,canvas.width,canvas.height);
+    ctx.drawImage(source,(sw-cw)/2,(sh-ch)/2-extra,cw,ch+extra,0,0,canvas.width,canvas.height);
     return canvas;
   }
   // Block OCR can assign the final digits to the row above, even at high
@@ -81,11 +82,10 @@
     return {strip,pad};
   }
   const output={text:true,blocks:true};
-  // On a tilted card the last group can drift into a neighboring text row.
-  // Level a single grouped SERIAL line before scoring its individual words.
-  function levelGroups(canvas,line){
+  // Level tilted grouped and wrapped serials before scoring individual words.
+  function levelSerial(canvas,line){
     const b=line?.baseline;
-    if(!b || b.x1<=b.x0 || !/\d{2,}\s+\d{2,}/.test(line.text))return null;
+    if(!b || b.x1<=b.x0 || !/(?:\d{2,}\s+\d{2,}|\bSERIAL\s*[:;]?\s*$)/i.test(line.text))return null;
     const angle=Math.atan2(b.y1-b.y0,b.x1-b.x0);
     if(Math.abs(angle)<.04 || Math.abs(angle)>.35)return null;
     const level=document.createElement('canvas');
@@ -126,8 +126,40 @@
     prefix.confidence=data.confidence;
     return true;
   }
+  // A value on the next row often shares its word box with the colon.
+  // Separate the punctuation using the detected character boundaries, then
+  // read the isolated value without having to recognize the label a second time.
+  async function verifyWrapped(worker,canvas,{hit,word}){
+    const box=word.bbox,h=box.y1-box.y0;
+    if(box.y0<=0 || box.y1>=canvas.height-1 || box.x0<=6 || box.x1>=canvas.width-6)return null;
+    const tail=hasTail(canvas,box);
+    if(hit.safe && !tail)return hit;
+    const [mark,first]=word.symbols||[];
+    let left=box.x0;
+    if(/^[:;.,'"‘’“”=-]/.test(word.text)){
+      if(!mark?.bbox || !first?.bbox || mark.bbox.x1>=first.bbox.x0)return {...hit,safe:false};
+      left=Math.round((mark.bbox.x1+first.bbox.x0)/2);
+    }
+    const top=Math.round(box.y0-h*.07),height=Math.round(h*1.14);
+    const width=Math.min(canvas.width,Math.round(box.x1+h*.7))-left;
+    if(h<8 || width<=0)return {...hit,safe:false};
+    const strip=document.createElement('canvas'),pad=18;
+    strip.width=Math.round(width*1.15)+2*pad;
+    strip.height=Math.round(height*1.15)+2*pad;
+    const ctx=strip.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,strip.width,strip.height);
+    ctx.drawImage(canvas,left,top,width,height,pad,pad,strip.width-2*pad,strip.height-2*pad);
+    const {data}=await worker.recognize(strip,{tessedit_pageseg_mode:'7'},output);
+    const value=data.text.trim().toUpperCase(),confidence=data.confidence??0;
+    // Do not shorten the original or silently replace an unrelated reading.
+    if(!CglSerial.valid(value) || !(confidence>=80) || value.length<6 ||
+       value.length<hit.value.length || !value.startsWith(hit.value.slice(0,-2)))return {...hit,safe:false};
+    const checked={value,confidence,safe:true};
+    return tail ? CglSerial.checkEnding(hit,checked) : checked;
+  }
   async function verifyEnding(worker,canvas,read){
     const {hit,line,word}=read;
+    if(read.wrapped && word?.text && word.bbox)return verifyWrapped(worker,canvas,read);
     if(!word?.bbox || !hasTail(canvas,word.bbox)) return hit;
     const label=line.words.find(w=>/\bSERIAL\b/i.test(w.text));
     const crop=label?.bbox && serialStrip(canvas,label,line,word);
@@ -138,9 +170,20 @@
     if(checked?.word?.bbox && hasTail(strip,checked.word.bbox)) checked.hit.safe=false;
     return CglSerial.checkEnding(hit,checked?.hit);
   }
-  async function readFrame(worker,canvas){
+  async function readFrame(worker,canvas,above){
     let {data}=await worker.recognize(canvas,{},output);
-    const level=levelGroups(canvas,CglSerial.serialLine(data));
+    const label=CglSerial.serialLine(data);
+    // The user may center the number with its label just outside the guide.
+    // Only accept a matching continuation with an actual SERIAL label above.
+    if(!label && above){
+      const orphan=/^\s*[:;"'‘’“”]\s*([A-Z0-9]{6,32})\s*$/im.exec(data.text);
+      if(orphan && CglSerial.valid(orphan[1].toUpperCase())){
+        const expanded=await readFrame(worker,above());
+        const same=expanded.wrapped && expanded.hit?.value===orphan[1].toUpperCase();
+        return {hit:same?expanded.hit:null,printed:true};
+      }
+    }
+    const level=levelSerial(canvas,label);
     if(level){
       canvas=level;
       data=(await worker.recognize(canvas,{},output)).data;
@@ -149,7 +192,7 @@
     if(initial && !await verifyInitial(worker,canvas,initial)) return {hit:null,printed:true};
     const read=CglSerial.locate(data,canvas.width);
     const hit=read ? await verifyEnding(worker,canvas,read) : null;
-    return {hit,printed:!!level || /\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
+    return {hit,wrapped:read?.wrapped,printed:!!level || /\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
   }
   async function recognize(worker,canvas){
     return (await readFrame(worker,canvas)).hit;
@@ -243,7 +286,8 @@
       try {
         const worker=await getReader();
         if (token!==generation||suspended) return;
-        const {hit,printed}=await readFrame(worker,frame(video,pass++));
+        const index=pass++;
+        const {hit,printed}=await readFrame(worker,frame(video,index),()=>frame(video,index,false,true));
         if (token!==generation||suspended) return;
         if (!canScan()) return later(token,250);
         if(blocked&&!full())hold('');
