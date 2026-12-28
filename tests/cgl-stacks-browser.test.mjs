@@ -99,6 +99,25 @@ async function confirm(page,id){
 async function fits(page){
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 }
+// Inspect the tones actually scheduled by Web Audio without recording the device.
+async function listen(page){
+  await page.evaluate(()=>{
+    window.tones=[];
+    const api=(window.AudioContext||window.webkitAudioContext).prototype;
+    const create=api.createOscillator;
+    api.createOscillator=function(){
+      const osc=create.call(this),freq=osc.frequency;
+      const begin=freq.setValueAtTime.bind(freq),ramp=freq.exponentialRampToValueAtTime.bind(freq);
+      let from,to;
+      freq.setValueAtTime=(v,t)=>{from=v;return begin(v,t);};
+      freq.exponentialRampToValueAtTime=(v,t)=>{to=v;return ramp(v,t);};
+      const start=osc.start.bind(osc);
+      osc.start=at=>{start(at);window.tones.push({from,to,at});};
+      return osc;
+    };
+  });
+  return ()=>page.evaluate(()=>window.tones);
+}
 test('two employees, real SQL with simulated realtime, correct reindex, rebuild through refresh, archive and new session',async()=>{
   const phone=await open(390),desk=await open(1280,store.bill);
   await expect(phone.locator('#back')).toHaveAttribute('href','seller-dashboard.html');
@@ -269,11 +288,75 @@ test('opening a shared phone link returns to its session through sign-in',async(
   await page.close();await other.close();
 });
 
+test('scan sounds distinguish a saved card from a full pile and mute locally',{skip:webkitMode},async()=>{
+  const p=await open(320);await create(p,'Scan audio',1);
+  const tones=await listen(p),toggle=p.getByRole('button',{name:'Scan sounds'});
+  await expect(toggle).toHaveAttribute('aria-pressed','true');
+  await add(p,'AC0001');
+  const [saved]=await tones();
+  assert.ok(saved.to>saved.from);
+  await p.fill('#serial','AC0002');await p.click('#add');
+  await expect(p.locator('#feedback')).toContainText('is full');
+  const all=await tones();
+  assert.equal(all.length,3);
+  assert.ok(all[1].from<saved.from && all[2].from<saved.from && all[2].at>all[1].at);
+  await toggle.click();await p.click('#add');
+  assert.equal((await tones()).length,3);
+  await p.reload();await expect(toggle).toHaveAttribute('aria-pressed','false');
+  const retryTones=await listen(p);
+  await toggle.click();await expect(toggle).toHaveAttribute('aria-pressed','true');
+  await p.click('#next');
+  await expect(p.locator('#scan-title')).toContainText('stack 2');
+  await p.evaluate(()=>{window.supabase.rpc=async()=>({error:{message:'Test save failed'}});});
+  await p.fill('#serial','AC0002');await p.click('#add');
+  await expect(p.locator('#banner')).toContainText('Test save failed');
+  assert.deepEqual((await retryTones()).map(t=>t.from),all.slice(1).map(t=>t.from));
+  await expect(p.locator('#list .entry')).toHaveCount(0);
+  await fits(p);await p.close();
+});
+
+test('trailing characters trigger a real line read while a complete short serial stays intact',async()=>{
+  const p=await open(390);
+  const results=await p.evaluate(async()=>{
+    const worker=await CglCamera.reader();
+    const canvas=document.createElement('canvas');canvas.width=760;canvas.height=150;
+    const ctx=canvas.getContext('2d');
+    ctx.font='bold 36px Arial';
+    // Simulate a confident, truncated block result. The second pass must
+    // recover the actual pixels, including a digit it was never given.
+    const word=(text,x)=>({text,confidence:94,bbox:{x0:x,x1:x+Math.round(ctx.measureText(text).width),y0:55,y1:82}});
+    const line={text:'SERIAL : B30408',words:[word('SERIAL :',50),word('B30408',240)]};
+    let retries=0;
+    const reader={recognize(image,params,output){
+      if(image===canvas) return {data:{blocks:[{paragraphs:[{lines:[line]}]}]}};
+      retries++;
+      return worker.recognize(image,params,output);
+    }};
+    const read=async serial=>{
+      ctx.fillStyle='#f4f1e3';ctx.fillRect(0,0,760,150);
+      ctx.fillStyle='#161618';ctx.fillText('SERIAL :',50,82);ctx.fillText(serial,240,82);
+      ctx.fillText('Natural Diamonds',50,128);
+      return CglCamera.recognize(reader,canvas);
+    };
+    try{
+      const whole=await read('B30408'),recovered=await read('B304089');
+      return {whole,recovered,retries};
+    }finally{await worker.terminate();}
+  });
+  assert.equal(results.whole.value,'B30408');
+  assert.equal(results.whole.safe,true);
+  assert.equal(results.retries,1);
+  assert.equal(results.recovered.value,'B304089');
+  assert.equal(results.recovered.safe,true);
+  await p.close();
+});
+
 test('real browser OCR of a printed serial on a simulated rear-camera stream, duplicate hold and camera stop',{skip:webkitMode},async()=>{
   const p=await open(390);await create(p,'Close-up test',10);
+  const tones=await listen(p);
   const expected=fixture?process.env.CGL_TEST_SERIAL:'4072000012DY';
   assert.ok(expected,'Set CGL_TEST_SERIAL alongside CGL_TEST_PHOTO');
-  await p.evaluate(async usePhoto=>{
+  await p.evaluate(async ({usePhoto,center})=>{
     const canvas=document.createElement('canvas');canvas.width=960;canvas.height=1280;
     const g=canvas.getContext('2d');
     window.printTest=serial=>{
@@ -283,7 +366,7 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
     };
     if(usePhoto){
       const img=new Image();img.src='/close.jpg';await img.decode();
-      g.imageSmoothingQuality='high';g.drawImage(img,0,0,960,1280);
+      g.imageSmoothingQuality='high';g.drawImage(img,0,640-center,960,1280);
     }else window.printTest('4072000012DY');
     const frame=g.getImageData(0,0,960,1280);
     window.feed=canvas.captureStream(10);
@@ -292,11 +375,12 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
       if(constraints.video.facingMode.ideal!=='environment'||constraints.audio!==false)throw Error('Unexpected camera');
       return window.feed;
     }});
-  },!!fixture);
+  },{usePhoto:!!fixture,center:Number(process.env.CGL_TEST_CENTER||640)});
   await p.click('#camera');
   await expect(p.locator('#list .entry strong').first()).toHaveText(expected,{timeout:18000});
   await expect(p.locator('#reading')).toContainText('next certificate',{timeout:10000});
   await expect(p.locator('#list .entry')).toHaveCount(1);
+  assert.equal((await tones()).length,1);
   await shot(p,'camera');await fits(p);
   await setLimit(p,1);
   await expect(p.locator('#reading')).toContainText('Stack full');
@@ -313,8 +397,10 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await expect(p.locator('#list .entry strong').first()).toHaveText('4072000017DY',{timeout:15000});
   await p.evaluate(()=>window.printTest('4072000034AX'));
   await expect(p.locator('#repeat-where')).toHaveText('Stack 1 · Position 1',{timeout:15000});
+  assert.equal((await tones()).length,5); // Three saves and one double alert.
   await p.click('#place-copy');
   await expect(p.locator('#feedback')).toContainText('Copy saved');
+  assert.equal((await tones()).length,6);
   await expect(p.locator('#reading')).toContainText('next certificate',{timeout:8000});
   await expect(p.locator('#repeat')).toBeHidden();
   await expect(p.locator('#stats')).toContainText('4 certificates');
@@ -324,6 +410,12 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await expect(p.locator('#repeat-where')).toHaveText('Stack 2 · Position 1',{timeout:15000});
   await p.click('#skip-copy');
   await expect(p.locator('#feedback')).toContainText('No copy added');
+  assert.equal((await tones()).length,8); // Skipping never plays a success sound.
+  await expect(p.locator('#count')).toHaveText('1 / 1');
+  await p.evaluate(()=>window.printTest(''));
+  await expect.poll(async()=>(await tones()).length,{timeout:15000}).toBe(10);
+  const alerts=await tones();
+  assert.ok(alerts.slice(-2).every(t=>t.to<t.from));
   await expect(p.locator('#count')).toHaveText('1 / 1');
   await p.click('#camera');
   await expect(p.locator('#viewfinder')).toBeHidden();

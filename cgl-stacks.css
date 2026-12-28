@@ -56,6 +56,9 @@ button:disabled,.file-control:has(input:disabled),input:disabled{cursor:default;
 #remaining{color:var(--muted);font-size:13px}
 #camera-row,#manual,#viewfinder,#next{margin-top:16px}
 #camera{min-height:50px}
+#scan-sound{padding:0;min-height:50px;flex:0 0 46px;color:var(--muted)}
+#scan-sound[aria-pressed=true]{color:var(--accent);background:var(--tint)}
+#scan-sound[aria-pressed=true] .muted,#scan-sound[aria-pressed=false] .waves{display:none}
 #camera:before{content:"";display:block;width:20px;height:14px;box-shadow:0 -5px 0 -3px currentColor;border-radius:4px;border:2px solid currentColor;background:radial-gradient(circle,transparent 2px,currentColor 2px 4px,transparent 4px);margin-right:9px}
 #camera[aria-pressed=true]:before{width:10px;height:10px;background:white;box-shadow:none;border-radius:2px}
 .file-control{position:relative;overflow:hidden;min-height:50px}
@@ -140,6 +143,7 @@ dialog .actions{margin-top:24px;justify-content:flex-end;flex-wrap:wrap}
   .sessions{max-width:none}
 }
 @media(max-width:370px){
+  #camera-row button,#camera-row .file-control{padding-inline:6px}
   #new-session{font-size:13px;padding:8px}
   .brand{font-size:17px}
   #sync{padding:4px}

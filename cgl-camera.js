@@ -42,13 +42,121 @@
     ctx.drawImage(source,(sw-cw)/2,(sh-ch)/2,cw,ch,0,0,canvas.width,canvas.height);
     return canvas;
   }
+  // Block OCR can assign the final digits to the row above, even at high
+  // confidence. Compare the area just after the word with the last glyph.
+  function hasTail(canvas,box){
+    const h=box.y1-box.y0, left=Math.min(h,box.x1);
+    const right=Math.min(Math.ceil(h*.85),canvas.width-box.x1-1);
+    if(h<6 || right<3) return false;
+    const rows=Math.round(h*.7), width=left+1+right;
+    const {data}=canvas.getContext('2d').getImageData(box.x1-left,box.y0+Math.round(h*.15),width,rows);
+    // Sample the green channel for local contrast under varying phone lighting.
+    let low=255,high=0,ink=0;
+    for(let y=0;y<rows;y++) for(let x=0;x<left;x++){
+      const v=data[(y*width+x)*4+1];
+      low=Math.min(low,v);high=Math.max(high,v);
+    }
+    if(high-low<35) return false;
+    for(let y=0;y<rows;y++) for(let x=left+1;x<width;x++){
+      if(data[(y*width+x)*4+1]<(low+high)/2) ink++;
+    }
+    return ink>=h*rows*.07;
+  }
+  function serialStrip(source,label,line,word){
+    // Follow the label's baseline, leaving room to recover missing characters.
+    const a=label.bbox,b=line.baseline,h=a.y1-a.y0;
+    const x0=Math.max(a.x0-h*.4,0),x1=Math.min(source.width,word.bbox.x1+h*3.5);
+    if(h<6 || x1<=x0) return null;
+    const slope=b && b.x1>b.x0 ? Math.max(-.14,Math.min(.14,(b.y1-b.y0)/(b.x1-b.x0))) : 0;
+    const top=(a.y1+a.y0)/2-h*1.05/2+slope*(x0-(a.x1+a.x0)/2);
+    const scale=Math.min(40/h,1800/(x1-x0)),pad=20;
+    const strip=document.createElement('canvas');
+    strip.width=Math.round((x1-x0)*scale)+2*pad;
+    strip.height=Math.round(h*scale*1.05)+2*pad;
+    const ctx=strip.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,strip.width,strip.height);
+    ctx.beginPath();ctx.rect(pad,pad,strip.width-2*pad,strip.height-2*pad);ctx.clip();
+    ctx.setTransform(scale,-scale*slope,0,scale,pad-x0*scale,pad-(top-slope*x0)*scale);
+    ctx.drawImage(source,0,0);
+    return {strip,pad};
+  }
+  const output={text:true,blocks:true};
+  async function verifyEnding(worker,canvas,read){
+    const {hit,line,word}=read;
+    if(!word?.bbox || !hasTail(canvas,word.bbox)) return hit;
+    const label=line.words.find(w=>/\bSERIAL\b/i.test(w.text));
+    const crop=label?.bbox && serialStrip(canvas,label,line,word);
+    if(!crop) return CglSerial.checkEnding(hit,null);
+    const {strip,pad}=crop;
+    const second=await worker.recognize(strip,{tessedit_pageseg_mode:'7'},output);
+    const checked=CglSerial.locate(second.data,strip.width-pad,{singleLine:true});
+    if(checked?.word?.bbox && hasTail(strip,checked.word.bbox)) checked.hit.safe=false;
+    return CglSerial.checkEnding(hit,checked?.hit);
+  }
+  async function readFrame(worker,canvas){
+    const {data}=await worker.recognize(canvas,{},output);
+    const read=CglSerial.locate(data,canvas.width);
+    const hit=read ? await verifyEnding(worker,canvas,read) : null;
+    return {hit,printed:/\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
+  }
   async function recognize(worker,canvas){
-    const {data}=await worker.recognize(canvas,{}, {text:true,blocks:true});
-    return CglSerial.candidate(data,canvas.width);
+    return (await readFrame(worker,canvas)).hit;
+  }
+  function scanSounds(button){
+    const Audio=window.AudioContext||window.webkitAudioContext;
+    const key='invsto.cgl.scanSounds';
+    let context,enabled=true;
+    try{enabled=localStorage.getItem(key)!=='off';}catch{}
+    function render(){
+      button.hidden=!Audio;
+      button.setAttribute('aria-pressed',String(enabled));
+      button.title=enabled?'Mute scan sounds':'Enable scan sounds';
+    }
+    // Unlock on the tap, before requesting the camera or waiting on recognition.
+    function arm(){
+      if(!enabled||!Audio)return;
+      try{
+        if(!context||context.state==='closed')context=new Audio();
+        if(context.state!=='running')context.resume().catch(()=>{});
+      }catch{} // Sound must never block a scan.
+    }
+    function close(){
+      context?.close().catch(()=>{});
+      context=null;
+    }
+    button.onclick=()=>{
+      enabled=!enabled;
+      try{localStorage.setItem(key,enabled?'on':'off');}catch{}
+      if(enabled)arm();else close();
+      render();
+    };
+    render();
+    window.addEventListener('pagehide',close);
+    function play(saved){
+      if(!enabled||document.hidden||context?.state!=='running')return;
+      try{
+        const now=context.currentTime;
+        function tone(start,length,from,to){
+          const osc=context.createOscillator(),volume=context.createGain();
+          osc.frequency.setValueAtTime(from,start);
+          osc.frequency.exponentialRampToValueAtTime(to,start+length);
+          volume.gain.setValueAtTime(0,start);
+          volume.gain.linearRampToValueAtTime(.18,start+.008);
+          volume.gain.setValueAtTime(.18,start+length-.035);
+          volume.gain.linearRampToValueAtTime(0,start+length);
+          osc.connect(volume);volume.connect(context.destination);
+          osc.start(start);osc.stop(start+length);
+        }
+        if(saved)tone(now,.15,830,1450);
+        else {tone(now,.105,430,345);tone(now+.18,.105,430,345);}
+      }catch{} // The on-screen result remains available without audio.
+    }
+    return {arm,play};
   }
   function mount({onSerial,canScan,full,onFeedback}){
     const el=id=>document.getElementById(id);
     const video=el('capture'), stage=el('viewfinder'), start=el('camera'), photo=el('photo');
+    const sounds=scanSounds(el('scan-sound'));
     const message=(text,state='')=>{el('reading').textContent=text;stage.dataset.state=state;};
     let stream=null, engine=null, generation=0, timer=0, pass=0, pending=false, suspended=false;
     let gate=CglSerial.tracker(),blocked=false;
@@ -83,11 +191,16 @@
       try {
         const worker=await getReader();
         if (token!==generation||suspended) return;
-        const hit=await recognize(worker,frame(video,pass++));
+        const {hit,printed}=await readFrame(worker,frame(video,pass++));
         if (token!==generation||suspended) return;
         if (!canScan()) return later(token,250);
         if(blocked&&!full())hold('');
-        const state=gate.observe(hit);
+        const state=gate.observe(hit,printed);
+        if (state==='retry'){
+          message('Move closer · Center the full SERIAL line','reading');
+          sounds.play(false);
+          return later(token,650);
+        }
         if (state==='held') message(full()?'Stack full · Scan a repeat or start a new stack':'Move to the next certificate',blocked?'':'saved');
         if (state==='looking') message(full()?'Stack full · Scan a repeat or start a new stack':'Center SERIAL and the full number');
         if (state==='reading') message('Checking '+hit.value+'…','reading');
@@ -117,6 +230,7 @@
     }
     function resume(){
       if (!stream||!suspended||!canScan()) return;
+      sounds.arm();
       suspended=false;el('resume').hidden=true;
       message('Center SERIAL in the frame');
       later(++generation);
@@ -124,6 +238,7 @@
     async function toggle(){
       if(stream||pending){stop();return;}
       if(!canScan())return;
+      sounds.arm();
       if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){
         onFeedback('Live camera needs HTTPS or localhost. Choose a close-up or enter the serial.',true);
         return;
@@ -167,6 +282,9 @@
       finally {URL.revokeObjectURL(url);if(token===generation)stop();}
     }
     start.onclick=toggle;el('resume').onclick=resume;
+    photo.onclick=sounds.arm;
+    el('manual').addEventListener('submit',sounds.arm);
+    el('place-copy').addEventListener('click',sounds.arm);
     photo.onchange=()=>{const file=photo.files?.[0];photo.value='';void fromPhoto(file);};
     document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
     window.addEventListener('pagehide',()=>{
@@ -185,7 +303,7 @@
       else if(full)message('Stack full · Scan a repeat or start a new stack','saved');
       else message('Center SERIAL in the frame');
     }
-    return {stop,pause,resume,update,enabled,hold,limitChanged,active:()=>!!stream||pending};
+    return {stop,pause,resume,update,enabled,hold,limitChanged,sound:sounds.play,active:()=>!!stream||pending};
   }
   window.CglCamera={mount,frame,reader,recognize};
 })();

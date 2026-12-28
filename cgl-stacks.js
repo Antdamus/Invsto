@@ -29,7 +29,10 @@
     text(id,value);
     $(id).hidden=!value;
   }
-  const feedback=(value,error=false)=>message('feedback',value,error);
+  function feedback(value,error=false){
+    message('feedback',value,error);
+    if(error)camera.sound(false);
+  }
   const banner=value=>message('banner',value,true);
   function status(){
     const live=state.live&&state.ready;
@@ -280,14 +283,17 @@
     const session=state.session;
     const command={_request:crypto.randomUUID(),_session:session?.id,...args};
     const rpc=op==='resize'?'set_cgl_stack_limit':'change_cgl_stack';
+    const scanning=op==='add'||op==='insert_repeat';
     if(op!=='resize')command._op=op;
     try {
       const {data,error}=await state.db.rpc(rpc,command);
       if(error)throw error;
       if(options.reset)resetTools();
       apply(data,op==='new_stack'?data.stacks.at(-1).number:options.number);
+      if(scanning)camera.sound(true);
       return true;
     }catch(error){
+      if(scanning)camera.sound(false);
       camera.stop();
       const message=error.message||'Could not confirm the save. Check the stack before trying again.';
       banner(message);
@@ -384,6 +390,7 @@
         feedback(value+' is in stack '+match.number+', which is being rebuilt. Finish that rebuild or select its replacement pile first.',true);
         return false;
       }
+      if(camera.enabled())camera.sound(false);
       return confirmCopy(match,value);
     }
     // An overfull rebuild can still restore an original displaced by a repeat.

@@ -22,13 +22,14 @@
     }
     return matches.length === 1 ? matches[0] : null;
   }
-  function candidate(data,width) {
+  function locate(data,width,{singleLine=false}={}) {
     const lines=(data.blocks||[]).flatMap(b=>b.paragraphs||[]).flatMap(p=>p.lines||[])
       .filter(l=>l.text?.trim());
     // Separate adjacent columns before parsing. The terms printed on the facing
     // page often share the serial's baseline, but are several letters away.
     const content=lines.map(line=>{
-      if (!line.words?.length) return line.text;
+      // An isolated SERIAL line can have a wide space after the colon.
+      if (singleLine || !line.words?.length) return line.text;
       return line.words.map((word,i)=>{
         const box=word.bbox,prev=line.words[i-1]?.bbox;
         const gap=prev && box && box.x0-prev.x1 > 1.4*Math.max(box.y1-box.y0,prev.y1-prev.y0);
@@ -42,33 +43,49 @@
       return /\bSERIAL\b/i.test(content[i-1]||'') ? segments[0] : line;
     }).join('\n') : data.text);
     if (!result) return null;
-    const words=lines[result.line]?.words || [];
-    const word=words.find(w=>normalize(w.text).includes(result.value));
+    const line=lines[result.line];
+    const word=line?.words?.find(w=>normalize(w.text).includes(result.value));
     const confidence=word?.confidence ?? data.confidence ?? 0;
     const inside=!!word?.bbox && word.bbox.x0>6 && word.bbox.x1<width-6;
-    return {value:result.value, confidence, safe:result.clean && inside && confidence>=80 && result.value.length>=6};
+    const safe=result.clean && inside && confidence>=80 && result.value.length>=6;
+    return {hit:{value:result.value,confidence,safe},line,word};
+  }
+  function candidate(data,width) {
+    return locate(data,width)?.hit ?? null;
+  }
+  // Called only when the image contains more print after the first reading.
+  // Require the isolated line to preserve the prefix and actually finish it.
+  function checkEnding(first,second) {
+    if(second && second.value.length>first.value.length && second.value.startsWith(first.value)){
+      return second;
+    }
+    const best=second && !first.safe && second.confidence>first.confidence ? second : first;
+    return {...best,safe:false};
   }
   // Each visible card can be accepted once. Changing cards or clearing the frame rearms capture.
   function tracker() {
-    let last='', held='', count=0, good=0, empty=0;
+    let last='', held='', count=0, good=0, empty=0, attempts=0;
+    // Warn once per unresolved certificate, never for a blank viewfinder.
+    const waiting=state=>++attempts===5?'retry':state;
     return {
-      accept(value) {held=value; last=''; count=good=empty=0;},
-      observe(hit) {
+      accept(value) {held=value; last=''; count=good=empty=attempts=0;},
+      observe(hit,printed=false) {
         if (!hit) {
-          if (++empty>=2) held='';
           last=''; count=good=0;
+          if (printed) {empty=0;return waiting('looking');}
+          if (++empty>=2) {held='';attempts=0;}
           return 'looking';
         }
         empty=0;
-        if (hit.value===held) {last=''; count=good=0; return 'held';}
+        if (hit.value===held) {last=''; count=good=attempts=0; return 'held';}
         if (hit.value!==last) {last=hit.value; count=good=0;}
         count++;
         if (hit.safe) good++;
-        return good>=2 ? 'ready' : count>=3 ? 'review' : 'reading';
+        return good>=2 ? 'ready' : count>=3 ? 'review' : waiting('reading');
       }
     };
   }
-  const api={normalize,valid,extract,candidate,tracker};
+  const api={normalize,valid,extract,locate,candidate,checkEnding,tracker};
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else root.CglSerial=api;
 })(globalThis);

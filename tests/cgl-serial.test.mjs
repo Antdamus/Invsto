@@ -26,6 +26,19 @@ test('confidence is taken from the value, ignoring terms in the next column',()=
   assert.equal(CGL.candidate({text:'SERIAL: 0012345',confidence:99},800).safe,false);
 });
 
+test('unread print requires a confident completion of the observed prefix',()=>{
+  const short={value:'B30408',confidence:95,safe:true};
+  const full={value:'B304089',confidence:90,safe:true};
+  assert.deepEqual(CGL.checkEnding(short,full),full);
+  assert.deepEqual(CGL.checkEnding({...short,value:'B3040',safe:false},full),full);
+  for(const rerun of [null, short, {...short,value:'B3040'}, {...full,value:'8304089'}, {...full,safe:false}]){
+    const uncertain=CGL.checkEnding(short,rerun);
+    assert.equal(uncertain.safe,false);
+    const gate=CGL.tracker();
+    assert.deepEqual([gate.observe(uncertain),gate.observe(uncertain),gate.observe(uncertain)],['reading','reading','review']);
+  }
+});
+
 test('two matching reads required, one held certificate does not repeat, uncertain reads pause',()=>{
   const gate=CGL.tracker(), first={value:'12345AB',safe:true}, next={value:'12345AC',safe:true};
   assert.equal(gate.observe(first),'reading');
@@ -42,4 +55,18 @@ test('two matching reads required, one held certificate does not repeat, uncerta
   assert.equal(gate.observe(weak),'reading');
   assert.equal(gate.observe(weak),'reading');
   assert.equal(gate.observe(weak),'review');
+});
+
+test('one retry alert per unreadable certificate, silence between cards and while held',()=>{
+  const gate=CGL.tracker(),read={value:'Z012345',safe:true};
+  const frames=(hit,printed)=>Array.from({length:20},()=>gate.observe(hit,printed));
+  assert.ok(frames(null,false).every(state=>state==='looking'));
+  assert.equal(frames(null,true).filter(state=>state==='retry').length,1);
+  assert.equal(gate.observe(read),'reading');
+  assert.equal(gate.observe(read),'ready');
+  gate.accept(read.value);
+  assert.ok(frames(read,true).every(state=>state==='held'));
+  frames(null,false);
+  const unstable=Array.from({length:20},(_,i)=>gate.observe(i%2?read:null,true));
+  assert.equal(unstable.filter(state=>state==='retry').length,1);
 });
