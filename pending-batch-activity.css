@@ -37,3 +37,62 @@
   #pending-quick-actions #found-by-staff span {font-size:11px}
   .batch-activity button {min-height:40px}
 }
+
+/* The directory is reachable at the top of the queue and from the sticky Team shortcut. */
+.working-link[hidden] {display:none!important}
+#working-now,#working-from-team {
+  display:flex;align-items:center;gap:10px;min-width:0;min-height:48px;padding:9px 15px;
+  background:#17342c;border:1px solid #76c59f55;color:#e3f3e9;border-radius:13px;
+  font:600 14px/1.4 Manrope,system-ui,sans-serif;cursor:pointer;
+}
+#working-now {margin:-12px 0 0;align-self:flex-start;width:min(100%,610px)}
+#working-from-team {margin:14px 0;width:100%;font-size:13px}
+.working-link strong,.working-open {flex:none}
+.working-link strong::before,#working-list h3::before {
+  content:"";display:inline-block;width:8px;height:8px;margin-right:9px;
+  border-radius:50%;background:#86e6b8;box-shadow:0 0 0 3px #86e6b81c;
+}
+[data-worker-count] {color:#18362d;background:#a0e4c1;font-size:12px;font-weight:800;
+  padding:3px 7px;min-width:24px;border-radius:18px}
+#working-names {font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#c0d2c9}
+.working-open {margin-left:auto;color:#afe5cb;font-size:13px}
+.working-open::after {content:" ›";font-size:16px}
+#working-now:hover,#working-from-team:hover {border-color:#84d9b3}
+#working-dialog {width:min(526px,calc(100vw - 24px));overflow-wrap:anywhere}
+#working-search {
+  width:100%;height:44px;min-width:0;padding:10px 12px;border-radius:10px;
+  border:1px solid #b2bba455;background:#0f1912;color:#f1efdf;font:500 16px Manrope,system-ui,sans-serif;
+}
+#working-search::placeholder {color:#b8c2ba}
+#working-status {color:#d0d7d0;font-size:14px}
+#working-status:empty {display:none}
+@media(min-height:480px) {
+  #working-dialog[open] {display:flex;flex-direction:column}
+  #working-dialog > :not(#working-list) {flex:none}
+  #working-list {overflow-y:auto;overscroll-behavior:contain;padding:0 5px 2px;margin:0 -5px}
+}
+#working-list section {min-width:0;margin-top:18px}
+#working-list h3 {font:700 15px Manrope,system-ui,sans-serif;margin:0 0 8px;color:#edf3ed}
+.working-batch {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:baseline;
+  padding:14px;border:1px solid #869c8961;background:#ffffff08;color:#f0f5f0;
+  border-radius:12px;font:600 14px/1.4 Manrope,system-ui,sans-serif;text-decoration:none;margin-bottom:6px;
+}
+.working-batch:hover {background:#ffffff12;border-color:#89bc9f}
+.working-batch:focus-visible,#working-now:focus-visible {outline:2px solid #eed29b;outline-offset:3px}
+.working-amount {font-size:17px;font-variant-numeric:tabular-nums;color:#f5d397;text-align:right;max-width:12em}
+.working-meta {color:#c7d1ca;font-size:12px}
+.working-action {color:#a1e1c1;font-size:12px;text-align:right}
+.working-target {outline:3px solid #86e6b8;outline-offset:2px;scroll-margin-top:calc(var(--pending-header-height,90px) + 16px)}
+@media(max-width:760px) {
+  #working-now {margin:0 0 16px;width:100%;font-size:13px}
+  #working-now,#working-from-team {gap:7px;padding:9px 11px;flex-wrap:wrap}
+  #working-names {display:none}
+  .working-batch {padding:12px;gap:6px 8px}
+  .working-amount {font-size:16px;max-width:9em}
+  .working-meta,.working-action {grid-column:1/-1;text-align:left}
+}
+@media(max-width:380px) {
+  .working-batch {grid-template-columns:1fr}
+  .working-amount {text-align:left;max-width:100%}
+}

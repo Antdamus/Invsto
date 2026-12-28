@@ -4260,6 +4260,7 @@ function repaintItemSearch(lines) {
     }
   });
   repaintLatestFoundButton();
+  window.OGPendingBatches?.refreshDirectory();
 }
 async function setItemMissing(lineId, missing) {
   const line = state.orders.find(row => row.id === lineId);
@@ -14682,7 +14683,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (!openedTask) {
     const requestedOrders = getRequestedEbayOrderNumbers();
     if (requestedOrders.length) await applyEbayLaunchOrderSelection();
-    else applyRequestedEbayBuyerSelection();
+    else if (!applyRequestedEbayBuyerSelection()) window.OGPendingBatches?.openLinkedBatch();
   }
   markEbayTransferReceiverReady();
   startItemSearchUpdates();

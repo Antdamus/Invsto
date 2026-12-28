@@ -5,7 +5,7 @@ import {test, before, after} from 'node:test';
 import {chromium, webkit, expect} from '@playwright/test';
 
 const root = new URL('../', import.meta.url);
-let server, browser, origin;
+let server, browser, browserServer, origin;
 before(async () => {
   server = createServer(async (req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
@@ -19,10 +19,22 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await (process.env.INVSTO_ITEM_BROWSER === 'webkit' ? webkit : chromium).launch();
+  const engine = process.env.INVSTO_ITEM_BROWSER === 'webkit' ? webkit : chromium;
+  browserServer = await engine.launchServer();
+  browser = await engine.connect(browserServer.wsEndpoint());
   await mkdir(new URL('../test-results', import.meta.url), {recursive: true});
 });
-after(async () => { await browser?.close(); await new Promise(resolve => {server.close(resolve); server.closeAllConnections();}); });
+after(async () => {
+  // Use the bag scanner suite's bounded teardown for WebKit on Windows.
+  const timer = setTimeout(() => browserServer?.kill().catch(() => {}), 5000);
+  try {
+    await browser?.close();
+    await browserServer?.close();
+  } finally {
+    clearTimeout(timer);
+    await new Promise(resolve => {server.close(resolve);server.closeAllConnections();});
+  }
+});
 
 async function open(t, {width = 390, admin = false} = {}) {
   const context = await browser.newContext({viewport: {width, height: 844}, hasTouch: true});
@@ -1052,6 +1064,168 @@ test('shared batch activity follows each worker across buyer cards, packing, idl
   await expect(badge(desktop,'buyer_3')).toBeHidden();
   assert.equal(tabs.size,0);
   for(const p of clients)assert.deepEqual(await p.evaluate(()=>databaseWrites),[]);
+});
+
+async function openWorkingNow(t,width){
+  const page=await open(t,{width});
+  await page.addScriptTag({url:origin+'/pending-batch-activity.js'});
+  await page.evaluate(()=>{
+    const row=(buyer_key,staff_id,staff_name)=>({buyer_key,staff_id,staff_name,seconds_left:75});
+    window.liveStaff=[row('jewelrylover_28','alex','Alex Rivera'),row('jewelrylover_28','alex','Alex Rivera'),
+      row('jewelrylover_28','jordan','Jordan'),row('buyer_2','alex','Alex Rivera')];
+    window.OGOrderLiveUpdates={subscribe:(_,fn)=>{window.updateWorkers=()=>fn({kind:'batch_activity'});}};
+    const old=supabase.rpc;
+    supabase.rpc=(name,args)=>{
+      if(name!=='sync_pending_batch_activity'||args?._tab_id)return old(name,args);
+      return window.testOffline?{error:{message:'offline'}}:{data:structuredClone(liveStaff)};
+    };
+    state.orders[0].total_price=144.55;
+    state.orders[0].item_search={is_missing:false,updated_by:'alex',updated_at:'2026-12-27T10:04:00Z'};
+    state.orders[1].total_price=800.47;
+    state.orders[2].total_price=1890.99;
+    applyOrderFilters();
+    OGPendingBatches.start();
+  });
+  await expect(page.locator('#working-now [data-worker-count]')).toHaveText('2');
+  return page;
+}
+
+for(const width of [320,390,1366])test('Working now lists each worker and full shared batch amount and locates the buyer at '+width+'px',async t=>{
+  const page=await openWorkingNow(t,width);
+  const button=page.locator('#working-now'),dialog=page.locator('#working-dialog');
+  const cards=dialog.locator('.working-batch');
+  const alex=dialog.locator('section').filter({hasText:'Alex Rivera'});
+  const target=page.locator('.buyer-order-card[data-buyer-key="jewelrylover_28"]');
+  await expect(button).toBeVisible();
+  await expect(target.locator('.buyer-card-value')).toHaveText('$945.02');
+  if(width===390)await page.screenshot({path:'test-results/working-now-page.png'});
+  await button.click();
+  await expect(dialog.locator('h3')).toHaveCount(2);
+  await expect(alex.locator('a')).toHaveCount(2);
+  await expect(cards.filter({hasText:'Shared batch'})).toHaveCount(2);
+  await expect(cards.filter({hasText:'$945.02'})).toHaveCount(2);
+  await expect(alex).toContainText('$1,890.99');
+  await expect(alex).toContainText('1 of 2 lines found');
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await dialog.screenshot({path:'test-results/working-now-'+width+'.png'});
+  const search=dialog.locator('#working-search');
+  await search.fill('Jordan');
+  await expect(cards).toHaveCount(1);
+  await search.fill('BUYER_2');
+  await expect(cards).toHaveCount(1);
+  await search.fill('11-22222-33331');
+  await expect(cards).toHaveCount(2);
+  await search.fill('absent');
+  await expect(dialog).toContainText('No matching');
+  await search.fill('');
+  await page.evaluate(()=>{state.orders[1].item_search={is_missing:false};repaintItemSearch([state.orders[1]]);});
+  await expect(alex).toContainText('2 of 2 lines found');
+  await page.evaluate(()=>{liveStaff=liveStaff.filter(person=>person.staff_id!=='jordan');updateWorkers();});
+  await expect(dialog.locator('h3')).toHaveCount(1);
+  await expect(button.locator('[data-worker-count]')).toHaveText('1');
+  await expect(dialog).not.toContainText('Shared batch');
+  await alex.locator('[data-working-buyer="jewelrylover_28"]').click();
+  await expect(target).toBeFocused();
+  await expect(target.locator('[data-buyer-expand-key]')).toHaveAttribute('aria-expanded','true');
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator('#fulfillment-workflow')).toBeHidden();
+  await page.locator('#found-by-staff').click();
+  await page.locator('#working-from-team').click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate(()=>{liveStaff=[];updateWorkers();});
+  await expect(dialog).toContainText('No one is working');
+  await expect(cards).toHaveCount(0);
+  await page.locator('#working-close').click();
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
+test('Working now keeps the full amount across filters and opens the exact hidden batch without taking it over',async t=>{
+  const page=await openWorkingNow(t,390);
+  await page.locator('#order-search').fill('buyer_3');
+  await page.locator('#working-now').click();
+  const hidden=page.locator('#working-list [data-working-user="alex"][data-working-buyer="jewelrylover_28"]');
+  await expect(hidden).toContainText('$945.02');
+  await expect(hidden).toHaveAttribute('target','_blank');
+  const href=await hidden.getAttribute('href');
+  assert.equal(href,'pending-orders.html#batch=jewelrylover_28');
+  const [second]=await Promise.all([page.context().waitForEvent('page',{timeout:7000}),hidden.click()]);
+  await second.waitForURL(origin+'/'+href,{timeout:7000});
+  for(const file of ['pending-orders.js','pending-batch-activity.js'])await second.addScriptTag({url:origin+'/'+file});
+  await second.evaluate(orders=>{
+    window.databaseWrites=[];
+    window.supabase={rpc:(name,args)=>{databaseWrites.push({name,args});return {data:[]};}};
+    state.orders=orders;
+    state.orders[2].order.buyer_username='jewelrylover_280';
+    state.orders[2].searchText+=' jewelrylover_280';
+    for(const line of state.orders){
+      state.queueVideoReceiptLoadedOrderIds.add(line.order_id);
+      state.sharedOrderNoteHistory.set(line.order_id,{data:{tasks:[],events:[]}});
+    }
+    watchQueueCompletionPhotos=watchQueueShippingLabels=scheduleQueueVideoReceiptEvidenceHydration=()=>{};
+    hydrateBuyerGroupNotes=async()=>{};
+    OGPendingBatches.openLinkedBatch();
+  },await page.evaluate(()=>state.orders));
+  await expect(second.locator('.buyer-order-card')).toHaveCount(1);
+  await expect(second.locator('.buyer-order-card[data-buyer-key="jewelrylover_28"]')).toBeFocused();
+  await expect(second.locator('[data-buyer-expand-key]')).toHaveAttribute('aria-expanded','true');
+  assert.deepEqual(await second.evaluate(()=>databaseWrites),[]);
+  await second.close();
+  await expect(page.locator('#order-search')).toHaveValue('buyer_3');
+  await page.evaluate(()=>{
+    state.orders[1].line_status='fulfilled';
+    state.orders[2].sold_for=null;state.orders[2].total_price=null;
+    applyOrderFilters();
+  });
+  await expect(hidden).toContainText('$144.55');
+  await expect(page.locator('[data-working-buyer="buyer_2"]')).toContainText('Total unavailable');
+  await page.evaluate(()=>{window.testOffline=true;updateWorkers();});
+  await expect(page.locator('#working-status')).toContainText('unavailable');
+  await expect(page.locator('#working-list a')).toHaveCount(0);
+  await page.evaluate(()=>{window.testOffline=false;updateWorkers();});
+  await expect(hidden).toContainText('$144.55');
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
+test('Working now protects staged packing and counts a shared batch only once per person',async t=>{
+  const page=await openWorkingNow(t,390);
+  await page.evaluate(()=>{
+    state.activeBuyerKey='buyer_3';
+    state.selectedLine=state.orders[3];
+    state.stagedFulfillments.set('line-3',{line:state.orders[3],mode:'without_inventory',qty:1});
+    state.orders[2].raw_payload={line:{total:{currency:'EUR',value:'89'}}};
+    liveStaff.push({...liveStaff[0],staff_id:'worker',staff_name:'Sky'});
+    liveStaff.push({...liveStaff[0],staff_id:'worker',staff_name:'Sky'});
+    updateWorkers();
+  });
+  await page.locator('#found-by-staff').click();
+  await page.locator('#working-from-team').click();
+  await expect(page.locator('#working-list')).toContainText('Sky (you)');
+  await expect(page.locator('[data-working-user="worker"]')).toHaveCount(1);
+  await expect(page.locator('[data-working-buyer="buyer_2"]')).toContainText('Total unavailable');
+  const alex=page.locator('#working-list [data-working-user="alex"]').first();
+  await expect(alex).toHaveAttribute('target','_blank');
+  await page.locator('#working-close').click();
+  assert.deepEqual(await page.evaluate(()=>[state.selectedLine.id,...state.stagedFulfillments.keys()]),['line-3','line-3']);
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
+test('Working now can read an open batch while looking at Fulfilled without changing that queue',async t=>{
+  const page=await openWorkingNow(t,390);
+  await page.evaluate(()=>{
+    const pending=structuredClone(state.orders);
+    state.orders=state.orders.filter(l=>l.id==='line-7');
+    state.orders[0].line_status='fulfilled';
+    document.getElementById('order-status-filter').value='fulfilled';
+    fetchOrderLineQueue=async status=>status==='pending'?pending:[];
+    applyOrderFilters();
+  });
+  await page.locator('#working-now').click();
+  await expect(page.locator('#working-list')).toContainText('$945.02');
+  await expect(page.locator('#working-list')).toContainText('$1,890.99');
+  await expect(page.locator('#order-status-filter')).toHaveValue('fulfilled');
+  assert.deepEqual(await page.evaluate(()=>state.orders.map(o=>o.id)),['line-7']);
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
 });
 
 async function openFoundWatches(t){

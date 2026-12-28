@@ -30,6 +30,19 @@ the items, select a line, scan a matching bag or work on the buyer's order to
 appear there. Multiple people can work on the same batch. The indicator leaves
 assignments, holds and fulfillment unchanged.
 
+To find a person, choose **Working now → View batches** below the shipment tabs
+or open **Team → Working now** in the header. Search by staff name, buyer or
+order number. Select a batch to show its buyer card. When the full batch is
+outside your view or you have packing or a bag scan open, the link opens a
+new tab so the original queue stays in place. Looking at the directory or
+following a link leaves other workers' activity unchanged.
+
+Each amount uses the buyer card's line totals across the buyer's open orders,
+including lines hidden by your filters. Completed lines are excluded. A
+**Shared batch** shows the same amount for each person. Count it once when
+adding up batches. **Total unavailable** means the app couldn't confirm the
+full dollar amount. The found count covers the whole batch across staff.
+
 Switch batches, collapse the card or use **Step away** to clear activity for
 that tab. After three minutes without interaction the tab steps away automatically.
 If a connection drops, the indicator expires within 75 seconds of the last update.
