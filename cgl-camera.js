@@ -85,9 +85,12 @@
   // Level tilted grouped and wrapped serials before scoring individual words.
   function levelSerial(canvas,line){
     const b=line?.baseline;
-    if(!b || b.x1<=b.x0 || !/(?:\d{2,}\s+\d{2,}|\bSERIAL\s*[:;]?\s*$)/i.test(line.text))return null;
+    if(!b || b.x1<=b.x0)return null;
+    const mixed=/\d{2,}\s+[A-Z]+\d{2,}/i.test(line.text);
+    if(!mixed && !/(?:\d{2,}\s+\d{2,}|\bSERIAL\s*[:;]?\s*$)/i.test(line.text))return null;
     const angle=Math.atan2(b.y1-b.y0,b.x1-b.x0);
-    if(Math.abs(angle)<.04 || Math.abs(angle)>.35)return null;
+    // A small rotation can blur the narrow gaps between short letter pairs.
+    if(Math.abs(angle)<(mixed ? .065 : .04) || Math.abs(angle)>.35)return null;
     const level=document.createElement('canvas');
     level.width=canvas.width;level.height=canvas.height;
     const ctx=level.getContext('2d');
@@ -124,6 +127,50 @@
     }
     prefix.text=value;
     prefix.confidence=data.confidence;
+    return true;
+  }
+  // OCR can assign two copies of a letter to the same patch of ink. Only
+  // consider dropping one if the smaller box is mostly inside the other.
+  function sharedGlyph(word){
+    const symbols=word.symbols||[],text=word.text.toUpperCase();
+    if(symbols.length!==text.length)return null;
+    for(let i=1;i<symbols.length;i++){
+      const a=symbols[i-1].bbox,b=symbols[i].bbox;
+      if(!a || !b || text[i]!==text[i-1])continue;
+      const overlap=Math.min(a.x1,b.x1)-Math.max(a.x0,b.x0);
+      if(overlap>Math.min(a.x1-a.x0,b.x1-b.x0)*.6)return text.slice(0,i)+text.slice(i+1);
+    }
+    return null;
+  }
+  async function readGroup(worker,canvas,box,size){
+    const h=box.y1-box.y0,w=box.x1-box.x0+h*.36;
+    const strip=document.createElement('canvas'),pad=18,scale=size/h;
+    strip.width=Math.round(w*scale)+2*pad;
+    strip.height=Math.round(h*1.36*scale)+2*pad;
+    const ctx=strip.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,strip.width,strip.height);
+    ctx.drawImage(canvas,box.x0-h*.18,box.y0-h*.18,w,h*1.36,pad,pad,strip.width-2*pad,strip.height-2*pad);
+    const {data}=await worker.recognize(strip,{
+      tessedit_pageseg_mode:'7',tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+    },{text:true});
+    return data;
+  }
+  async function verifyGroups(worker,canvas,groups){
+    for(const word of groups){
+      const box=word.bbox,h=box.y1-box.y0;
+      if(h<8 || box.y0<=0 || box.y1>=canvas.height-1)return false;
+      const text=word.text.toUpperCase();
+      if(text.length<2 || !/[A-Z]/.test(text))continue;
+      const single=sharedGlyph(word);
+      if(!single && word.confidence>=80)continue;
+      // Re-read just this group. Try a second scale for weak recognition,
+      // but never override a confident disagreement or guess missing letters.
+      let data=await readGroup(worker,canvas,box,80);
+      if(data.confidence<80)data=await readGroup(worker,canvas,box,50);
+      const value=data.text.trim().toUpperCase();
+      if(value!==(single||text) || !(data.confidence>=80))word.confidence=0;
+      else {word.text=value;word.confidence=data.confidence;}
+    }
     return true;
   }
   // A value on the next row often shares its word box with the colon.
@@ -190,7 +237,11 @@
     }
     const initial=CglSerial.initial(data);
     if(initial && !await verifyInitial(worker,canvas,initial)) return {hit:null,printed:true};
-    const read=CglSerial.locate(data,canvas.width);
+    let read=CglSerial.locate(data,canvas.width);
+    if(read?.word?.groups){
+      if(!await verifyGroups(worker,canvas,read.word.groups))return {hit:null,printed:true};
+      read=CglSerial.locate(data,canvas.width);
+    }
     const hit=read ? await verifyEnding(worker,canvas,read) : null;
     return {hit,wrapped:read?.wrapped,printed:!!level || /\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
   }

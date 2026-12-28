@@ -76,6 +76,29 @@ test('spaced serials need reliable, aligned groups and use the same key for scan
   assert.equal(CGL.candidate({text:line.text,confidence:99},600).safe,false);
 });
 
+test('a spaced serial can end in short letter pairs with reliable, aligned boxes',()=>{
+  const word=(text,x0,x1,confidence=92)=>({text,confidence,bbox:{x0,x1,y0:20,y1:50}});
+  const words=[word('SERIAL',16,120),word(':',132,135),word('2610',150,225),
+    word('Q58',240,300),word('AB',310,350,86),word('RT',364,406)];
+  const data={blocks:[{paragraphs:[{lines:[{text:'SERIAL : 2610 Q58 AB RT',words}]}]}]};
+  const read=()=>CGL.candidate(data,550);
+  assert.deepEqual(read(),{value:'2610Q58ABRT',confidence:86,safe:true});
+  assert.equal(read().value,CGL.normalize('2610 q58 ab rt'));
+  words[5].confidence=40;
+  assert.equal(read().safe,false);
+  words[5].confidence=92;
+  words[5].bbox.y0=39;
+  assert.equal(read().safe,false);
+  words[5].bbox.y0=20;
+  words[5].text='TERMS';
+  assert.equal(read().safe,false);
+  words[5].text='RT';
+  words.push(word('OF',418,445));
+  assert.equal(read().safe,false);
+  words.splice(2,5,word('27',155,192),word('AB',204,246),word('RT',258,298));
+  assert.equal(read().safe,false);
+});
+
 test('isolated line tolerates space after the label but excludes a distant stray digit',()=>{
   const word=(text,x0,x1,y1=60)=>({text,bbox:{x0,x1,y0:20,y1},confidence:91});
   const line={text:'SERIAL : B304089 3',words:[

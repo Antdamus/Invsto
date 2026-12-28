@@ -53,7 +53,13 @@
   // word or stray digit must not turn a partial number into a safe match.
   function groupedWord(words,raw) {
     const parts=raw.split(/\s+/);
-    if(!parts.every((part,i)=>/^[A-Z0-9]+$/.test(part) &&
+    // Some references end with one or two spaced pairs of letters. Only
+    // accept them after a complete identifier, never as arbitrary prose.
+    const suffix=parts.findIndex((part,i)=>i>0 && /^[A-Z]{2}$/.test(part));
+    const core=suffix<0 ? parts : parts.slice(0,suffix);
+    if(suffix>=0 && (!valid(core.join('')) || parts.length-suffix>2 ||
+       !parts.slice(suffix).every(part=>/^[A-Z]{2}$/.test(part))))return null;
+    if(!core.every((part,i)=>/^[A-Z0-9]+$/.test(part) &&
       ((i===0 && part.length===1) || (part.length>=2 && /\d/.test(part))))) return null;
     const start=words.findIndex(w=>w.text.toUpperCase()===parts[0]);
     if(start<0) return null;
@@ -62,7 +68,7 @@
     const first=group[0].bbox,last=group.at(-1).bbox,h=last.y1-last.y0;
     if(group.some(({bbox:b},i)=>Math.abs(b.y0-last.y0)>h*.5 || b.y1-b.y0<h*.55 ||
        (i && (b.x0<group[i-1].bbox.x1 || b.x0-group[i-1].bbox.x1>h*1.25)))) return null;
-    return {bbox:{...last,x0:first.x0},confidence:Math.min(...group.map(w=>w.confidence??0))};
+    return {bbox:{...last,x0:first.x0},confidence:Math.min(...group.map(w=>w.confidence??0)),groups:group};
   }
   function locate(data,width,{singleLine=false}={}) {
     const lines=linesOf(data);

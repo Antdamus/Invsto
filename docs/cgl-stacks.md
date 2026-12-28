@@ -10,7 +10,7 @@ Open CGL Stacks in the Invsto menu. All active employees can open a session, inc
 
 A short rising beep confirms Invsto saved a card. Two lower beeps mean you need to check the screen. Keep the card in hand until you see the result. The scanner alerts you once if it sees certificate text but cannot resolve the serial after several attempts. The speaker button next to Photo turns sounds on or off for this browser. Phone volume and browser audio settings apply.
 
-For a serial printed in groups, keep the first letter and all digit groups inside the guide. Invsto checks a separate initial up close. Spaces are removed when saving, so `K 12345 6789` and `K123456789` find the same card.
+For a serial printed in groups, keep the full line inside the guide, including any letters at the end. Invsto checks an isolated initial or an unclear group up close. It removes spaces when saving, so you can search for `2610 Q58 AB RT` or `2610Q58ABRT` to find the same card.
 
 If the number starts on the next line, center both the SERIAL label and the number in the guide. Invsto checks the value separately when punctuation makes it hard to read. For manual entry, leave out the colon.
 

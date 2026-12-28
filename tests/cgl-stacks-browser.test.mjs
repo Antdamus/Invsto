@@ -381,6 +381,35 @@ test('isolated initial needs visual confirmation and clipped groups wait for a b
   await p.close();
 });
 
+test('spaced letter pairs keep genuine repeats and recheck overlapping characters',async()=>{
+  const p=await open(390);
+  const results=await p.evaluate(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=600;canvas.height=140;
+    const word=(text,x0,x1,confidence=95)=>({text,confidence,bbox:{x0,x1,y0:45,y1:75}});
+    async function scan(overlap,recheck,confidence=93){
+      const group=word('Qq58',236,318,40);
+      group.symbols=[word('Q',236,256),word('q',overlap?245:258,overlap?255:275),
+        word('5',278,296),word('8',299,318)];
+      const words=[word('SERIAL:',30,130),word('2610',144,220),group,word('AB',333,375),word('RT',389,430)];
+      const line={text:words.map(w=>w.text).join(' '),words};
+      return CglCamera.recognize({recognize(image,params){
+        if(image===canvas)return {data:{text:line.text,blocks:[{paragraphs:[{lines:[line]}]}]}};
+        if(image.width>=350 || params.tessedit_pageseg_mode!=='7')throw Error('Expected just the unclear group');
+        return {data:{text:recheck,confidence}};
+      }},canvas);
+    }
+    return [await scan(true,'Q58'),await scan(false,'QQ58'),await scan(false,'Q58'),
+      await scan(true,'W58'),await scan(true,'Q58',42)];
+  });
+  assert.deepEqual(results[0],{value:'2610Q58ABRT',confidence:93,safe:true});
+  assert.deepEqual(results[1],{value:'2610QQ58ABRT',confidence:93,safe:true});
+  for(const hit of results.slice(2)){
+    assert.equal(hit.safe,false);
+    assert.equal(hit.value,'2610QQ58ABRT');
+  }
+  await p.close();
+});
+
 test('wrapped serials isolate punctuation and recheck the actual value before saving',async()=>{
   const p=await open(390);
   const results=await p.evaluate(async()=>{
