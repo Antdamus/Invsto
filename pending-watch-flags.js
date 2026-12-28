@@ -5,6 +5,19 @@
   const brands = {cartier:'Cartier',rolex:'Rolex',ap:'AP',omega:'Omega',other:'Other'};
   let selectedFilter='',pickerId='',hasRead=false;
   const marked = id => saved.get(id)?.is_watch === true;
+  const details = id => marked(id) ? saved.get(id) : null;
+  async function checkWatch(row) {
+    if(!loaded.has(row.id)||errors.has(row.id))await load([row]);
+    if(!loaded.has(row.id)||errors.has(row.id))throw Error('Could not check the Watch marker. Please retry.');
+    return marked(row.id);
+  }
+  function remember(record) {
+    const id=record.order_line_id;
+    if((saved.get(id)?.revision||0)>record.revision)return;
+    versions.set(id,(versions.get(id)||0)+1);
+    saved.set(id,record);loaded.add(id);errors.delete(id);
+    paint();window.OGPendingWork?.watchDetailsChanged?.();
+  }
   const brand = id => marked(id) ? brands[saved.get(id).brand] || '' : '';
   const matches = (row,key) => isOpenOrderLine(row) && marked(row.id) && (key==='all'||saved.get(row.id).brand===key);
   const icon = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6V2h6v4M9 18v4h6v-4M12 9v3l2 1"/></svg>';
@@ -72,7 +85,7 @@
           if(busy.has(id)||reads.get(id)!==versions.get(id))continue;
           const next=records.get(id);
           if((next?.revision||0)<(saved.get(id)?.revision||0))continue;
-          if(!loaded.has(id)||saved.get(id)?.is_watch!==next?.is_watch||saved.get(id)?.brand!==next?.brand)changed=true;
+          if(!loaded.has(id)||saved.get(id)?.revision!==next?.revision)changed=true;
           if(next)saved.set(id,next);else saved.delete(id);
           loaded.add(id);errors.delete(id);
         }
@@ -83,6 +96,7 @@
     }
     hasRead=true;paint();
     if(changed&&selectedFilter)applyOrderFilters();
+    if(changed)window.OGPendingWork?.watchDetailsChanged?.();
   }
   async function set(id,key,expectedRevision) {
     const row=state.orders.find(row=>row.id===id);
@@ -90,13 +104,21 @@
     busy.add(id);versions.set(id,(versions.get(id)||0)+1);errors.delete(id);paint();
     let retry=false;
     try {
-      const {data,error}=await supabase.rpc('set_order_line_watch_brand',{_order_line_id:id,_is_watch:key!==null,_expected_revision:expectedRevision,_brand:key});
-      if(error)throw error;
-      const result=Array.isArray(data)?data[0]:data;
+      let result;
+      if(key&&row.item_search?.is_missing===false&&!window.OGPendingWork?.missingWatch?.(id)){
+        const response=await window.OGWatchDetails.run(row,'brand',{_brand:key,_revision:expectedRevision});
+        if(!response)return false;
+        result=response.watch;
+      }else{
+        const {data,error}=await supabase.rpc('set_order_line_watch_brand',{_order_line_id:id,_is_watch:key!==null,_expected_revision:expectedRevision,_brand:key});
+        if(error)throw error;
+        result=Array.isArray(data)?data[0]:data;
+      }
       if(result?.order_line_id!==id||result.is_watch!==(key!==null)||(result.brand??null)!==key)throw Error('Could not confirm the watch brand. Retry.');
       saved.set(id,result);loaded.add(id);
       setStatus(key?brands[key]+' watch saved.':'Watch marker removed.','success');
       if(selectedFilter)applyOrderFilters();
+      window.OGPendingWork?.watchDetailsChanged?.();
       return true;
     } catch(error){
       errors.set(id,error.message||'Could not save Watch marker.');retry=error.code==='40001';
@@ -145,7 +167,7 @@
       if(success){if(dialog.open)dialog.close();}
       else {
         expectedRevision=saved.get(id)?.revision||0;
-        updatePicker(errors.get(id)||'Review the current watch brand and try again.');
+        updatePicker(errors.get(id)||'Choose a brand to save it to this order line.');
       }
     };
     dialog.oncancel=event=>{if(busy.has(id))event.preventDefault();};
@@ -153,5 +175,5 @@
     dialog.showModal();
   }
   const watchLine=line;
-  window.OGOrderWatches={line:row=>watchLine(row)+(window.OGPendingWork?.line(row,{watchOnly:true})||''),summary,load,start,marked,brands,matches,counters,orderCounts};
+  window.OGOrderWatches={line:row=>watchLine(row)+(window.OGPendingWork?.line(row,{watchOnly:true})||''),summary,load,start,marked,details,checkWatch,remember,brands,matches,counters,orderCounts};
 })();

@@ -23,14 +23,32 @@ revision; a changed CGL requirement cannot be accidentally undone. Later, open
 optional and the release is audited. Linked tasks stay open, and other blockers
 still apply. CGL/missing-watch corrections keep their dedicated correction flows.
 
-**Watch → Set Pending CGL** opens **Missing CGL** for that watch. Enter its model
-number or serial number and select **Set Pending CGL**. Either field is enough.
-The buyer’s Waiting summary, the watch line and its certificate details show the
-saved number. Cancel leaves the order unchanged. Earlier requirements without
-a number still work. Save a copy in the certificate panel, then confirm it belongs
-to the watch. Confirmation is available in Pending Orders, Packaging and History.
-A wrong/voided certificate reopens its requirement. Removing a requirement needs
-a correction reason; removing Watch cannot silently erase an existing requirement.
+### Identifying a found watch
+
+Staff can choose the brand or mark **Item found** first. The second step asks for
+a model number, serial number, or one or two photos of that watch. **Mark watch
+found** on a missing-watch alert uses the same details. Marking an item missing
+doesn't require details. Cancel leaves the current action unfinished.
+
+On a phone, use **Take photo** for the camera or **Choose photos** for saved pictures.
+Check the preview before saving. Use photos of the actual watch. Invsto keeps
+these private pictures separate from existing order screenshots, receipt images,
+and certificate copies. Only photos added here count for identification.
+
+Use **Work status → Serial number not visible** to see open watches identified
+by photo. Combine it with **Pending CGL** to narrow the list. Open **View photo**
+or **View photos** on a matching watch. One watch counts once even with two photos.
+
+**Watch → Set Pending CGL** reuses that watch's saved details. If none are saved,
+the same form opens. A model or serial saved here also appears on the buyer's
+Waiting summary and in the certificate details. Earlier requests remain usable.
+Save a copy in the certificate panel and confirm that it belongs to the watch.
+Confirmation is available in Pending Orders, Packaging and History. A voided
+certificate reopens its requirement. Staff need a correction reason to remove it.
+
+Apply `20261228170000_pending_watch_identification.sql` before publishing the
+updated page. It adds the staff watch details and the `record_pending_watch`
+function. It leaves the existing certificate confirmation process in place.
 
 Select **Pending CGL** and use **Find a pending CGL** to search the saved model
 or serial number. Partial numbers work. Capitalization, spaces and punctuation

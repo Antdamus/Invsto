@@ -17,7 +17,7 @@ function fixture({watch=true}={}){
  getOrderUrgency:()=>null,requestAnimationFrame(){},setTimeout(){},clearTimeout(){},
  console:{warn(){}},supabase:{rpc:()=>({range:()=>new Promise(resolve=>reads.push(resolve))})},
  document:{getElementById:id=>elements[id],querySelector:()=>null,querySelectorAll:selector=>selector==='[data-work-view]'?workButtons:[],addEventListener:(event,fn)=>listeners[event]=fn},
- window:{OGOrderWatches:{marked:()=>watch},scrollBy(){},addEventListener(){},setInterval(){}}};
+ window:{OGOrderWatches:{marked:()=>watch,details:id=>rows.find(r=>r.id===id)?.details},OGWatchDetails:{photoButton:id=>rows.find(r=>r.id===id)?.details?.watch_photo_paths?'View photo '+id:''},scrollBy(){},addEventListener(){},setInterval(){}}};
  vm.runInNewContext(source,context);const api=context.window.OGPendingWork;api.start();
  const click=(dataset,id)=>listeners.click({target:{closest:selector=>selector==='[data-watch-filter]'&&!dataset.watchFilter?null:{dataset,id,hasAttribute:()=>false}},preventDefault(){},stopPropagation(){}});
  const load=async(data=[])=>{const promise=api.load(rows,{paint:false});reads.at(-1)({data});await promise;};
@@ -71,6 +71,30 @@ test('CGL lookup matches only active identifiers, separates values and keeps mat
  assert.deepEqual(await list([first,{...other,kind:'cgl_remake'}]),['a','b']);
  f.click({},'pending-work-cgl');assert.equal(box.hidden,true);assert.equal(input.value,'');
  assert.deepEqual(f.counts(),{ready:'0',waiting:'2',all:'2'});
+});
+
+test('photo-only watches filter by line, including when combined with Pending CGL in either order',async()=>{
+ const f=fixture(), ids=()=>Array.from(f.api.filter(f.rows),r=>r.id);
+ const count={};f.elements['pending-work-photo']={setAttribute(){},querySelector:()=>count};
+ f.rows[0].details={watch_photo_paths:['front','back']};
+ f.rows[1].details={watch_serial:'001-WSSA'};
+ f.rows[2].details={watch_photo_paths:['other']};
+ const pending=[blocker({kind:'cgl',line_ids:['a'],reason:'Pending CGL · Serial number not visible'}),
+  blocker({id:'other',kind:'cgl',line_ids:['b'],reason:'Pending CGL'})];
+ await f.load(pending);
+ assert.deepEqual([...f.api.matchingCglLines('001WSSA')],['b']);
+ assert.deepEqual([...f.api.matchingCglLines('visible')],[]);
+ const photos=()=>f.click({},'pending-work-photo'), cgl=()=>f.click({},'pending-work-cgl');
+ photos();assert.deepEqual(ids(),['a','c']);assert.equal(count.textContent,'2');
+ assert.match(f.api.summary({key:'other',lines:[f.rows[2]]}),/View photo c/);
+ f.click({workView:'ready'});assert.deepEqual(ids(),['c']);assert.equal(count.textContent,'1');
+ cgl();assert.deepEqual(ids(),['a']);assert.equal(count.textContent,'1');
+ assert.doesNotMatch(f.api.summary({key:'buyer',lines:[f.rows[0]]}),/001-WSSA/);
+ photos();assert.deepEqual(ids(),['a','b']);
+ photos();assert.deepEqual(ids(),['a']);
+ f.click({},'pending-work-show-all');assert.deepEqual(ids(),['a','b']);
+ cgl();assert.deepEqual(ids(),['a','c']);
+ f.rows[2].details=null;f.api.watchDetailsChanged();assert.deepEqual(ids(),['a']);
 });
 
 test('a failed read does not classify orders as ready and a late read cannot erase a newer hold',async()=>{

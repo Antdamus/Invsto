@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <link rel="stylesheet" href="pending-orders.css?v=20261030-phone-tracking" />
   <link rel="stylesheet" href="ebay-auto-sync.css?v=20261025" />
-  <link rel="stylesheet" href="pending-work-queue.css?v=20261228-cgl-search" />
+  <link rel="stylesheet" href="pending-work-queue.css?v=20261228-watch-photo" />
   <link rel="stylesheet" href="extension-updates.css?v=20261003" />
   <script src="extension-updates.js?v=20261117-signed-firefox" defer></script>
   <link rel="stylesheet" href="bag-order-links.css?v=20260930" />
@@ -519,6 +519,7 @@
                 <button type="button" data-work-view="all" aria-pressed="false">All <span data-work-count>…</span></button>
                 <div class="pending-watch-filters">
                   <button type="button" id="pending-work-cgl" aria-pressed="false" aria-controls="pending-cgl-lookup">Pending CGL <span>…</span></button>
+                  <button type="button" id="pending-work-photo" aria-pressed="false">Serial number not visible <span>…</span></button>
                   <button type="button" id="pending-work-remake" aria-pressed="false">CGL remake <span>…</span></button>
                   <button type="button" id="pending-work-missing" aria-pressed="false">Missing watches <span>…</span></button>
                   <button type="button" id="pending-work-boxes" aria-pressed="false">Missing boxes <span>…</span></button>
@@ -1532,22 +1533,40 @@
   <dialog id="pending-cgl-dialog" class="pending-work-dialog" aria-labelledby="pending-cgl-title" aria-describedby="pending-cgl-item pending-cgl-hint">
     <header>
       <div><small>PENDING ORDERS</small><h2 id="pending-cgl-title">Missing CGL</h2></div>
-      <button type="button" id="pending-cgl-close" aria-label="Close missing CGL">×</button>
+      <button type="button" id="pending-cgl-close" aria-label="Close watch details">×</button>
     </header>
     <p id="pending-cgl-item"></p>
-    <p class="pending-work-hint" id="pending-cgl-hint">Enter the watch’s model number or serial number. Only one is needed.</p>
+    <p class="pending-work-hint" id="pending-cgl-hint">Enter the watch’s model or serial number, or add photos of the watch.</p>
     <form id="pending-cgl-form" autocomplete="off">
       <label for="pending-cgl-model">Model number</label>
-      <input type="text" id="pending-cgl-model" maxlength="100" autocapitalize="characters" autocorrect="off" spellcheck="false" autofocus />
+      <input type="text" id="pending-cgl-model" maxlength="100" autocapitalize="characters" autocorrect="off" spellcheck="false" />
       <div class="pending-cgl-or" aria-hidden="true">or</div>
       <label for="pending-cgl-serial">Serial number</label>
       <input type="text" id="pending-cgl-serial" maxlength="100" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" />
+      <div class="pending-cgl-or" aria-hidden="true">or</div>
+      <div class="watch-photo-actions">
+        <button type="button" id="watch-take-photo">Take photo</button>
+        <button type="button" id="watch-choose-photo">Choose photos</button>
+        <input id="watch-camera" type="file" accept="image/*" capture="environment" hidden />
+        <input id="watch-file" type="file" accept="image/*" multiple hidden />
+      </div>
+      <p class="pending-work-hint" id="watch-photo-hint">Use one or two photos of the actual watch. Screenshots don’t count. Find these watches under <strong>Serial number not visible</strong>.</p>
+      <div id="watch-photo-preview" hidden></div>
       <p id="pending-cgl-status" role="status" aria-live="polite"></p>
       <footer>
         <button type="button" id="pending-cgl-cancel">Cancel</button>
-        <button class="primary-btn" type="submit">Set Pending CGL</button>
+        <button class="primary-btn" id="pending-cgl-submit" type="submit">Set Pending CGL</button>
       </footer>
     </form>
+  </dialog>
+  <dialog id="watch-photo-viewer" class="pending-work-dialog" aria-labelledby="watch-photo-title">
+    <header>
+      <div><small>PENDING ORDERS</small><h2 id="watch-photo-title">Watch photo</h2></div>
+      <button type="button" id="watch-photo-close" aria-label="Close watch photo">×</button>
+    </header>
+    <p id="watch-photo-item"></p>
+    <p id="watch-photo-status" role="status"></p>
+    <div id="watch-photo-images"></div>
   </dialog>
   <dialog id="cgl-remake-dialog" class="pending-work-dialog" aria-labelledby="cgl-remake-title">
     <header>
@@ -1576,8 +1595,9 @@
       <button type="button" data-watch-remove hidden>Remove Watch marker</button>
     </form>
   </dialog>
-  <script src="pending-watch-flags.js?v=20261227-boxes-omega"></script>
-  <script src="pending-work-queue.js?v=20261228-cgl-search"></script>
+  <script src="pending-watch-details.js?v=20261228-watch-photo"></script>
+  <script src="pending-watch-flags.js?v=20261228-watch-photo"></script>
+  <script src="pending-work-queue.js?v=20261228-watch-photo"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="buyer-promise-checkout.js?v=20261013-photos"></script>
   <script src="partial-refund-facts.js?v=20261105-durable-approval"></script>
@@ -1592,9 +1612,9 @@
   <script src="bulk-order-cancellation.js?v=20261203"></script>
   <script src="pending-payment-report.js?v=20261219-review"></script>
   <script src="pending-payment.js?v=20261219-replays"></script>
-  <script src="pending-orders.js?v=20261228-cgl-search"></script>
+  <script src="pending-orders.js?v=20261228-watch-photo"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
-  <script src="pending-bag-scan.js?v=20261219-payment"></script>
+  <script src="pending-bag-scan.js?v=20261228-watch-photo"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>
 </body>
 </html>

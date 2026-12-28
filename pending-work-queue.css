@@ -65,6 +65,21 @@ mark.pending-cgl-reference{padding:2px 5px;border-radius:4px;background:#f1d39b;
 .pending-cgl-or::before,.pending-cgl-or::after{content:"";flex:1;border-top:1px solid #b2bba430}
 #pending-cgl-form footer{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
 #pending-cgl-form .primary-btn{flex:1 1 auto}
+.watch-photo-actions{display:flex;flex-wrap:wrap;gap:8px}
+.watch-photo-actions button{flex:1 1 auto;font-size:14px}
+#watch-photo-hint{margin:8px 0 0}
+#watch-photo-preview:not([hidden]){display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
+#watch-photo-preview img{width:90px;height:90px;border-radius:10px;object-fit:contain;background:#0c130e}
+#watch-photo-preview>div{display:grid;justify-items:center;gap:4px}
+#watch-photo-preview button{font-size:14px}
+#watch-photo-viewer{overflow-wrap:anywhere}
+#watch-photo-images{display:grid;gap:12px}
+#watch-photo-viewer img{width:100%;max-height:68dvh;object-fit:contain;border-radius:10px}
+#watch-photo-status:empty{display:none}
+#pending-work-photo{white-space:normal}
+.pending-work-summary .watch-photo-link{color:#f1d39b;text-decoration:underline}
+.pending-work-dialog .watch-photo-link{margin:6px 0}
+.pending-work-dialog #pending-cgl-form input:disabled{opacity:.55}
 .pending-cgl-reference{max-width:100%;min-width:0;overflow-wrap:anywhere;color:#ffe0a3;font-size:13px}
 #cgl-remake-dialog>button{display:block;width:100%;margin-top:10px}
 #cgl-remake-dialog form button{margin-top:10px}

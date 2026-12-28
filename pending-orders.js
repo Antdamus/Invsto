@@ -4205,9 +4205,16 @@ async function setItemMissing(lineId, missing) {
   itemSearchReadVersions.set(lineId, (itemSearchReadVersions.get(lineId) || 0) + 1);
   repaintItemSearch([line]);
   try {
-    const {data, error} = await supabase.rpc("set_pending_order_item_missing", {_order_line_id: lineId, _is_missing: missing});
-    if (error) throw error;
-    const saved = Array.isArray(data) ? data[0] : data;
+    let saved;
+    if (!missing && await window.OGOrderWatches?.checkWatch?.(line)) {
+      const result = await window.OGWatchDetails.run(line, "found");
+      if (!result) return;
+      saved = result.item_search;
+    } else {
+      const {data, error} = await supabase.rpc("set_pending_order_item_missing", {_order_line_id: lineId, _is_missing: missing});
+      if (error) throw error;
+      saved = Array.isArray(data) ? data[0] : data;
+    }
     if (!saved || saved.order_line_id !== lineId) throw new Error("Could not confirm the item status. Please try again.");
     // A queue refresh may have replaced the object while this save was pending.
     for (const current of [line, ...state.orders.filter(row => row.id === lineId)]) current.item_search = saved;

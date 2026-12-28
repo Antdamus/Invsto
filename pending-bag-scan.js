@@ -371,6 +371,10 @@
       const id = current.line.id, entry = current;
       saving = true; refresh();
       try {
+        if ((entry.review?.photos?.length || entry.inventory?.bag) && await window.OGOrderWatches?.checkWatch?.(entry.line)) {
+          // Bag screenshots are receipt evidence. A watch requires its own identification.
+          if (!await window.OGWatchDetails.run(entry.line,'bag')) {saving=false;refresh();return;}
+        }
         if(entry.inventory?.bag && entry.inventory.bag.order_line_id!==id) {
           const {data,error}=await supabase.rpc('connect_existing_inventory_bag',{_lot_id:entry.inventory.bag.lot_id,_order_line_id:id,_expected_revision:entry.inventory.bag.revision});
           if(error)throw error;

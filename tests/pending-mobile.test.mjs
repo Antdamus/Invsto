@@ -27,7 +27,8 @@ after(async () => { await browser?.close(); await new Promise(resolve => {server
 async function open(t, {width = 390, admin = false} = {}) {
   const context = await browser.newContext({viewport: {width, height: 844}, hasTouch: true});
   t.after(() => context.close());
-  await context.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
+  // WebKit also intercepts local blob: previews from the phone photo inputs.
+  await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   const page = await context.newPage(); page.setDefaultTimeout(7000);
   const errors = []; page.on('pageerror', e => errors.push(e.message)); t.after(() => assert.deepEqual(errors, []));
   await page.goto(origin + '/pending-orders.html');
@@ -914,9 +915,165 @@ test('watch directory opens the matching brands from all pending orders on phone
   }
 });
 
-for(const width of [390,1440])test('missing CGL requires a model or serial on the selected watch at '+width+'px',async t=>{
+async function openFoundWatches(t){
+  const page=await open(t,{width:390});
+  for(const file of ['pending-watch-details.js','pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});
+  await page.evaluate(async()=>{
+    state.orders[0].item_title='Watch with receipt screenshot';
+    state.orders[1].item_title='Another watch from the same buyer';
+    const fallback=supabase.rpc;
+    let holds=[];
+    window.mockWatches={};window.mockUploads={};
+    supabase.from=table=>table==='order_line_watch_flags'
+      ? {select:()=>({in:async()=>({data:Object.values(mockWatches)})})}
+      : {select:()=>({in:()=>({is:()=>({order:async()=>({data:[]})})})})};
+    supabase.storage={from:bucket=>({
+      upload:async(path,blob)=>{
+        if(bucket!=='order-evidence-photos'||blob.type!=='image/jpeg'||mockUploads[path])throw Error('Unexpected upload');
+        if(window.failUpload&&path.includes('2-of-2'))return {error:{message:'Upload failed'}};
+        mockUploads[path]=URL.createObjectURL(blob);
+        return {data:{path}};
+      },createSignedUrl:async path=>({data:{signedUrl:mockUploads[path]}})
+    })};
+    supabase.rpc=(name,args)=>{
+      if(name==='list_pending_order_work')return {range:async()=>({data:holds})};
+      const id=args?._order_line_id, item_search={order_line_id:id,is_missing:args?._is_missing??false,updated_at:new Date().toISOString()};
+      if(name==='set_pending_order_item_missing')return {data:item_search};
+      if(name==='set_order_line_watch_brand')return {data:mockWatches[id]={order_line_id:id,is_watch:true,brand:args._brand,revision:1}};
+      if(name==='create_pending_order_work'&&args._kind==='watch_missing'){
+        holds=[{id:args._id,kind:'watch_missing',buyer_key:getBuyerKey(state.orders[0]),line_ids:args._line_ids,active:true,revision:1}];
+        return {data:args._id};
+      }
+      if(name==='record_pending_watch'){
+        const prev=mockWatches[id];
+        if(!prev?.watch_serial&&!prev?.watch_model&&!prev?.watch_photo_paths){
+          if(!args._photo_paths&&!args._model&&!args._serial)return {data:{needs_details:true}};
+          mockWatches[id]={order_line_id:id,is_watch:true,brand:args._brand||prev.brand,revision:2,
+            watch_serial:args._serial,watch_model:args._model,watch_photo_paths:args._photo_paths};
+          databaseWrites.push(args);
+        }
+        const watch=mockWatches[id];
+        if(args._action==='watch_found')holds=holds.filter(h=>h.id!==args._work_id);
+        if(args._action==='cgl'){
+          const reason='Pending CGL · '+(watch.watch_photo_paths?'Serial number not visible':'Serial number '+watch.watch_serial);
+          holds.push({id:args._work_id,kind:'cgl',reason,buyer_key:getBuyerKey(state.orders[0]),line_ids:[id],active:true,revision:1});
+        }
+        return {data:{watch,item_search,work_id:args._work_id}};
+      }
+      return fallback(name,args);
+    };
+    OGPendingWork.start();await OGPendingWork.load(state.orders,{paint:false});await OGOrderWatches.load();OGOrderWatches.start();applyOrderFilters();
+  });
+  const toggle=page.locator('.buyer-order-card').filter({hasText:/jewelrylover_28/i}).first().locator('[data-buyer-expand-key]').first();
+  const expand=async()=>{if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();};
+  await expand();
+  const first=page.locator('[data-line-id="line-0"]'),second=page.locator('[data-line-id="line-1"]');
+  const identify=page.locator('#pending-cgl-dialog'),brand=page.locator('[data-watch-choice="rolex"]');
+  const choose=async()=>{await first.locator('[data-watch-toggle]').click();await brand.click();};
+  const testPhoto=async name=>{
+    const png=await page.evaluate(()=>document.createElement('canvas').toDataURL().split(',')[1]);
+    return {name,mimeType:'image/png',buffer:Buffer.from(png,'base64')};
+  };
+  return {page,first,second,identify,choose,brand,expand,testPhoto};
+}
+
+test('found watch before brand prompts on brand, preserves cancel and reuses the serial for CGL',async t=>{
+  const {page,first,identify,choose,brand}=await openFoundWatches(t);
+  await first.locator('[data-item-found]').click();
+  await expect(first.locator('[data-item-found]')).toHaveAttribute('aria-pressed','true');
+  await expect(identify).toBeHidden();
+  await choose();await expect(identify).toBeVisible();
+  await page.locator('#pending-cgl-cancel').click();
+  await expect(brand).toBeEnabled();assert.deepEqual(await page.evaluate(()=>mockWatches),{});
+  await brand.click();await identify.getByLabel('Serial number').fill('R750509');
+  await page.locator('#pending-cgl-submit').click();await expect(identify).toBeHidden();
+  await expect(first).toContainText('R750509');
+  await first.locator('[data-work-cgl-add]').click();
+  await expect(page.locator('[data-work-view="waiting"] [data-work-count]')).toHaveText('1');
+  await expect(identify).toBeHidden();
+  await page.locator('#pending-work-cgl').click();
+  await page.locator('#pending-cgl-search').fill('750509');
+  await expect(page.locator('.pending-work-summary')).toContainText('R750509');
+  assert.equal(await page.evaluate(()=>databaseWrites.length),1);
+});
+
+test('watch photos from camera and phone gallery replace numbers on found, independent of receipt screenshots',async t=>{
+  const {page,first,second,identify,choose,expand,testPhoto}=await openFoundWatches(t);
+  await choose();await expect(first.locator('[data-watch-toggle]')).toContainText('Rolex');
+  await first.locator('[data-item-search]').click();
+  await expect(first.locator('[data-item-search]')).toHaveAttribute('aria-pressed','true');
+  await expect(identify).toBeHidden();
+  await first.locator('[data-item-found]').click();
+  await expect(identify).toBeVisible();
+  await expect(page.locator('#watch-camera')).toHaveAttribute('capture','environment');
+  await expect(page.locator('#watch-file')).not.toHaveAttribute('capture','environment');
+  const pick=async (button,files)=>{
+    const [picker]=await Promise.all([page.waitForEvent('filechooser'),page.locator(button).click()]);
+    await picker.setFiles(files);
+  };
+  const front=await testPhoto('front.png'), back=await testPhoto('back.png');
+  const preview=page.locator('#watch-photo-preview img');
+  await pick('#watch-choose-photo',[front,back]);await expect(preview).toHaveCount(2);
+  await page.locator('#pending-cgl-cancel').click();
+  await expect(first.locator('[data-item-found]')).toHaveAttribute('aria-pressed','false');
+  assert.deepEqual(await page.evaluate(()=>Object.keys(mockUploads)),[]);
+  await first.locator('[data-item-found]').click();await expect(preview).toHaveCount(0);
+  await pick('#watch-take-photo',front);await expect(preview).toHaveCount(1);
+  await pick('#watch-choose-photo',back);await expect(preview).toHaveCount(2);
+  await expect(page.locator('#watch-take-photo')).toBeDisabled();
+  await identify.getByText('Remove photo 2').click();await expect(preview).toHaveCount(1);
+  await pick('#watch-choose-photo',back);await expect(preview).toHaveCount(2);
+  assert.equal(await identify.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  await identify.screenshot({path:'test-results/watch-photos-mobile.png'});
+  await page.evaluate(()=>{window.failUpload=true;});
+  await page.locator('#pending-cgl-submit').click();await expect(identify.getByRole('status')).toContainText('Upload failed');
+  assert.equal(await page.evaluate(()=>state.orders[0].item_search.is_missing),true);
+  await page.evaluate(()=>{window.failUpload=false;});
+  await page.locator('#pending-cgl-submit').click();
+  await expect(first.locator('[data-item-found]')).toHaveAttribute('aria-pressed','true');
+  await expect(second.locator('[data-watch-photo]')).toHaveCount(0);
+  const paths=await page.evaluate(()=>Object.keys(mockUploads));
+  assert.equal(paths.length,2);assert.match(paths[0],/^watch-identification\/line-0\/[a-f0-9-]+\/1-of-2.jpg$/);
+  assert.equal(paths[1],paths[0].replace('1-of-2','2-of-2'));
+  const photos=page.locator('#pending-work-photo');
+  await expect(photos).toContainText('Serial number not visible 1');
+  await photos.click();await expand();
+  await expect(second).toHaveCount(0);
+  await first.locator('[data-watch-photo]').click();
+  await expect(page.locator('#watch-photo-images img')).toHaveCount(2);
+  await page.locator('#watch-photo-close').click();
+  await first.locator('[data-work-cgl-add]').click();
+  await expect(page.locator('[data-work-view="waiting"] [data-work-count]')).toHaveText('1');
+  await expect(identify).toBeHidden();
+  await page.locator('#pending-work-cgl').click();
+  await expect(photos).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('#pending-work-cgl')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.pending-work-summary [data-watch-photo]')).toHaveCount(1);
+  await expect(second).toHaveCount(0);
+  assert.equal(await page.evaluate(()=>databaseWrites.length),1);
+});
+
+test('watch photos are also accepted when clearing the separate missing-watch alert',async t=>{
+  const {page,first,identify,choose,expand,testPhoto}=await openFoundWatches(t);
+  await choose();await first.locator('[data-work-missing-add]').click();
+  await expect(page.locator('[data-work-view="waiting"] [data-work-count]')).toHaveText('1');
+  await expect(identify).toBeHidden();
+  await page.locator('#pending-work-missing').click();await expand();
+  await first.locator('[data-work-missing-manage]').click();
+  await page.locator('[id^="found-"][type="checkbox"]').check();
+  await page.locator('[data-work-found]').click();
+  await expect(identify).toBeVisible();
+  await page.locator('#watch-file').setInputFiles(await testPhoto('watch.png'));
+  await expect(page.locator('#watch-photo-preview img')).toHaveCount(1);
+  await page.locator('#pending-cgl-submit').click();
+  await expect(page.locator('#pending-work-dialog')).toBeHidden();
+  await expect(page.locator('#pending-work-photo span')).toHaveText('1');
+  assert.equal(await page.evaluate(()=>databaseWrites[0]._action),'watch_found');
+});
+
+for(const width of [390,1440])test('missing CGL accepts a model or serial on the selected watch at '+width+'px',async t=>{
   const page=await open(t,{width});
-  for(const file of ['pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});
+  for(const file of ['pending-watch-details.js','pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});
   await page.evaluate(async()=>{
     state.orders[0].item_title='Cartier Santos watch';
     state.orders[1].item_title='Second watch';
@@ -927,11 +1084,14 @@ for(const width of [390,1440])test('missing CGL requires a model or serial on th
       : {select:()=>({in:()=>({is:()=>({order:async()=>({data:[]})})})})};
     supabase.rpc=(name,args)=>{
       if(name==='list_pending_order_work')return {range:async()=>({data:holds})};
-      if(name==='create_pending_order_work'&&args._kind==='cgl'){
+      if(name==='record_pending_watch'&&args._action==='cgl'){
+        if(!args._model&&!args._serial)return {data:{needs_details:true}};
         databaseWrites.push(args);
         if(window.failNextCgl){window.failNextCgl=false;return {error:{message:'Offline'}};}
-        holds=[{id:args._id,kind:args._kind,reason:args._reason,buyer_key:getBuyerKey(state.orders[0]),line_ids:args._line_ids,active:true,revision:1}];
-        return {data:args._id};
+        const watch={order_line_id:args._order_line_id,is_watch:true,brand:'cartier',revision:2,watch_model:args._model,watch_serial:args._serial};
+        const reason='Pending CGL · '+(args._model?'Model number '+args._model:'Serial number '+args._serial);
+        holds=[{id:args._work_id,kind:'cgl',reason,buyer_key:getBuyerKey(state.orders[0]),line_ids:[args._order_line_id],active:true,revision:1}];
+        return {data:{watch,work_id:args._work_id}};
       }
       return fallback(name,args);
     };
@@ -967,8 +1127,9 @@ for(const width of [390,1440])test('missing CGL requires a model or serial on th
   await expect(page.locator('[data-work-view="waiting"] [data-work-count]')).toHaveText('1');
   const writes=await page.evaluate(()=>databaseWrites);
   assert.equal(writes.length,width===390?2:1);
-  assert.equal(new Set(writes.map(r=>r._id)).size,1);
-  assert.deepEqual(writes[0]._line_ids,['line-0']);assert.equal(writes[0]._reason,'Pending CGL · '+reference);
+  assert.equal(new Set(writes.map(r=>r._work_id)).size,1);
+  assert.equal(writes[0]._order_line_id,'line-0');
+  assert.deepEqual([writes[0]._serial,writes[0]._model],width===390?['J 085794 7202',null]:[null,'001-WSSA/61']);
   await expect(page.locator('[data-work-undo]')).toBeVisible();
   await page.locator('[data-work-dismiss]').click();
   await page.evaluate(async()=>{OGPendingWork.reset();await OGPendingWork.load();});
