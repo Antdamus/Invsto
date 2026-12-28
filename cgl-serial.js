@@ -28,11 +28,14 @@
     // Separate adjacent columns before parsing. The terms printed on the facing
     // page often share the serial's baseline, but are several letters away.
     const content=lines.map(line=>{
-      // An isolated SERIAL line can have a wide space after the colon.
-      if (singleLine || !line.words?.length) return line.text;
+      if (!line.words?.length) return line.text;
+      // A cropped line can have a wide space after the colon. Once the
+      // identifier starts, still separate distant fragments from other rows.
+      let checkGap=!singleLine;
       return line.words.map((word,i)=>{
         const box=word.bbox,prev=line.words[i-1]?.bbox;
-        const gap=prev && box && box.x0-prev.x1 > 1.4*Math.max(box.y1-box.y0,prev.y1-prev.y0);
+        const gap=checkGap && prev && box && box.x0-prev.x1 > 1.4*Math.max(box.y1-box.y0,prev.y1-prev.y0);
+        if (/\d/.test(word.text)) checkGap=true;
         return (gap?' | ':' ')+word.text;
       }).join('').trim();
     });

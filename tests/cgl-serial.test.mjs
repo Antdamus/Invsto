@@ -26,6 +26,17 @@ test('confidence is taken from the value, ignoring terms in the next column',()=
   assert.equal(CGL.candidate({text:'SERIAL: 0012345',confidence:99},800).safe,false);
 });
 
+test('isolated line tolerates space after the label but excludes a distant stray digit',()=>{
+  const word=(text,x0,x1,y1=60)=>({text,bbox:{x0,x1,y0:20,y1},confidence:91});
+  const line={text:'SERIAL : B304089 3',words:[
+    word('SERIAL',20,150),word(':',170,180),word('B304089',242,412),word('3',522,545,21)
+  ]};
+  const data={blocks:[{paragraphs:[{lines:[line]}]}]};
+  const read=CGL.locate(data,600,{singleLine:true});
+  assert.equal(read.hit.value,'B304089');
+  assert.equal(read.hit.safe,true);
+});
+
 test('unread print requires a confident completion of the observed prefix',()=>{
   const short={value:'B30408',confidence:95,safe:true};
   const full={value:'B304089',confidence:90,safe:true};
