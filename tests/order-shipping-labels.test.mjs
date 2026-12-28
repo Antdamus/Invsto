@@ -57,6 +57,7 @@ test('PDF validation tools load only when needed, retry a failed download, and s
   },bytes);
   assert.deepEqual(pages,[1,1]);assert.equal(requests,2,'one successful download for two simultaneous users');
 });
+const labelSaves = db => db.calls.filter(call => call.name === 'attach_manual_shipping_labels');
 function database() {
   return {orders: ['a','b'].map(letter => ({id:`order-${letter}`,order_number:`11-22222-${letter === 'a' ? '33333':'44444'}`,
     buyer_username:'lore2526',label_metadata:{}})), events:[], uploads:[], calls:[], requests:new Set(), failUpload:0, loseResponse:false};
@@ -111,6 +112,11 @@ async function open(t, db, mobile = false, timezoneId = 'America/New_York') {
         db.lines.filter(line=>ids.includes(line.id)).forEach(line=>Object.assign(line,{line_status:'fulfilled',fulfilled_quantity:line.quantity}));
         return {data:[{updated_lines:ids.length}]};
       }
+      if (args.name === 'backfill_ebay_label_tracking_metadata') {
+        const a=args.args, matches=db.orders.filter(o=>a._order_ids.includes(o.id)&&o.label_file_path===a._label_file_path);
+        for (const order of matches) Object.assign(order.label_metadata,a._label_metadata_patch);
+        return {data:matches.length};
+      }
       if (args.name === 'append_ebay_shipping_label') {
         const a=args.args,orders=db.orders.filter(order=>a._order_ids.includes(order.id));
         for (const order of orders) {
@@ -145,6 +151,7 @@ async function open(t, db, mobile = false, timezoneId = 'America/New_York') {
   await page.goto(`${origin}/pending-orders.html`);
   for (const script of ['shipping-label-reader.js','shipping-label-print.js','order-shipping-labels.js','barcode-scanner.js','pending-orders.js']) await page.addScriptTag({url:`${origin}/${script}`});
   await page.evaluate(orders => {
+    window.ShippingLabelScan={ensure:async({lineIds})=>{window.checkedLabelLines=lineIds;}};
     const create=OGOrderShippingLabels.create; OGOrderShippingLabels.create=config=>create({...config,pollMs:150});
     window.supabase={
       from(table) {
@@ -313,6 +320,7 @@ test('single-order label attaches and preselects only that order, preserving oth
   await expect(page.locator('#worker-no-inventory-modal')).toBeHidden();
   const completion=db.calls.find(call=>call.name==='complete_ebay_order_lines_without_inventory_evidence');
   assert.deepEqual([...completion.args._order_line_ids].sort(),['line-a','line-a2']);
+  assert.deepEqual((await page.evaluate(()=>window.checkedLabelLines)).sort(),['line-a','line-a2']);
   assert.equal(db.lines.find(line=>line.id==='line-b').line_status,'pending');
   assert.equal(completion.args._notes,'Keep this packing note');
   assert.equal(db.lines.find(line=>line.id==='unrelated').line_status,'pending');
@@ -556,6 +564,96 @@ test('extension imports append multiple PDFs in checkout, preserve old labels, a
   assert.match(history,/222222222222/);assert.match(history,/333333333333/);assert.doesNotMatch(history,/forgotten-item/);
 });
 
+test('FedEx long barcodes require a matching printed tracking number on the same page',async t=>{
+  const page=await open(t,database());
+  const matches=await page.evaluate(()=>{
+    const code='1'.repeat(22)+'123456789012';
+    const read=shippingLabelReader.trackingFromBarcode;
+    return [read(code,'TRK# SHIP DATE: 01JAN27   1234  5678 9012'),read(code,'TRK# 1234 5678 9013'),
+      read(code),read(code,'1234 5678 9012'),read('420'+'1'.repeat(19)+'123456789012','TRK# 1234 5678 9012')];
+  });
+  assert.deepEqual(matches,['123456789012','','','','']);
+});
+
+test('an eBay PDF supplies missing tracking to the declared combined label and its scan row',async t=>{
+  const db=database(),page=await open(t,db);await prepareLabelBatch(page);
+  const orderIds=db.orders.map(o=>o.order_number);
+  const meta={source:'ebay-bulk-label-confirmation',orderIds,shipmentIds:['abc'],
+    labelRows:[{orderIds,shipmentIds:['abc'],trackingNumbers:[],rowText:'original row'}]};
+  const result=await injectLabel(page,meta);
+  const number='9400111899223856928499';
+  assert.match(result.trackingClause,new RegExp(number));
+  assert.equal(db.events.length,2);
+  for (const o of db.orders){
+    const m=o.label_metadata;
+    assert.deepEqual(m.trackingNumbers,[number]);assert.equal(m.trackingSource,'label-pdf');
+    assert.ok(m.lookupKeys.includes(number));assert.deepEqual(m.labelRows[0].orderIds,orderIds);
+    assert.deepEqual(m.labelRows[0].shippingBarcodeNumbers,[number]);assert.equal(m.labelRows[0].rowText,'original row');
+  }
+  assert.ok(db.lines.every(l=>l.line_status==='pending'));
+});
+
+test('a retry can repair missing tracking on the identical stored primary PDF',async t=>{
+  const db=database(),page=await open(t,db);await prepareLabelBatch(page);
+  const orderId=db.orders[0].order_number;
+  const base64=(await pdf()).toString('base64');
+  const send=()=>page.evaluate(({base64,orderId})=>attachEbayLabelToOrder({metadata:{orderId},label:{base64}}),{base64,orderId});
+  await send();
+  db.orders[0].label_metadata={labelId:'original',trackingNumbers:[]};
+  await send();
+  assert.equal(db.calls.filter(c=>c.name==='backfill_ebay_label_tracking_metadata').length,1);
+  assert.equal(db.orders[0].label_metadata.labelId,'original');
+  assert.equal(db.orders[0].label_metadata.trackingNumber,'9400111899223856928499');
+  assert.equal(db.events.length,1);
+});
+
+test('ambiguous evidence does not spread a number between buyers, different rows or multiple packages',async t=>{
+  const db=database(),page=await open(t,db);await prepareLabelBatch(page);
+  const results=await page.evaluate(async orders=>{
+    const result={trackingNumbers:['123456789012'],barcodeValues:[],pageCount:1};
+    const attempt=(metadata,targets=orders,pdf=result)=>getEbayPdfTrackingPatch(metadata,targets,async()=>pdf);
+    return Promise.all([
+      attempt({},[orders[0],{...orders[1],buyer_username:'other'}]),
+      attempt({labelRows:[{orderIds:[orders[0].order_number]}]}),
+      attempt({labelRows:[{},{}]}),attempt({shipmentIds:['one','two']}),
+      attempt({},orders,{...result,pageCount:2}),
+      attempt({},orders,{...result,trackingNumbers:['123456789012','123456789013']}),
+      attempt({trackingNumber:'123456789013'}),
+    ]);
+  },db.orders);
+  assert.ok(results.every(result=>result===null));
+  const base64=(await pdf(['Unrecognized label'])).toString('base64');
+  const response=await page.evaluate(({base64,orderId})=>attachEbayLabelToOrder({metadata:{orderId},label:{base64}}),
+    {base64,orderId:db.orders[0].order_number});
+  assert.match(response.trackingClause,/needs review/);
+  assert.deepEqual(db.orders[0].label_metadata.trackingNumbers,[]);
+  assert.equal(db.events.length,1);
+});
+
+test('overlapping transfers wait their turn, deduplicate and keep going after a failed save',async t=>{
+  const page=await open(t,database());
+  const results=await page.evaluate(async()=>{
+    state.ebayTransferReceiverReady=true;
+    const calls=[],statuses=[];
+    let unblock;
+    const wait=new Promise(resolve=>{unblock=resolve;});
+    const finished=new Promise(resolve=>{
+      postEbayLabelTransferStatus=s=>{if(s.phase!=='started')statuses.push(s.ok);if(statuses.length===3)resolve();};
+    });
+    attachEbayLabelToOrder=async ({transferId})=>{
+      calls.push(transferId);
+      if(transferId==='first'){await wait;throw Error('Save failed');}
+      return {orderNumber:'11-22222-33333'};
+    };
+    const first=handleEbayLabelTransfer({transferId:'first'});
+    for(const transferId of ['first','second','second','third'])await handleEbayLabelTransfer({transferId});
+    const before=calls.slice();unblock();await first;
+    await Promise.race([finished,new Promise((_,reject)=>setTimeout(()=>reject(Error('Queue stalled')),2000))]);
+    return {before,calls,statuses};
+  });
+  assert.deepEqual(results,{before:['first'],calls:['first','second','third'],statuses:[false,true,true]});
+});
+
 test('real PDF reader reads multiple pages and tracking formats, with bounded file validation',async t=>{
   const page=await open(t,database());
   const bytes=await pdf(['1Z 999 AA1 01 2345 6784','TRK# 1234 5678 9012','9400 1118 9922 3856 9284 99'],[612,792]);
@@ -721,7 +819,7 @@ test('compact mobile block accepts multiple PDFs, reviewed tracking and explicit
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await save(page);
   assert.equal(db.uploads.length,2);assert.equal(db.events.length,2);
-  const labels=db.calls[0].args._labels;
+  const labels=labelSaves(db)[0].args._labels;
   assert.deepEqual(labels.map(l=>l.order_ids),[['order-a'],['order-b']]);
   assert.deepEqual(labels[0].metadata.trackingNumbers,['9400111899223856928400']);
   assert.equal(labels[0].metadata.labelRows,undefined);assert.equal(labels[0].metadata.lookupKeys.includes('9400111899223856928499'),false);
@@ -744,19 +842,19 @@ test('camera scanner accepts a photo barcode into the pending PDF and keeps its 
   await page.locator('[data-camera="use"]').tap();
   await expect(page.locator('[data-label-tracking]')).toHaveValue('001234567890');
   await expect(page.locator('#order-shipping-labels-modal')).toBeVisible();
-  await save(page);assert.equal(db.calls[0].args._labels[0].metadata.trackingNumber,'001234567890');
+  await save(page);assert.equal(labelSaves(db)[0].args._labels[0].metadata.trackingNumber,'001234567890');
 });
 
 test('blank PDF uses scan/manual fallback and requires an order and tracking before saving',async t=>{
   const db=database(),page=await open(t,db);
   await page.locator('[data-buyer-shipping-labels]').click();await pick(page,[['blank.pdf',await pdf([''])]]);
   await expect(page.locator('.order-label-upload-card')).toContainText('No tracking number was read');
-  await page.locator('#save-order-labels').click();assert.equal(db.calls.length,0);
-  const input=page.locator('[data-label-tracking]');await input.fill('000123456789');await input.press('Enter');assert.equal(db.calls.length,0);
+  await page.locator('#save-order-labels').click();assert.equal(labelSaves(db).length,0);
+  const input=page.locator('[data-label-tracking]');await input.fill('000123456789');await input.press('Enter');assert.equal(labelSaves(db).length,0);
   for (const choice of await page.locator('[data-label-order]').all()) await choice.uncheck();
-  await page.locator('#save-order-labels').click();assert.equal(db.calls.length,0);
+  await page.locator('#save-order-labels').click();assert.equal(labelSaves(db).length,0);
   await page.locator('[data-label-order]').first().check();await save(page);
-  assert.equal(db.calls[0].args._labels[0].metadata.trackingNumber,'000123456789');
+  assert.equal(labelSaves(db)[0].args._labels[0].metadata.trackingNumber,'000123456789');
 });
 
 test('partial storage failure and lost database response retry safely; existing primary label stays',async t=>{
@@ -767,7 +865,7 @@ test('partial storage failure and lost database response retry safely; existing 
   assert.equal(db.uploads.length,1);assert.equal(db.events.length,0);
   db.loseResponse=true;await page.locator('#save-order-labels').click();await expect(page.locator('#order-label-upload-status')).toContainText('Save response lost');
   assert.equal(db.uploads.length,2);assert.equal(db.events.length,4);
-  await save(page);assert.equal(db.calls[0].args._request_id,db.calls[1].args._request_id);
+  await save(page);assert.equal(labelSaves(db)[0].args._request_id,labelSaves(db)[1].args._request_id);
   assert.equal(db.events.length,4);assert.equal(db.uploads.length,2);assert.equal(db.orders[0].label_file_path,'extension/original.pdf');
   await expect(page.locator('#order-label-saved .order-saved-label')).toHaveCount(3);
   await page.goto(`${origin}/ebay-order-history.html`);
@@ -792,13 +890,14 @@ test('phone label uploads appear in both open checkout modes and pending PDFs pr
   await expect(desktop.locator('#no-inventory-shipping-labels')).toContainText('phone-label.pdf');
   await expect(mixed.locator('#bundle-shipping-labels')).toContainText('phone-label.pdf');
   assert.equal(await desktop.evaluate(()=>state.selectedLine.label_file_path),db.orders[0].label_file_path);
-  assert.deepEqual(await mixed.locator('#bundle-shipping-labels button').allTextContents(),['Open PDF','Print']);
+  assert.deepEqual(await mixed.locator('#bundle-shipping-labels button').allTextContents(),['Open PDF','Print shipping label']);
   // Pending-upload safety remains enforced even when checkout is opened from another entry point.
   await mixed.evaluate(()=>openOrderShippingLabels(getCompletionPhotoLines('bundle')));await pick(mixed,[['not-saved.pdf',await pdf()]]);
   const count=db.calls.length;
   await mixed.evaluate(()=>fulfillSelectedOrder({skipReview:true}));
   await desktop.evaluate(()=>openOrderShippingLabels(getCompletionPhotoLines('no-inventory')));await pick(desktop,[['not-saved.pdf',await pdf()]]);
-  await desktop.evaluate(()=>confirmWorkerNoInventoryCompletion());assert.equal(db.calls.length,count);
+  await desktop.evaluate(()=>confirmWorkerNoInventoryCompletion());
+  assert.deepEqual(db.calls.slice(count).map(call=>call.name),['check_ebay_fulfillment_allowed']);
   await expect(desktop.locator('#order-shipping-labels-modal')).toBeVisible();
   await mixed.locator('#clear-order-label-selection').click();await mixed.locator('#done-order-labels').click();
   await expect(mixed.locator('#bundle-review-modal')).toBeVisible();

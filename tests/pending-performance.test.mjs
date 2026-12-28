@@ -80,7 +80,7 @@ test('a failed queue request clears loading indicators and provides a refresh ac
   const {run}=app();
   run(`var elements=new Map();
     document.getElementById=id=>{
-      if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',value:'',classList:{remove(){}}});
+      if(!elements.has(id))elements.set(id,{textContent:'',innerHTML:'',value:'',querySelectorAll:()=>[],classList:{remove(){}}});
       return elements.get(id);
     };
     isAdminUser=()=>true;

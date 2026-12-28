@@ -18,10 +18,17 @@
   function clean(value) {
     return String(value || "").trim().replace(/^\][A-Za-z0-9]{2}/, "").replace(/[\s\u001d]+/g, "").toUpperCase();
   }
-  function trackingFromBarcode(value) {
+  function trackingFromBarcode(value, pageText = "") {
     const code = clean(value);
     const routed = /^420(?:\d{5}|\d{9})(9\d{19,21})$/.exec(code);
     if (routed) return routed[1];
+    // On FedEx labels PDF text order can separate TRK# from its printed number.
+    // A long routing barcode alone is insufficient evidence of a tracking ID.
+    if (/^\d{34}$/.test(code) && !code.startsWith("420") && /\bTRK\s*#|\bFEDEX\b/i.test(pageText)) {
+      const suffix = code.slice(-12);
+      const printed = String(pageText).match(/\b\d{4}\s+\d{4}\s+\d{4}\b/g) || [];
+      if (printed.some(number => clean(number) === suffix)) return suffix;
+    }
     return /^(?:1Z[A-Z0-9]{16}|[A-Z]{2}\d{9}[A-Z]{2}|\d{12}|\d{15}|\d{20,30})$/.test(code) ? code : "";
   }
   function trackingFromText(value) {
@@ -142,7 +149,7 @@
             for (const result of decoded.filter(r => r.isValid && !r.error)) {
               const raw = clean(result.text);
               if (/^[A-Z0-9]{10,80}$/.test(raw)) pageCodes.add(raw);
-              const candidate = trackingFromBarcode(raw);
+              const candidate = trackingFromBarcode(raw, text);
               if (candidate) pageTracking.add(candidate);
             }
           }

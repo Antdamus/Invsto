@@ -12195,6 +12195,43 @@ async function hydrateSelectedOrderDetails(lineId) {
   if (isWorkerNoInventoryModalOpen()) renderWorkerNoInventoryCustomerIdentity();
 }
 
+// eBay's confirmation page can omit tracking even when the downloaded label has it.
+// Only copy a PDF number across orders explicitly sharing one buyer and one label.
+async function getEbayPdfTrackingPatch(metadata, orders, readPdf) {
+  const rows = Array.isArray(metadata.labelRows) ? metadata.labelRows : [];
+  const row = rows[0];
+  const explicit = normalizeLabelMetadata(metadata).trackingNumbers;
+  if (rows.length > 1 || Number(metadata.labelCount) > 1 ||
+      (explicit.length && (!row || getLabelTrackingDisplay(row)))) return null;
+  const numbers = orders.map(order => order.order_number);
+  const buyers = new Set(orders.map(order => String(order.buyer_username || "").trim().toLowerCase()));
+  if (!numbers.length || (numbers.length > 1 && (buyers.size !== 1 || buyers.has("")))) return null;
+  const shipments = new Set([
+    metadata.shipmentId, row?.shipmentId, ...(metadata.shipmentIds || []), ...(row?.shipmentIds || []),
+  ].filter(Boolean));
+  if (shipments.size > 1) return null;
+  if (row) {
+    const declared = new Set([row.orderNumber, row.orderId, ...(row.orderNumbers || []), ...(row.orderIds || [])]
+      .map(normalizeEbayOrderNumber).filter(Boolean));
+    if (declared.size !== numbers.length || numbers.some(number => !declared.has(number))) return null;
+  }
+  const pdf = await readPdf();
+  if (!pdf || pdf.pageCount !== 1 || pdf.trackingNumbers.length !== 1) return null;
+  const [trackingNumber] = pdf.trackingNumbers;
+  if (explicit.some(value => value !== trackingNumber)) return null;
+  const fields = {
+    trackingNumber, trackingNumbers: [trackingNumber],
+    shippingBarcodeNumber: trackingNumber, shippingBarcodeNumbers: [trackingNumber],
+    trackingSource: "label-pdf",
+  };
+  return {
+    ...fields,
+    ...(row ? { labelRows: [{ ...row, ...fields }] } : {}),
+    barcodeValues: [...new Set([...(metadata.barcodeValues || []), ...pdf.barcodeValues])],
+    lookupKeys: [...new Set([...(metadata.lookupKeys || []), trackingNumber, ...pdf.barcodeValues])],
+  };
+}
+
 async function attachEbayLabelToOrder(transferPayload) {
   const metadata = transferPayload?.metadata || {};
   const label = transferPayload?.label || {};
@@ -12257,6 +12294,11 @@ async function attachEbayLabelToOrder(transferPayload) {
   const destinationPath = [targetOrderNumbers.length > 1 ? "bulk-labels" : safeStorageSegment(targetOrderNumbers[0], "order"),
     `label-${hash}.pdf`].join("/");
 
+  const targets = targetOrderNumbers.map(number => directOrderByNumber.get(number));
+  let pdfRead;
+  const readPdf = () => pdfRead ||= window.shippingLabelReader.read(blob).catch(() => null);
+  const pdfPatch = await getEbayPdfTrackingPatch(metadata, targets, readPdf);
+
   const { error: uploadError } = await supabase.storage
     .from(EBAY_LABEL_BUCKET)
     .upload(destinationPath, blob, {
@@ -12274,7 +12316,7 @@ async function attachEbayLabelToOrder(transferPayload) {
     ...targetOrderNumbers.map((orderNumber) => directOrderByNumber.get(orderNumber)?.id).filter(Boolean),
   ].filter(Boolean))];
   const labelMetadata = {
-    ...normalizeLabelMetadata(metadata, { orderNumbers: targetOrderNumbers }),
+    ...normalizeLabelMetadata({ ...metadata, ...pdfPatch }, { orderNumbers: targetOrderNumbers }),
     transferId: transferPayload.transferId || null,
     captureSource: label.source || null,
     labelUrl: label.url || null,
@@ -12293,6 +12335,18 @@ async function attachEbayLabelToOrder(transferPayload) {
   if (orderError) throw new Error(`Could not save the shipping label to the order batch: ${orderError.message || "Database save failed."} You can send the label again safely.`);
 
   const savedOrders = new Map((savedLabel?.order_labels || []).map(order => [order.id, order]));
+  // The append operation is idempotent. On a retry it returns the original
+  // metadata, so repair a blank primary label only at the identical PDF hash.
+  for (const order of savedOrders.values()) {
+    if (order.label_file_path !== destinationPath || getLabelTrackingDisplay(order.label_metadata || {})) continue;
+    const patch = await getEbayPdfTrackingPatch(order.label_metadata || {}, targets, readPdf);
+    if (!patch) continue;
+    const { data: changed, error } = await supabase.rpc("backfill_ebay_label_tracking_metadata", {
+      _order_ids: [order.id], _label_file_path: destinationPath, _label_metadata_patch: patch,
+    });
+    if (error || changed !== 1) throw new Error("The PDF was saved but tracking could not be updated. Refresh and retry this label.");
+    order.label_metadata = { ...order.label_metadata, ...patch };
+  }
   state.orders.filter((line) => orderIds.includes(line.order_id)).forEach((line) => {
     const order = savedOrders.get(line.order_id);
     if (!order) return;
@@ -12322,13 +12376,21 @@ async function attachEbayLabelToOrder(transferPayload) {
   };
   await openPendingNoInventorySessionForLabel(targetOrderNumbers, { batchLines });
   hydratePendingOrderExtrasInBackground(state.orders);
-  const trackingText = getLabelTrackingDisplay(labelMetadata);
-  const trackingClause = trackingText ? ` Tracker: ${trackingText}.` : " Tracker was not captured.";
+  const primaryCopies = [...savedOrders.values()].filter(order => order.label_file_path === destinationPath);
+  const savedMetadata = primaryCopies[0]?.label_metadata || labelMetadata;
+  const trackingText = getLabelTrackingDisplay(savedMetadata);
+  const incomplete = !trackingText || primaryCopies.some(order => !getLabelTrackingDisplay(order.label_metadata || {}))
+    || savedMetadata.labelRows?.some(row => !getLabelTrackingDisplay(row));
+  const trackingClause = incomplete
+    ? " Tracking needs review. Check the PDF in Shipping labels and confirm each tracking number before packing."
+    : ` Tracking: ${trackingText}.`;
   const attachedMessage = matchingLines.length
     ? `Shipping label attached to eBay order${targetOrderNumbers.length === 1 ? "" : "s"} ${targetOrderNumbers.join(", ")}.${trackingClause} Preview it before final confirmation.`
     : `Shipping label attached to eBay order${targetOrderNumbers.length === 1 ? "" : "s"} ${targetOrderNumbers.join(", ")}.${trackingClause} Refresh or open that order to preview it.`;
-  setStatus(attachedMessage, "info");
+  if (incomplete) setEbayLabelTransferStatus(attachedMessage, "error");
+  else setStatus(attachedMessage, "info");
   return {
+    trackingClause,
     orderNumber: primaryOrderNumber,
     orderNumbers: targetOrderNumbers,
     storagePath: destinationPath,
@@ -12344,7 +12406,10 @@ async function handleEbayLabelTransfer(payload) {
     return;
   }
   if (transferId && state.handledEbayLabelTransferIds.has(transferId)) return;
-  if (state.ebayLabelBusy) return;
+  if (state.ebayLabelBusy) {
+    queueEbayTransfer("queuedEbayLabelTransfers", payload);
+    return;
+  }
   if (transferId) state.handledEbayLabelTransferIds.add(transferId);
   state.ebayLabelBusy = true;
   setEbayLabelTransferStatus("Uploading eBay shipping label to OG...");
@@ -12361,7 +12426,7 @@ async function handleEbayLabelTransfer(payload) {
     postEbayLabelTransferStatus({
       transferId,
       ok: true,
-      message: `Shipping label attached to eBay order${attached.orderNumbers?.length > 1 ? "s" : ""} ${attachedOrders}.`,
+      message: `Shipping label attached to eBay order${attached.orderNumbers?.length > 1 ? "s" : ""} ${attachedOrders}.${attached.trackingClause || ""}`,
       ...attached,
     });
   } catch (error) {
@@ -12382,6 +12447,8 @@ async function handleEbayLabelTransfer(payload) {
     });
   } finally {
     state.ebayLabelBusy = false;
+    const next = state.queuedEbayLabelTransfers.shift();
+    if (next) void handleEbayLabelTransfer(next);
   }
 }
 
