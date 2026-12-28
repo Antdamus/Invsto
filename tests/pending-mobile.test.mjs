@@ -889,7 +889,7 @@ test('watch directory opens the matching brands from all pending orders on phone
   const page=await open(t,{width:390});
   for(const file of ['pending-watch-flags.js','pending-work-queue.js']) await page.addScriptTag({url:origin+'/'+file});
   await page.evaluate(async()=>{
-    const tags=['cartier','rolex','ap','other'];
+    const tags=['cartier','rolex','ap','other','omega'];
     supabase.from=()=>({select:()=>({in:async()=>({data:tags.map((brand,i)=>({order_line_id:'line-'+i,is_watch:true,brand,revision:1}))})})});
     supabase.rpc=(name)=>({range:async()=>({data:[]})});
     OGPendingWork.start();await OGPendingWork.load(state.orders,{paint:false});await OGOrderWatches.load();applyOrderFilters();
@@ -904,10 +904,56 @@ test('watch directory opens the matching brands from all pending orders on phone
     assert.deepEqual(await page.evaluate(()=>state.filteredOrders.map(r=>r.id)),['line-0']);
     await page.locator('[data-watch-filter="rolex"]').click();
     assert.deepEqual(await page.evaluate(()=>state.filteredOrders.map(r=>r.id)),['line-1']);
+    await page.locator('[data-watch-filter="omega"]').click();
+    assert.deepEqual(await page.evaluate(()=>state.filteredOrders.map(r=>r.id)),['line-4']);
     await page.locator('[data-watch-filter="all"]').click();
-    assert.equal(await page.evaluate(()=>state.filteredOrders.length),4);
+    assert.equal(await page.evaluate(()=>state.filteredOrders.length),5);
     await page.locator('[data-watch-filter="all"]').click();
     await expect(page.locator('.buyer-order-card')).toHaveCount(7);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   }
+});
+
+for(const width of [390,1440])test('missing box, Omega and box found on '+width+'px screens',async t=>{
+  const page=await open(t,{width});
+  for(const file of ['pending-watch-flags.js','pending-work-queue.js']) await page.addScriptTag({url:origin+'/'+file});
+  await page.evaluate(async()=>{
+    const fallback=supabase.rpc;
+    let boxes=[];
+    supabase.from=()=>({select:()=>({in:async()=>({data:[]})})});
+    supabase.rpc=(name,args)=>{
+      if(name==='list_pending_order_work')return{range:async()=>({data:boxes})};
+      if(name==='set_order_line_watch_brand')return Promise.resolve({data:{order_line_id:args._order_line_id,is_watch:true,brand:args._brand,revision:1}});
+      if(name==='create_pending_order_work'){
+        boxes=[{id:args._id,kind:args._kind,buyer_key:getBuyerKey(state.orders[0]),line_ids:args._line_ids,revision:1,active:true}];
+        return Promise.resolve({data:args._id});
+      }
+      if(name==='release_pending_order_work'&&args._reason==='Box found'&&boxes[0].id===args._id&&args._expected_revision===1){
+        boxes=[];return Promise.resolve({data:null});
+      }
+      return fallback(name,args);
+    };
+    OGPendingWork.start();await OGPendingWork.load(state.orders,{paint:false});await OGOrderWatches.load();OGOrderWatches.start();applyOrderFilters();
+  });
+  const line=page.locator('[data-line-id="line-0"]');
+  const expand=async()=>{
+    const toggle=page.locator('.buyer-order-card').filter({hasText:/jewelrylover_28/i}).first().locator('[data-buyer-expand-key]').first();
+    if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();
+  };
+  await expand();
+  await line.locator('[data-watch-toggle]').click();
+  await page.locator('[data-watch-choice="omega"]').click();
+  await expect(line.locator('[data-watch-toggle]')).toContainText('Omega');
+  await line.getByRole('button',{name:'Missing box',exact:true}).click();
+  const prefix=width===390?'#phone-summary-':'#summary-';
+  await expect(page.locator(prefix+'missing-boxes')).toHaveText('1');
+  await page.locator(prefix+'boxes-button').click();
+  await expect(page.locator('.pending-work-badges')).toContainText('Missing box');
+  assert.deepEqual(await page.evaluate(()=>state.filteredOrders.map(r=>r.id)),['line-0']);
+  await expand();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await line.getByRole('button',{name:'Box found',exact:true}).click();
+  await expect(page.locator(prefix+'missing-boxes')).toHaveText('0');
+  assert.equal(await page.evaluate(()=>OGOrderWatches.matches(state.orders[0],'omega')),true);
+  assert.equal(await page.evaluate(()=>state.orders[0].line_status),'pending');
 });

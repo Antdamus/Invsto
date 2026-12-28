@@ -98,8 +98,10 @@ test('failed saves keep the previous marker and show a local error; read failure
 });
 test('counts distinct pending order IDs overall and within each brand',async()=>{
  const c=await client();
- const rows=['cartier','cartier','rolex','ap','other','cartier'].map((brand,i)=>({id:String(i),order_id:['A','A','A','B','C','D'][i],line_status:i===5?'fulfilled':'pending',brand}));
+ const rows=['cartier','cartier','rolex','ap','other','cartier','omega'].map((brand,i)=>({id:String(i),order_id:['A','A','A','B','C','D','E'][i],line_status:i===5?'fulfilled':'pending',brand}));
  const run=c.api.load(rows);c.reads[0].resolve({data:rows.map(r=>({order_line_id:r.id,is_watch:true,brand:r.brand,revision:1}))});await run;
- assert.deepEqual({...c.api.orderCounts(rows).counts},{all:3,cartier:1,rolex:1,ap:1,other:1});
+ assert.deepEqual({...c.api.orderCounts(rows).counts},{all:4,cartier:1,rolex:1,ap:1,omega:1,other:1});
+ assert.deepEqual(rows.filter(r=>c.api.matches(r,'omega')).map(r=>r.id),['6']);
+ assert.match(c.api.line(rows[6]),/Watch · Omega/);
  assert.deepEqual(rows.filter(r=>c.api.matches(r,'cartier')).map(r=>r.id),['0','1']);
 });

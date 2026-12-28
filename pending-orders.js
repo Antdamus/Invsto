@@ -3818,7 +3818,7 @@ function renderPendingOrderSummaryLoading() {
   $("summary-today-lines").textContent = "Checking due dates...";
   $("summary-tomorrow-orders").textContent = "Loading";
   $("summary-tomorrow-lines").textContent = "Checking due dates...";
-  for (const id of ["summary-not-found", "phone-summary-not-found"]) { const el = $(id); if (el) el.textContent = "…"; }
+  for (const id of ["summary-not-found", "phone-summary-not-found", "summary-missing-boxes", "phone-summary-missing-boxes"]) { const el = $(id); if (el) el.textContent = "…"; }
   $("order-count-pill").textContent = "Loading orders";
   const cancellationCount = $("cancellation-review-count");
   if (cancellationCount) cancellationCount.textContent = "0";
@@ -3835,7 +3835,7 @@ function renderPendingOrderSummaryError() {
     $(id).textContent = "Refresh to try again";
   }
   $("order-count-pill").textContent = "Could not load orders";
-  for (const id of ["summary-not-found", "phone-summary-not-found"]) { const el = $(id); if (el) el.textContent = "Unavailable"; }
+  for (const id of ["summary-not-found", "phone-summary-not-found", "summary-missing-boxes", "phone-summary-missing-boxes"]) { const el = $(id); if (el) el.textContent = "Unavailable"; }
 }
 
 function getPendingOrderLineAmounts(line) {
@@ -5499,7 +5499,7 @@ function renderOrders(options = {}) {
               <span data-line-chat-marker="${escapeHtml(line.id)}"><a class="buyer-line-note-btn order-chat-link" href="email-triage.html?orderLineId=${encodeURIComponent(line.id)}&from=pending" target="_blank" rel="noopener" aria-label="eBay chat for ${escapeHtml(line.item_title || 'this item')}">eBay chat ↗</a></span>
               ${assignedLineTask ? lineTaskActionMarkup : ""}
             </div>
-            <div class="buyer-line-watch-actions" role="group" aria-label="Watch and certificate">
+            <div class="buyer-line-watch-actions" role="group" aria-label="Watch, box and certificate">
               <span class="line-watch-control" data-watch-line="${escapeHtml(line.id)}">${window.OGOrderWatches?.line(line) || ""}</span>
               <button type="button" class="certificate-trigger" data-certificate-line="${escapeHtml(line.id)}" data-certificate-title="${escapeHtml((getOrderFromLine(line).order_number || '') + ' · ' + (line.item_title || 'Order item'))}">CGL certificate</button>
             </div>
@@ -10600,6 +10600,7 @@ function setAllWorkerNoInventoryLines(checked) {
 
 function isWorkerNoInventoryDefaultSelectedLine(line) {
   return !window.OGPendingWork?.missingWatch?.(line.id)
+    && !window.OGPendingWork?.missingBox?.(line.id)
     && (state.workerNoInventoryVerifiedOnly
       ? Boolean(window.OGPendingShipments?.isVerified(line))
       : getLineVideoReceiptPhotoCount(line) > 0);
@@ -10648,6 +10649,7 @@ function renderWorkerNoInventoryList() {
           </div>
           ${window.OGPendingShipments?.lineMarkup(line) || ""}
           ${window.OGPendingWork?.missingWatch?.(line.id) ? '<p class="missing-watch-badge">Watch missing · leave unchecked to ship the other items</p>' : ''}
+          ${window.OGPendingWork?.missingBox?.(line.id) ? '<p class="missing-watch-badge">Missing box · leave unchecked to ship the other items</p>' : ''}
           <small>Qty ${Number(getRemainingLineQuantity(line) || line?.quantity || 1).toLocaleString()} - ${escapeHtml(storeName)} - ${escapeHtml(window.PendingInventory?.summary(line.id) || "No saved inventory attachment")}</small>
           ${replayHint(receiptLink)}
           ${receiptLink.url || receiptLink.orderNumber ? `<button type="button" class="buyer-line-receipt no-inventory-video-receipt" title="${escapeHtml(receiptLink.title)}">${receiptLink.byTime ? "Try video replay ↗" : "View video receipt"}</button>` : ""}
@@ -10803,7 +10805,7 @@ async function openWorkerNoInventoryModal(options = {}) {
   $("worker-no-inventory-error").textContent = "";
   setNoInventoryPhotoStatus("");
   $("worker-no-inventory-subtitle").textContent =
-    `Complete only the checked items for ${getBuyerLabel(line)}. Unchecked items stay pending; leave missing watches unchecked to send a partial order. Selected items move to Packaging. Saved inventory attachments are deducted automatically; items without an attachment do not remove stock. ${state.workerNoInventoryVerifiedOnly ? "Verified shipment lines start selected even without a receipt screenshot." : "Items without a saved receipt screenshot start unchecked."} Signed by your account at ${getCheckoutStoreName() || "the selected store"}.`;
+    `Complete only the checked items for ${getBuyerLabel(line)}. Unchecked items stay pending. Leave items with missing watches or boxes unchecked to ship the rest. Selected items move to Packaging. Saved inventory attachments are deducted automatically; items without an attachment do not remove stock. ${state.workerNoInventoryVerifiedOnly ? "Verified shipment lines start selected even without a receipt screenshot." : "Items without a saved receipt screenshot start unchecked."} Signed by your account at ${getCheckoutStoreName() || "the selected store"}.`;
   renderWorkerNoInventoryList();
   renderEbayLabelPanel();
   renderNoInventoryEvidencePhotos();

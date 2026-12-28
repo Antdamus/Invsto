@@ -214,10 +214,33 @@ test('the cancellation summary returns from History by reloading pending orders'
  f.click({},'summary-cancel-button');assert.equal(f.state.reloads,1);assert.equal(f.elements['order-status-filter'].value,'pending');
 });
 
+test('missing box shortcuts show only flagged lines and leave other work intact',async()=>{
+ for(const id of ['pending-work-boxes','summary-boxes-button','phone-summary-boxes-button']){
+  const f=fixture({watch:false});
+  f.elements['summary-missing-boxes']={};f.elements['phone-summary-missing-boxes']={};
+  const box=blocker({id:'box',kind:'box_missing',line_ids:['a'],task_id:null});
+  await f.load([box,blocker({id:'watch',kind:'watch_missing',line_ids:['b']})]);
+  f.api.summaryCounts();
+  assert.equal(f.elements['summary-missing-boxes'].textContent,'1');
+  assert.equal(f.elements['phone-summary-missing-boxes'].textContent,'1');
+  assert.match(f.api.line(f.rows[0]),/data-work-box-found="box".*>Box found/);
+  assert.match(f.api.line(f.rows[1]),/data-work-box-add="b"/);
+  assert.match(f.api.summary({key:'buyer'}),/Missing box · 1 item/);
+  f.click({},id);
+  assert.deepEqual(f.state.filteredOrders.map(r=>r.id),['a']);
+  f.click({},'pending-work-show-all');assert.deepEqual(f.state.filteredOrders.map(r=>r.id),['a','b']);
+  await f.load([blocker({kind:'watch_missing',line_ids:['b']})]);
+  assert.equal(f.api.filter(f.rows).length,0);
+  assert.match(f.api.emptyMessage(),/No boxes/);
+  assert.equal(f.api.missingBox('a'),false);assert.equal(f.api.missingWatch('b'),true);
+ }
+});
 test('only selected missing-watch lines block partial completion; other holds and failed reads still block',async()=>{
  const f=fixture(),missing=blocker({kind:'watch_missing',line_ids:['a'],task_id:null});
  const check=async(rows,data,error)=>{const attempt=f.api.assertReady(rows);f.reads.at(-1)({data,error});return attempt;};
  await check([f.rows[1]],[missing]);
+ await check([f.rows[1]],[{...missing,kind:'box_missing'}]);
+ await assert.rejects(check([f.rows[0]],[{...missing,kind:'box_missing'}]),/Missing box/);
  await assert.rejects(check([f.rows[0],f.rows[1]],[missing]),/Watch missing.*unselected/);
  assert.deepEqual(Array.from(f.api.filter(f.rows),r=>r.id),['c'],'buyer stays in Waiting');
  for(const kind of ['manual','task','cgl','pending_cancel'])

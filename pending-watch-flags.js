@@ -2,7 +2,7 @@
 (() => {
   const saved = new Map(), loaded = new Set(), busy = new Set(), versions = new Map(), errors = new Map();
   let started = false;
-  const brands = {cartier:'Cartier',rolex:'Rolex',ap:'AP',other:'Other'};
+  const brands = {cartier:'Cartier',rolex:'Rolex',ap:'AP',omega:'Omega',other:'Other'};
   let selectedFilter='',pickerId='',hasRead=false;
   const marked = id => saved.get(id)?.is_watch === true;
   const brand = id => marked(id) ? brands[saved.get(id).brand] || '' : '';

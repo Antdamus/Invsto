@@ -1,4 +1,13 @@
 .summary-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+/* Four shipping totals above five waiting and search shortcuts. */
+@media(min-width:1101px){
+  #summary-strip{grid-template-columns:repeat(20,minmax(0,1fr))}
+  #summary-strip>div{grid-column:span 5}
+  #summary-strip>.summary-money-disclaimer~div{grid-column:span 4}
+}
+@media(max-width:760px){
+  .pending-watch-filters #pending-work-boxes{grid-column:1/-1}
+}
 .summary-strip .pending-work-totals span{display:inline;font-size:inherit}
 @media(min-width:761px) and (max-width:1100px){.summary-strip{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .pending-work-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 5px;scroll-margin-top:calc(var(--pending-header-height,94px) + 16px)}
@@ -8,8 +17,8 @@
 .pending-work-filters span{display:inline-block;margin-left:6px;font-weight:750}
 .pending-watch-filters{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
 #pending-work-cgl{color:#f3d492}#pending-work-cgl[aria-pressed=true]{color:#252419}
-#pending-work-missing,.missing-watch-badge{color:#f4b6a7!important}
-#pending-work-missing[aria-pressed=true]{background:#f2b5a6;color:#32201c!important;border-color:#f2b5a6}
+#pending-work-boxes,#pending-work-missing,.missing-watch-badge{color:#f4b6a7!important}
+#pending-work-boxes[aria-pressed=true],#pending-work-missing[aria-pressed=true]{background:#f2b5a6;color:#32201c!important;border-color:#f2b5a6}
 #pending-work-status{font-size:12px;color:#acb8ad;margin:5px 0 16px;line-height:1.5}
 #pending-work-status button,.pending-work-summary button,.pending-work-summary a{color:#eed29b;background:none;border:0;font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 #pending-work-show-all{margin:4px 0;min-height:44px}#pending-work-show-all[hidden]{display:none}
@@ -26,11 +35,13 @@
 #pending-work-cancel,.pending-cancel-badge{color:#ffd2a5!important}#pending-work-cancel[aria-pressed=true]{background:#f0c292;color:#342519!important;border-color:#f0c292}
 .line-cgl-toggle:disabled{opacity:.55;cursor:wait}.line-cgl-toggle:focus-visible{outline:2px solid #edcf94;outline-offset:3px}
 .pending-work-totals{font-size:12px!important}.pending-work-totals button{border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:8px 0;min-height:36px}
-#summary-cgl-button,#summary-missing-button,#summary-cancel-button,#summary-not-found-button{border:0;background:none;color:#f5d392;padding:0;font:inherit;text-align:left;cursor:pointer;display:grid;gap:4px;min-height:60px;width:100%;height:100%}
-#summary-missing-button{color:#f4b6a7}
+#summary-cgl-button,#summary-missing-button,#summary-boxes-button,#summary-cancel-button,#summary-not-found-button{border:0;background:none;color:#f5d392;padding:0;font:inherit;text-align:left;cursor:pointer;display:grid;gap:4px;min-height:60px;width:100%;height:100%}
+#summary-missing-button,#summary-boxes-button{color:#f4b6a7}
+#summary-boxes-button[aria-pressed=true]{box-shadow:inset 0 -2px #f4b6a7}
+.line-box-found{color:#b3e7d0;border-color:#75cda660;background:#75cda611}
 #summary-cancel-button{color:#ffd2a5}#summary-cancel-button[aria-pressed=true]{box-shadow:inset 0 -2px #efbc88}
 .summary-strip .summary-pending-cancel-card{border-color:#e5ad7355;background:linear-gradient(180deg,#bd713418,#bd713408),var(--panel)}
-#summary-cancel-button:focus-visible,#summary-not-found-button:focus-visible{outline:2px solid #edcf94;outline-offset:4px;border-radius:4px}
+#summary-boxes-button:focus-visible,#summary-cancel-button:focus-visible,#summary-not-found-button:focus-visible{outline:2px solid #edcf94;outline-offset:4px;border-radius:4px}
 #summary-not-found-button{color:#ffb9bd}#summary-not-found-button[aria-pressed=true]{box-shadow:inset 0 -2px #ffb9bd}
 .summary-strip .summary-not-found-card{border-color:#e58a9355;background:linear-gradient(180deg,#bd455418,#bd455408),var(--panel)}
 .phone-cancel-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:62px;border:1px solid #e5ad7360;border-radius:16px;padding:13px 16px;background:#bd713412;color:#ffd2a5;text-align:left;font:700 14px Manrope,sans-serif;cursor:pointer}
@@ -62,7 +73,10 @@
 .watch-directory-total{display:flex;align-items:center;gap:10px;border:0;color:inherit;background:none;text-align:left;padding:4px 0;min-height:44px}
 .watch-directory-total svg{flex-shrink:0;color:#dfbc77}.watch-directory-total span{font-weight:750;line-height:1.25}.watch-directory-total small{display:block;font-weight:500;color:#c1bbac;margin-top:3px;font-size:.73rem}
 .watch-directory-total strong{margin-left:auto;color:#ffe4a8;font-size:1.55rem;font-variant-numeric:tabular-nums}
-.watch-directory-brands,.watch-picker-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.watch-directory-brands,.watch-picker-options{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.watch-picker-options [data-watch-choice="other"]{grid-column:1/-1}
+.watch-directory{container-type:inline-size}
+@container (max-width:330px){.watch-directory-brands{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .watch-directory-brands button{display:grid;justify-items:center;gap:2px;min-height:44px;padding:5px;border:1px solid #605b48;border-radius:9px;background:#191d1a;color:#e9e3d5;font-size:.78rem}
 .watch-directory-brands strong{font-size:1rem;line-height:1.15;font-variant-numeric:tabular-nums}
 .watch-directory [aria-pressed=true],.watch-picker-options [aria-pressed=true]{background:#f2d399;color:#271e0c;border-color:#f2d399}
@@ -76,4 +90,4 @@
 .watch-picker-options{grid-template-columns:1fr 1fr;margin:18px 0 14px}.watch-picker-options button{min-height:52px;text-align:left;padding:9px 12px;border-radius:10px;border:1px solid #6c6751;background:#2a332c;color:#f7f2e6;font-weight:700!important}
 .watch-picker-options button[aria-pressed=true]{background:#edd39d;color:#271e0c}.watch-picker-options small{display:block;font-size:.68rem;font-weight:500}
 .watch-picker-message{font-size:.83rem;color:#d8cfbd;margin-bottom:6px}#watch-brand-picker [data-watch-remove]{background:none;color:#efc1ab;border:0;padding:8px 0;min-height:44px}
-@media(max-width:760px){.watch-directory{grid-template-columns:1fr;padding:11px 13px}.watch-directory-total{justify-content:flex-start}.watch-directory-total strong{margin-left:auto}.watch-directory-brands button{display:flex;align-items:center;justify-content:space-evenly}}
+@media(max-width:760px){.watch-directory{grid-template-columns:1fr;padding:11px 13px}.watch-directory-total{justify-content:flex-start}.watch-directory-total strong{margin-left:auto}.watch-directory-brands button{padding:5px 2px}}

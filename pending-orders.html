@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <link rel="stylesheet" href="pending-orders.css?v=20261030-phone-tracking" />
   <link rel="stylesheet" href="ebay-auto-sync.css?v=20261025" />
-  <link rel="stylesheet" href="pending-work-queue.css?v=20261103-watch-brands" />
+  <link rel="stylesheet" href="pending-work-queue.css?v=20261227-boxes-omega" />
   <link rel="stylesheet" href="extension-updates.css?v=20261003" />
   <script src="extension-updates.js?v=20261117-signed-firefox" defer></script>
   <link rel="stylesheet" href="bag-order-links.css?v=20260930" />
@@ -229,6 +229,7 @@
             <button type="button" data-order-due-filter="today" aria-pressed="false"><strong data-phone-count="today">—</strong><span>Today</span></button>
             <button type="button" data-order-due-filter="tomorrow" aria-pressed="false"><strong data-phone-count="tomorrow">—</strong><span>Tomorrow</span></button>
           </div>
+          <button type="button" id="phone-summary-boxes-button" class="phone-cancel-summary" aria-pressed="false"><span>Missing boxes <small>View items waiting for a box</small></span><strong id="phone-summary-missing-boxes">…</strong></button>
           <button type="button" id="phone-summary-cancel-button" class="phone-cancel-summary" aria-pressed="false"><span>Pending to cancel <small>View marked orders</small></span><strong id="phone-summary-pending-cancel">…</strong></button>
           <button type="button" id="phone-summary-not-found-button" class="phone-cancel-summary phone-not-found-summary" aria-pressed="false"><span>Not found <small>Item lines · View all marked items</small></span><strong id="phone-summary-not-found">…</strong></button>
         </section>
@@ -335,6 +336,7 @@
         <p class="summary-money-disclaimer">Item sales and shipping collected cover open item lines, before fees and excluding tax. Missing fees use an estimate of 5.5% + $0.30 per order on the known checkout amount, replaced by actual eBay fees when available. Combined after-fee amounts deduct marketplace fees only; shipping labels, refunds and item costs are not deducted. Due cards include whole buyer groups and can overlap.</p>
         <div><button type="button" id="summary-cgl-button"><span>Pending CGL</span><strong id="summary-pending-cgl">…</strong><small>Watch item lines · View waiting</small></button></div>
         <div><button type="button" id="summary-missing-button"><span>Missing watches</span><strong id="summary-missing-watches">…</strong><small>Watch item lines · View waiting</small></button></div>
+        <div><button type="button" id="summary-boxes-button" aria-pressed="false"><span>Missing boxes</span><strong id="summary-missing-boxes">…</strong><small>Item lines · View waiting</small></button></div>
         <div class="summary-pending-cancel-card"><button type="button" id="summary-cancel-button" aria-pressed="false"><span>Pending to cancel</span><strong id="summary-pending-cancel">…</strong><small>Item lines · View marked orders</small></button></div>
         <div class="summary-not-found-card"><button type="button" id="summary-not-found-button" aria-pressed="false"><span>Not found</span><strong id="summary-not-found">…</strong><small>Item lines · View all marked items</small></button></div>
       </section>
@@ -515,6 +517,7 @@
                 <div class="pending-watch-filters">
                   <button type="button" id="pending-work-cgl" aria-pressed="false">Pending CGL <span>…</span></button>
                   <button type="button" id="pending-work-missing" aria-pressed="false">Missing watches <span>…</span></button>
+                  <button type="button" id="pending-work-boxes" aria-pressed="false">Missing boxes <span>…</span></button>
                   <button type="button" id="pending-work-cancel" aria-pressed="false">Pending to cancel <span>…</span></button>
                   <button type="button" id="pending-work-not-found" aria-pressed="false">Item not found <span>…</span></button>
                 </div>
@@ -532,6 +535,7 @@
                 <button type="button" data-watch-filter="cartier" aria-pressed="false" disabled>Cartier <strong>…</strong></button>
                 <button type="button" data-watch-filter="rolex" aria-pressed="false" disabled>Rolex <strong>…</strong></button>
                 <button type="button" data-watch-filter="ap" aria-pressed="false" title="Audemars Piguet" disabled>AP <strong>…</strong></button>
+                <button type="button" data-watch-filter="omega" aria-pressed="false" disabled>Omega <strong>…</strong></button>
                 <button type="button" data-watch-filter="other" aria-pressed="false" disabled>Other <strong>…</strong></button>
               </div>
               <small class="watch-directory-note" data-watch-count-note>Checking saved Watch markers…</small>
@@ -1518,13 +1522,14 @@
       <h2 id="watch-brand-title">Choose a watch brand</h2><p data-watch-item></p>
       <div class="watch-picker-options" role="group" aria-label="Save watch brand">
         <button type="button" data-watch-choice="cartier">Cartier</button><button type="button" data-watch-choice="rolex">Rolex</button>
-        <button type="button" data-watch-choice="ap">AP <small>Audemars Piguet</small></button><button type="button" data-watch-choice="other">Other</button>
+        <button type="button" data-watch-choice="ap">AP <small>Audemars Piguet</small></button><button type="button" data-watch-choice="omega">Omega</button>
+        <button type="button" data-watch-choice="other">Other</button>
       </div><p class="watch-picker-message" role="status" data-watch-message>Choose a brand to save it to this order line.</p>
       <button type="button" data-watch-remove hidden>Remove Watch marker</button>
     </form>
   </dialog>
-  <script src="pending-watch-flags.js?v=20261103-watch-brands"></script>
-  <script src="pending-work-queue.js?v=20261103-watch-brands"></script>
+  <script src="pending-watch-flags.js?v=20261227-boxes-omega"></script>
+  <script src="pending-work-queue.js?v=20261227-boxes-omega"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="buyer-promise-checkout.js?v=20261013-photos"></script>
   <script src="partial-refund-facts.js?v=20261105-durable-approval"></script>
@@ -1539,7 +1544,7 @@
   <script src="bulk-order-cancellation.js?v=20261203"></script>
   <script src="pending-payment-report.js?v=20261219-review"></script>
   <script src="pending-payment.js?v=20261219-replays"></script>
-  <script src="pending-orders.js?v=20261219-replays"></script>
+  <script src="pending-orders.js?v=20261227-boxes-omega"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>

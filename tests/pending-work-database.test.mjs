@@ -34,6 +34,8 @@ before(async()=>{
  await db.exec(await readFile(new URL('../supabase/migrations/20261011012000_pending_missing_watches.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261012190000_pending_order_cancellation_marker.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261013201000_partial_pending_watch_fulfillment.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261103170000_pending_watch_brands.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261228003500_pending_missing_boxes_omega.sql',import.meta.url),'utf8'));
  await db.exec(`insert into ebay_orders values('${id(10)}','01-10000-10000','Buyer','pending'),('${id(11)}','02-10000-10000','BUYER','pending'),('${id(12)}','03-10000-10000','Someone','pending');
  insert into ebay_order_lines(id,order_id,line_status) values('${id(20)}','${id(10)}','pending'),('${id(21)}','${id(11)}','pending'),('${id(22)}','${id(12)}','pending');
  insert into ebay_order_tasks(id,order_id,status,assigned_to_email,created_by) values('${id(30)}','${id(10)}','assigned','staff@example.test','${id(1)}');
@@ -192,4 +194,35 @@ test('a partial order excludes its missing watch, rejects mixed batches atomical
  assert.equal((await list([1001])).filter(b=>b.active).length,1);
  await assert.rejects(db.query('select assert_pending_work_clear($1)',[[id(1000)]]),/Watch missing/);
  assert.equal((await db.query("select has_function_privilege('authenticated','assert_pending_work_scope_clear(uuid[],uuid[])','execute') allowed")).rows[0].allowed,false);
+});
+
+test('Omega and a missing box are shared, line-specific and independent of a missing watch',async()=>{
+ await db.exec(`insert into ebay_orders values('${id(1100)}','06-10000-10000','box-buyer','pending');
+ insert into ebay_order_lines(id,order_id,line_status) values('${id(1101)}','${id(1100)}','pending'),('${id(1102)}','${id(1100)}','pending');`);
+ await assert.rejects(create(1103,'box_missing',[1101,1102]),/one missing box/);
+ await create(1104,'box_missing',[1101]);
+ await create(1105,'box_missing',[1101]);
+ assert.deepEqual((await list([1101])).map(b=>b.id),[id(1104)]);
+ const omega=await db.query("select * from set_order_line_watch_brand($1,true,0,'omega')",[id(1101)]);
+ assert.equal(omega.rows[0].brand,'omega');
+ assert.equal((await db.query("select brand from order_line_watch_events where order_line_id=$1",[id(1101)])).rows[0].brand,'omega');
+ await assert.rejects(db.query("select set_order_line_watch_brand($1,true,1,'unknown')",[id(1101)]),/Invalid Watch/);
+ await assert.rejects(complete(1101),/Missing box/);
+ await complete(1102);
+ await db.query("insert into packaging_shipments values($1,$2,'packing')",[id(1106),[id(1100)]]);
+ await db.query('insert into packaging_items values($1,$2,1)',[id(1106),id(1102)]);
+ await db.query("update packaging_shipments set status='ready' where id=$1",[id(1106)]);
+ await db.query('insert into packaging_items values($1,$2,1)',[id(1106),id(1101)]);
+ await assert.rejects(db.query("update packaging_shipments set status='dispatched' where id=$1",[id(1106)]),/Missing box/);
+ await create(1107,'watch_missing',[1101]);
+ await assert.rejects(release(1104,2),/changed/);
+ await db.query("select release_pending_order_work($1,1,'Box found')",[id(1104)]);
+ assert.deepEqual((await list([1101])).map(b=>b.kind),['watch_missing']);
+ await assert.rejects(complete(1101),/Watch missing/);
+ await release(1107);
+ await create(1108,'box_missing',[1101]);
+ await db.query("update ebay_order_lines set line_status='cancelled' where id=$1",[id(1101)]);
+ await db.query("update ebay_order_lines set line_status='pending' where id=$1",[id(1101)]);
+ assert.deepEqual(await list([1101]),[]);
+ await complete(1101);
 });
