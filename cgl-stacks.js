@@ -48,7 +48,7 @@
     $('edit-limit').disabled=$('save-limit').disabled=!canEdit();
     if(current()){
       const edit=canEdit(),scan=canScan();
-      for(const id of ['serial','add','again'])$(id).disabled=!scan;
+      for(const id of ['serial','add','again','stack-phone'])$(id).disabled=!scan;
       if($('repeat-search'))$('repeat-search').disabled=!edit;
       if(placement)checkPlacement();
       for(const id of ['new-stack','undo','rebuild','next','cancel-rebuild'])$(id).disabled=!edit;
@@ -81,6 +81,9 @@
     function selectStack(number){
       if(!state.busy&&state.number!==number){
         resetTools();state.number=number;render();
+        const url=new URL(location.href);
+        url.searchParams.set('stack',number);
+        history.replaceState(null,'',url);
       }
     }
     mobile.onchange=()=>selectStack(Number(mobile.value));
@@ -220,6 +223,8 @@
       .sort((a,b)=>new Date(b.updated_at)-new Date(a.updated_at));
     const url=new URL(location.href);
     url.searchParams.set('session',snapshot.id);
+    url.searchParams.set('stack',state.number);
+    if(snapshot.closed||!same||prior?.number!==state.number)$('stack-pair').close();
     history.replaceState(null,'',url);
     render();
     if(resized){
@@ -244,6 +249,9 @@
       if(error)throw error;
       if(token!==epoch)return;
       const requested=new URL(location.href).searchParams.get('session');
+      const stack=new URL(location.href).searchParams.get('stack');
+      const fromPhone=!state.session&&requested&&stack;
+      if(fromPhone&&!data.some(s=>s.id===requested))throw Error('This CGL session is unavailable. Scan a new code on the computer.');
       const active=data.find(s=>s.id===(state.session?.id||requested))||data.find(s=>!s.closed)||data[0];
       let snapshot;
       if(active&&(force||active.id!==state.session?.id||active.revision>state.session.revision)){
@@ -256,7 +264,10 @@
       state.ready=true;
       state.headers=data;
       if(!active){state.session=null;resetTools();render();}
-      else if(snapshot)apply(snapshot,undefined,true);
+      else if(snapshot){
+        if(fromPhone&&!snapshot.stacks.some(s=>s.number===Number(stack)))throw Error('This stack is unavailable. Open a new phone link.');
+        apply(snapshot,fromPhone?Number(stack):undefined,true);
+      }
       else {sessionOptions();controls();}
     }catch(error){
       if(token!==epoch)return;
@@ -484,6 +495,21 @@
   }
   function wire(){
     camera=CglCamera.mount({onSerial:add,canScan,full,onFeedback:feedback});
+    $('stack-phone').onclick=async()=>{
+      if(!canScan())return;
+      camera.stop();
+      const url=new URL('cgl-stacks.html',location.href);
+      url.searchParams.set('session',state.session.id);
+      url.searchParams.set('stack',state.number);
+      text('stack-pair-target',state.session.name+' · Stack '+state.number);
+      $('stack-pair-link').href=url.href;
+      const target=document.createElement('div');
+      $('stack-pair-qr').replaceChildren(target);
+      $('stack-pair').showModal();
+      try{await CglPhone.drawQR(target,url);}
+      catch{target.textContent='QR unavailable. Copy the phone link below.';}
+    };
+    $('stack-pair-done').onclick=()=>$('stack-pair').close();
     $('sessions').onchange=e=>switchSession(e.target.value);
     $('new-session').onclick=$('first').onclick=()=>{
       camera.stop();$('create-form').reset();$('create').showModal();
@@ -543,6 +569,8 @@
         login.searchParams.set('open','cgl-stacks');
         const requested=new URL(location.href).searchParams.get('session');
         if(requested)login.searchParams.set('session',requested);
+        const stack=new URL(location.href).searchParams.get('stack');
+        if(requested&&stack)login.searchParams.set('stack',stack);
         location.replace(login);
         return;
       }

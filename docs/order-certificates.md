@@ -5,6 +5,20 @@ Packaging, and Order History. Scan its QR, paste the link, or add a PDF/photo.
 Optional report and watch serial fields help identify the document. Staff must
 verify the certificate belongs to that watch before saving.
 
+### Scan with phone
+
+Open **CGL certificate → Scan with phone** on the computer. Scan the pairing QR
+with the phone camera and sign in to Invsto. Check the order and item, then tap
+**Scan certificate QR** on the phone. Choose **Use QR contents** to send the
+result back. The scanner also accepts a clear photo of the printed code.
+**Scan report barcode** fills the report number only. A certificate link or
+an attached copy is still needed. Check the result and choose **Save certificate**
+on the computer. Shipping confirmation remains a separate action.
+
+The pairing is for one item and one result. It expires after 15 minutes.
+Closing the form cancels the pairing. To scan another code, start a new pairing.
+Deploy `20261228032000_cgl_phone_scans.sql` before publishing the phone scanner.
+
 CGL links automatically archive the document when the provider page exposes one
 downloadable PDF. If the download is unavailable, upload a PDF or clear photo;
 the link and copy are saved together. A link alone cannot be marked saved.

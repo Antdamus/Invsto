@@ -1,5 +1,11 @@
 # CGL Stacks
 
+To use a phone alongside the computer, choose the stack, click **Scan with phone**
+and point the phone camera at the QR code. Sign in, check the session name and
+stack number, then tap **Start camera**. Scan the printed SERIAL line. Both
+devices show the saved cards. Select a different stack on the phone if you
+move to a new pile.
+
 Open CGL Stacks in the Invsto menu. All active employees can open a session, including through its URL after sign-in. A session is a set of numbered physical piles for one sale or sorting area.
 
 1. Choose New session. Name it and set a limit of 1 to 500 cards per pile.

@@ -46,7 +46,7 @@ async function open(width,actor=store.ann,signIn=false){
     if(url.hostname!=='stacks.test')return route.abort();
     if(url.pathname==='/close.jpg'&&fixture)return route.fulfill({path:fixture});
     const file=url.pathname.slice(1);
-    if(!file.startsWith('cgl-')&&!file.startsWith('vendor/cgl-ocr/')&&!['index.html','auth.js'].includes(file))return route.abort();
+    if(!file.startsWith('cgl-')&&!file.startsWith('vendor/cgl-ocr/')&&!['index.html','auth.js','vendor/zxing-browser-0.1.5.min.js'].includes(file))return route.abort();
     await route.fulfill({path:new URL(file,root).pathname.replace(/^\/([A-Z]:)/,'$1')});
   });
   await page.addInitScript(({actor,role,signIn})=>{
@@ -279,6 +279,21 @@ test('back-to-back repeats and rebuild review count individual copies',async()=>
   await p.click('#yes');await expect(p.locator('#rebuild-bar')).toBeHidden();await p.close();
 });
 
+test('Scan with phone opens the chosen pile after sign-in and reflects scans on the computer',async()=>{
+  const desk=await open(1220);await create(desk,'Phone QR handoff',8);
+  await add(desk,'X99111');
+  await desk.click('#new-stack');await expect(desk.locator('#pile-title')).toContainText('Stack 2');
+  await desk.click('[data-stack="1"]');await desk.click('#stack-phone');
+  await expect(desk.locator('#stack-pair-qr svg')).toBeVisible();
+  const url=new URL(await desk.locator('#stack-pair-link').getAttribute('href'));
+  assert.equal(url.searchParams.get('stack'),'1');
+  const phone=await open(360,store.bill,url.search.slice('?session='.length));
+  await expect(phone.locator('#title')).toHaveText('Phone QR handoff');
+  await expect(phone.locator('#pile-title')).toContainText('Stack 1');
+  await add(phone,'X99112');await desk.click('#stack-pair-done');
+  await expect(desk.locator('#list')).toContainText('X99112');
+  await fits(phone);await phone.close();await desk.close();
+});
 test('opening a shared phone link returns to its session through sign-in',async()=>{
   const page=await open(390);await create(page,'Shared by link',8);
   const id=await page.locator('#sessions').inputValue();

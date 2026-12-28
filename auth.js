@@ -86,7 +86,9 @@ function openRequestedCglSession(role) {
   if (params.get("open") !== "cgl-stacks" || !["admin", "seller", "manager", "employee"].includes(role)) return false;
   const id = params.get("session");
   const validId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id);
-  location.replace("cgl-stacks.html" + (validId ? "?session=" + id : ""));
+  const stack = params.get("stack");
+  const selected = /^[1-9]\d{0,8}$/.test(stack) ? "&stack=" + stack : "";
+  location.replace("cgl-stacks.html" + (validId ? "?session=" + id + selected : ""));
   return true;
 }
 

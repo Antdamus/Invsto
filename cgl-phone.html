@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#101b16">
+  <title>Scan a CGL certificate · Invsto</title>
+  <link rel="stylesheet" href="barcode-scanner.css?v=20260926-closeup">
+  <link rel="stylesheet" href="order-certificates.css?v=20261228-phone">
+</head>
+<body class="cgl-phone-page">
+  <main>
+    <span class="certificate-eyebrow">INVSTO &nbsp; / &nbsp; WATCH DOCUMENTS</span>
+    <h1>CGL certificate</h1>
+    <p id="phone-status" role="status" aria-live="polite">Connecting to your computer…</p>
+    <form id="phone-login" hidden>
+      <label>Email<input type="email" name="email" autocomplete="username" required></label>
+      <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in to Invsto</button>
+    </form>
+    <section id="phone-item" class="certificate-context" hidden>
+      <strong id="phone-order"></strong><div id="phone-watch"></div>
+    </section>
+    <form id="phone-scan" hidden>
+      <fieldset id="phone-fields">
+        <button type="button" data-scan-target="phone-qr" data-scan-zoom="1" data-scan-mode="certificate" data-scan-hint="Check this QR belongs to the watch. Use QR contents to send it to the computer.">Scan certificate QR</button>
+        <input type="hidden" id="phone-qr">
+        <button type="button" class="secondary" data-scan-target="phone-report" data-scan-zoom="1" data-scan-hint="Use code to send the printed report number to the computer.">Scan report barcode</button>
+        <input type="hidden" id="phone-report">
+        <p>Center the code on the certificate. Check the result, then tap the button to send it to your computer.</p>
+        <details><summary>Enter a code manually</summary>
+          <label>Code type<select id="phone-kind"><option value="qr">Certificate link or QR</option><option value="report">Report number</option></select></label>
+          <label>Code<input id="phone-code" autocomplete="off" autocapitalize="off" maxlength="2048" required></label>
+          <button type="submit" class="secondary">Send to computer</button>
+        </details>
+      </fieldset>
+    </form>
+    <button id="phone-retry" hidden>Reconnect</button>
+    <section id="phone-sent" hidden><strong>Sent to your computer</strong><p id="phone-result"></p>Review this watch and select <b>Save certificate</b> on the computer.</section>
+  </main>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="initSupabase.js"></script>
+  <script src="barcode-scanner.js?v=20261228-phone"></script>
+  <script src="cgl-phone.js?v=20261228-phone"></script>
+  <script src="cgl-phone-scanner.js?v=20261228-phone"></script>
+</body>
+</html>

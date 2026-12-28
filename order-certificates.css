@@ -29,3 +29,26 @@
 /* Keep verification usable beside saved copies on phones and desktops. */
 .certificate-dialog .certificate-verify-check{display:flex;align-items:start;gap:10px;line-height:1.5;margin:14px 0;color:#e7dfc8;font-size:14px}
 .certificate-dialog .certificate-verify-check input{width:20px;height:20px;min-height:20px;flex:0 0 20px;accent-color:#e8cf98}
+.certificate-pair{margin-top:10px}
+.certificate-dialog #certificate-phone{background:#23392f;border-color:#659480;color:#d4f2df;width:100%}
+.certificate-pair [hidden],.cgl-phone-page [hidden]{display:none!important}
+#certificate-pair-panel{border:1px solid #93b69b50;border-radius:15px;background:#0f1713;padding:14px;margin-top:10px;display:grid;grid-template-columns:minmax(0,224px) 1fr;align-items:center;gap:18px;font-size:14px;overflow-wrap:anywhere}
+#certificate-pair-panel p{font-size:13px;line-height:1.5;color:#bbcabf;margin:7px 0}
+#certificate-pair-panel a{display:block;color:#b9dcf6;margin:12px 0}
+#certificate-pair-panel button{margin:4px 4px 0 0}
+#certificate-pair-panel #certificate-pair-state{color:#b5e5cc;font-weight:600}
+#certificate-pair-qr svg{display:block;background:white;width:100%;height:auto;padding:8px;border-radius:12px;max-width:224px;margin:auto}
+@media(max-width:590px){#certificate-pair-panel{grid-template-columns:1fr;gap:12px;text-align:center}}
+body.cgl-phone-page{margin:0;background:#101b16;color:#f1f2ec;font:16px/1.5 system-ui,sans-serif}
+.cgl-phone-page main{max-width:460px;margin:auto;padding:calc(26px + env(safe-area-inset-top)) 20px 42px;overflow-wrap:anywhere}
+.cgl-phone-page h1{font:normal 36px Georgia,serif;letter-spacing:-1px;margin:8px 0}
+.cgl-phone-page main p{font-size:15px;color:#c3d3c9}
+.cgl-phone-page #phone-status{color:#b3e2ca}
+.cgl-phone-page fieldset{padding:0;margin:0;min-width:0;border:0}
+.cgl-phone-page main :is(button,input,select){box-sizing:border-box;width:100%;padding:14px;min-height:50px;border:1px solid #ffffff36;border-radius:12px;font:inherit;margin:7px 0;background:#192b22;color:inherit}
+.cgl-phone-page main button{background:#eed29b;color:#17221b;font-weight:700;cursor:pointer}
+.cgl-phone-page main button.secondary{background:#23392f;border-color:#659480;color:#d4f2df}
+.cgl-phone-page main button:disabled{opacity:.55}
+.cgl-phone-page summary{cursor:pointer;padding:12px 0;color:#e9d7b5}
+.cgl-phone-page #phone-sent{padding:18px;border:1px solid #659480;border-radius:14px;background:#20372c}
+.cgl-phone-page #phone-watch{margin-top:5px;color:#cccfc9}

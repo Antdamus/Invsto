@@ -41,6 +41,7 @@
    <details class="certificate-identifiers"><summary>Report number / watch serial (optional)</summary><label for="certificate-report">Report number</label><input id="certificate-report" maxlength="120" autocomplete="off"><label for="certificate-serial">Watch serial</label><input id="certificate-serial" maxlength="120" autocomplete="off"></details>
    </fieldset><p id="certificate-status" role="status" aria-live="polite"></p><footer class="certificate-footer"><small>Saved with this item in Pending Orders, Packaging, and Order History.</small><button id="certificate-save" type="submit">Save certificate</button></footer></form>`;
   document.body.append(dialog);
+  window.CglPhone?.mount(dialog,'ebay',()=>lineId,client);
   $('certificate-close').onclick=()=>{if(!busy)dialog.close();};
   dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
   dialog.addEventListener('close',()=>{generation++;files=[];trigger?.focus();});

@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#153d35">
   <meta name="referrer" content="no-referrer">
   <title>CGL Stacks · Invsto</title>
-  <link rel="stylesheet" href="cgl-stacks.css?v=20261228-scan">
+  <link rel="stylesheet" href="cgl-stacks.css?v=20261228-phone">
 </head>
 <body>
   <header class="top"><div class="wrap row">
@@ -84,6 +84,7 @@
                 </svg>
               </button>
             </div>
+            <button type="button" id="stack-phone" aria-haspopup="dialog">Scan with phone</button>
             <button id="again" type="button" hidden></button>
             <form id="manual">
               <label for="serial">Watch serial</label>
@@ -148,6 +149,17 @@
   <script src="initSupabase.js"></script>
   <script src="cgl-serial.js?v=20261228-overlap"></script>
   <script src="cgl-camera.js?v=20261228-overlap"></script>
-  <script src="cgl-stacks.js?v=20261228-scan"></script>
+  <dialog id="stack-pair" aria-labelledby="stack-pair-name">
+    <h2 id="stack-pair-name">Scan with phone</h2>
+    <strong id="stack-pair-target"></strong>
+    <div id="stack-pair-qr"></div>
+    <p>Scan this QR code with your phone, sign in to Invsto and tap <b>Start camera</b>. Point it at the printed SERIAL line. Saved cards will appear here.</p>
+    <div class="actions row">
+      <a id="stack-pair-link" target="_blank" rel="noopener noreferrer">Open phone link ↗</a>
+      <button type="button" id="stack-pair-done" class="dark">Done</button>
+    </div>
+  </dialog>
+  <script src="cgl-phone.js?v=20261228-phone"></script>
+  <script src="cgl-stacks.js?v=20261228-phone"></script>
 </body>
 </html>

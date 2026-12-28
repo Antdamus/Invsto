@@ -285,7 +285,8 @@
     const session = active, token = generation;
     session.tapFocus = false;
     session.focusBusy = false;
-    setZoom(preferredZoom);
+    // A whole certificate can fill the frame. Let that scanner start at 1×.
+    setZoom(session.zoom ?? (session.trigger.dataset.scanZoom === '1' ? 1 : preferredZoom));
     showFocusSupport(session);
     message('Loading barcode reader...');
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
