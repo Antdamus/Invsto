@@ -10,6 +10,8 @@ Open CGL Stacks in the Invsto menu. All active employees can open a session, inc
 
 A short rising beep confirms Invsto saved a card. Two lower beeps mean you need to check the screen. Keep the card in hand until you see the result. The scanner alerts you once if it sees certificate text but cannot resolve the serial after several attempts. The speaker button next to Photo turns sounds on or off for this browser. Phone volume and browser audio settings apply.
 
+For a serial printed in groups, keep the first letter and all digit groups inside the guide. Invsto checks a separate initial up close. Spaces are removed when saving, so `K 12345 6789` and `K123456789` find the same card.
+
 To switch from 10 to 5 during a sale, tap **Change limit** under the session name, enter **5** and tap **Save limit**. This changes the limit for everyone in this session. Piles and rebuild drafts retain every card in order. A pile of seven shows 7 / 5 and is full. Start a fresh pile for a new serial, or keep pulling cards. Once there are fewer than five, you can add new serials to that pile again.
 
 ## Repeated serials

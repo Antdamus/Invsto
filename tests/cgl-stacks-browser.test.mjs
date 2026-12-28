@@ -351,6 +351,36 @@ test('trailing characters trigger a real line read while a complete short serial
   await p.close();
 });
 
+test('isolated initial needs visual confirmation and clipped groups wait for a better frame',async()=>{
+  const p=await open(390);
+  const results=await p.evaluate(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=120;
+    const word=(text,x0,x1)=>({text,confidence:95,bbox:{x0,x1,y0:30,y1:60}});
+    function scan(first,recheck,confidence=94){
+      const words=[word('SERIAL',20,120),word(':',132,138),word(first,150,162),
+        word('10234',174,270),word('5678',294,370)];
+      const line={text:words.map(w=>w.text).join(' '),words};
+      return CglCamera.recognize({recognize(image,params){
+        if(image===canvas) return {data:{text:line.text,blocks:[{paragraphs:[{lines:[line]}]}]}};
+        if(image.width>=100 || params.tessedit_pageseg_mode!=='10') throw Error('Expected a single character');
+        return {data:{text:recheck,confidence}};
+      }},canvas);
+    }
+    const recovered=await scan('|','J'),other=await scan(']','K');
+    const uncertain=await scan('|','J',39),conflict=await scan('1','J');
+    canvas.height=60;
+    const clipped=await scan('1','1');
+    return {recovered,other,uncertain,conflict,clipped};
+  });
+  assert.equal(results.recovered.value,'J102345678');
+  assert.equal(results.recovered.safe,true);
+  assert.equal(results.other.value,'K102345678');
+  assert.equal(results.uncertain,null);
+  assert.equal(results.conflict.safe,false);
+  assert.equal(results.clipped,null);
+  await p.close();
+});
+
 test('real browser OCR of a printed serial on a simulated rear-camera stream, duplicate hold and camera stop',{skip:webkitMode},async()=>{
   const p=await open(390);await create(p,'Close-up test',10);
   const tones=await listen(p);
@@ -386,8 +416,8 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await expect(p.locator('#reading')).toContainText('Stack full');
   await setLimit(p,2);
   await expect(p.locator('#camera')).toHaveText('Stop camera');
-  await p.evaluate(()=>window.printTest('4072000034AX'));
-  await expect(p.locator('#list .entry strong').first()).toHaveText('4072000034AX',{timeout:15000});
+  await p.evaluate(()=>window.printTest('K 12345 6789'));
+  await expect(p.locator('#list .entry strong').first()).toHaveText('K123456789',{timeout:15000});
   await expect(p.locator('#reading')).toContainText('Stack full');
   await p.click('#next');
   await expect(p.locator('#scan-title')).toContainText('stack 2');
@@ -395,7 +425,7 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await expect(p.locator('#list .entry')).toHaveCount(0);
   await p.evaluate(()=>window.printTest('4072000017DY'));
   await expect(p.locator('#list .entry strong').first()).toHaveText('4072000017DY',{timeout:15000});
-  await p.evaluate(()=>window.printTest('4072000034AX'));
+  await p.evaluate(()=>window.printTest('K123456789'));
   await expect(p.locator('#repeat-where')).toHaveText('Stack 1 · Position 1',{timeout:15000});
   assert.equal((await tones()).length,5); // Three saves and one double alert.
   await p.click('#place-copy');
@@ -420,6 +450,10 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await p.click('#camera');
   await expect(p.locator('#viewfinder')).toBeHidden();
   assert.equal(await p.evaluate(()=>window.feed.getTracks()[0].readyState),'ended');
+  for(const query of ['K 12345 6789','K123456789']){
+    await p.fill('#find',query);
+    await expect(p.locator('#results .entry strong')).toHaveText(['K123456789','K123456789']);
+  }
   await p.close();
 });
 

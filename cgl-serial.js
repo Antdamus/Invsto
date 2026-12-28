@@ -8,7 +8,7 @@
     const lines = String(text).toUpperCase().replace(/\r/g, '').split('\n').map(s => s.trim()).filter(Boolean);
     const matches = [];
     for (let i=0;i<lines.length;i++) {
-      const label = /\bSERIAL\b\s*(?:NO\.?|NUMBER|#)?\s*[:;.,=-]?\s*/.exec(lines[i]);
+      const label = /\bSERIAL\b[’']?\s*(?:NO\.?|NUMBER|#)?\s*[:;.,=-]?\s*/.exec(lines[i]);
       if (!label) continue;
       const tail = lines[i].slice(label.index+label[0].length);
       const line = tail ? i : i+1;
@@ -18,13 +18,48 @@
       // Read one continuous identifier, allowing short gaps within a printed serial.
       const token = raw.match(/^[A-Z0-9]+(?:[./ -]+[A-Z0-9]+)*/)?.[0] || '';
       const value = normalize(token);
-      if (valid(value)) matches.push({value,line,raw:token,clean:token===raw && !/\s/.test(token)});
+      if (valid(value)) matches.push({value,line,raw:token,clean:token===raw});
     }
     return matches.length === 1 ? matches[0] : null;
   }
+  const linesOf=data=>(data.blocks||[]).flatMap(b=>b.paragraphs||[]).flatMap(p=>p.lines||[])
+    .filter(l=>l.text?.trim());
+  // A lone initial can look like punctuation when read in the context of digits.
+  // Locate it using the label and the adjacent number, without guessing its value.
+  function initial(data) {
+    const labels=linesOf(data).filter(l=>/\bSERIAL\b/i.test(l.text));
+    if(labels.length!==1) return null;
+    const words=labels[0].words||[];
+    const label=words.findIndex(w=>/^SERIAL[’'.,:;]*$/i.test(w.text));
+    if(label<0) return null;
+    let i=label+1;
+    if(/^(?:NO\.?|NUMBER|#)$/i.test(words[i]?.text)) i++;
+    if(/^[:;.,=-]$/.test(words[i]?.text)) i++;
+    const prefix=words[i],digits=words[i+1],before=words[i-1]?.bbox;
+    if(!prefix?.bbox || !digits?.bbox || !before || !/^\d{2,}/.test(digits.text)) return null;
+    if(!/^(?:[A-Z0-9]|[A-Z]?[\[\]()|!])$/i.test(prefix.text)) return null;
+    const a=prefix.bbox,b=digits.bbox,h=b.y1-b.y0;
+    if(h<8 || a.x1-a.x0>h*1.2 || a.x0-before.x1>h*1.4 || b.x0-a.x1>h*1.4 ||
+       a.x1>b.x0 || Math.abs(a.y0-b.y0)>h*.5) return null;
+    return {prefix,before,digits:b};
+  }
+  // Require a real box and a strong reading for every group. A neighboring
+  // word or stray digit must not turn a partial number into a safe match.
+  function groupedWord(words,raw) {
+    const parts=raw.split(/\s+/);
+    if(!parts.every((part,i)=>/^[A-Z0-9]+$/.test(part) &&
+      ((i===0 && part.length===1) || (part.length>=2 && /\d/.test(part))))) return null;
+    const start=words.findIndex(w=>w.text.toUpperCase()===parts[0]);
+    if(start<0) return null;
+    const group=words.slice(start,start+parts.length);
+    if(!parts.every((part,i)=>group[i]?.bbox && group[i].text.toUpperCase()===part)) return null;
+    const first=group[0].bbox,last=group.at(-1).bbox,h=last.y1-last.y0;
+    if(group.some(({bbox:b},i)=>Math.abs(b.y0-last.y0)>h*.5 || b.y1-b.y0<h*.55 ||
+       (i && (b.x0<group[i-1].bbox.x1 || b.x0-group[i-1].bbox.x1>h*1.25)))) return null;
+    return {bbox:{...last,x0:first.x0},confidence:Math.min(...group.map(w=>w.confidence??0))};
+  }
   function locate(data,width,{singleLine=false}={}) {
-    const lines=(data.blocks||[]).flatMap(b=>b.paragraphs||[]).flatMap(p=>p.lines||[])
-      .filter(l=>l.text?.trim());
+    const lines=linesOf(data);
     // Separate adjacent columns before parsing. The terms printed on the facing
     // page often share the serial's baseline, but are several letters away.
     const content=lines.map(line=>{
@@ -36,18 +71,20 @@
         const box=word.bbox,prev=line.words[i-1]?.bbox;
         const gap=checkGap && prev && box && box.x0-prev.x1 > 1.4*Math.max(box.y1-box.y0,prev.y1-prev.y0);
         if (/\d/.test(word.text)) checkGap=true;
-        return (gap?' | ':' ')+word.text;
+        return (gap?'\t':' ')+word.text;
       }).join('').trim();
     });
     const result=extract(lines.length ? content.map((line,i)=>{
-      const segments=line.split(' | ');
+      const segments=line.split('\t');
       const label=segments.findIndex(s=>/\bSERIAL\b/i.test(s));
       if (label>=0) return segments[label];
       return /\bSERIAL\b/i.test(content[i-1]||'') ? segments[0] : line;
     }).join('\n') : data.text);
     if (!result) return null;
     const line=lines[result.line];
-    const word=line?.words?.find(w=>normalize(w.text).includes(result.value));
+    const words=line?.words||[];
+    const word=/\s/.test(result.raw) ? groupedWord(words,result.raw)
+      : words.find(w=>normalize(w.text).includes(result.value));
     const confidence=word?.confidence ?? data.confidence ?? 0;
     const inside=!!word?.bbox && word.bbox.x0>6 && word.bbox.x1<width-6;
     const safe=result.clean && inside && confidence>=80 && result.value.length>=6;
@@ -88,7 +125,7 @@
       }
     };
   }
-  const api={normalize,valid,extract,locate,candidate,checkEnding,tracker};
+  const api={normalize,valid,extract,initial,locate,candidate,checkEnding,tracker};
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else root.CglSerial=api;
 })(globalThis);

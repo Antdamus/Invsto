@@ -26,6 +26,38 @@ test('confidence is taken from the value, ignoring terms in the next column',()=
   assert.equal(CGL.candidate({text:'SERIAL: 0012345',confidence:99},800).safe,false);
 });
 
+test('spaced serials need reliable, aligned groups and use the same key for scanning and search',()=>{
+  const word=(text,x0,x1,confidence=95)=>({text,confidence,bbox:{x0,x1,y0:20,y1:50}});
+  const words=[word('SERIAL',10,105),word(':',116,120),word('J',134,144,92),
+    word('10234',155,240),word('5678',260,324)];
+  const line={text:'SERIAL : J 10234 5678',words};
+  const data={blocks:[{paragraphs:[{lines:[line]}]}],confidence:99};
+  const read=()=>CGL.candidate(data,600);
+  assert.equal(CGL.initial(data).prefix,words[2]);
+  assert.deepEqual(read(),{value:'J102345678',confidence:92,safe:true});
+  assert.equal(CGL.normalize('j 10234  5678'),read().value);
+  for(const w of words.slice(2)){
+    const old=w.confidence;
+    w.confidence=72;
+    assert.equal(read().safe,false);
+    w.confidence=old;
+  }
+  words.push(word('terms',440,510));
+  assert.equal(read().value,'J102345678');
+  words[4].bbox.y0=42;
+  assert.equal(read().safe,false);
+  words[4].bbox.y0=20;
+  words[2].text='|';
+  assert.equal(read(),null);
+  assert.equal(CGL.initial(data).prefix,words[2]);
+  words[2].text='112';
+  assert.equal(CGL.initial(data),null);
+  assert.equal(read().value,'112102345678');
+  words[4].text='DIAM';
+  assert.equal(read().safe,false);
+  assert.equal(CGL.candidate({text:line.text,confidence:99},600).safe,false);
+});
+
 test('isolated line tolerates space after the label but excludes a distant stray digit',()=>{
   const word=(text,x0,x1,y1=60)=>({text,bbox:{x0,x1,y0:20,y1},confidence:91});
   const line={text:'SERIAL : B304089 3',words:[

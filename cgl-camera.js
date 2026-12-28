@@ -81,6 +81,35 @@
     return {strip,pad};
   }
   const output={text:true,blocks:true};
+  async function verifyInitial(worker,canvas,{prefix,before,digits}){
+    // Include the lower hook of letters like J even if the original character
+    // box covered just a vertical stroke. Keep the colon and digits outside.
+    const h=digits.y1-digits.y0,box=prefix.bbox;
+    const left=Math.round(Math.max(0,before.x1+1,Math.min(box.x0-h*.2,digits.x0-h)));
+    const right=Math.round(Math.min(digits.x0-1,Math.max(box.x1+h*.14,digits.x0-h*.22)));
+    const top=Math.round(digits.y0-h*.12),height=Math.round(h*1.53);
+    const width=right-left;
+    // Wait for a complete line if the guide clipped the glyph or its neighbors.
+    if(width<3 || digits.y0<=0 || Math.max(digits.y1,box.y1)>=canvas.height-1) return false;
+    const glyph=document.createElement('canvas');
+    glyph.width=2*width;glyph.height=2*height;
+    const ctx=glyph.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,glyph.width,glyph.height);
+    ctx.drawImage(canvas,left,top,width,height,0,0,glyph.width,glyph.height);
+    const {data}=await worker.recognize(glyph,{
+      tessedit_pageseg_mode:'10',tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+    },{text:true});
+    const value=data.text.trim();
+    const alphanumeric=/^[A-Z0-9]$/i.test(prefix.text);
+    const conflict=alphanumeric && prefix.text.toUpperCase()!==value && prefix.confidence>=80;
+    if(conflict || !/^[A-Z0-9]$/.test(value) || !(data.confidence>=80)){
+      prefix.confidence=0;
+      return alphanumeric;
+    }
+    prefix.text=value;
+    prefix.confidence=data.confidence;
+    return true;
+  }
   async function verifyEnding(worker,canvas,read){
     const {hit,line,word}=read;
     if(!word?.bbox || !hasTail(canvas,word.bbox)) return hit;
@@ -95,6 +124,8 @@
   }
   async function readFrame(worker,canvas){
     const {data}=await worker.recognize(canvas,{},output);
+    const initial=CglSerial.initial(data);
+    if(initial && !await verifyInitial(worker,canvas,initial)) return {hit:null,printed:true};
     const read=CglSerial.locate(data,canvas.width);
     const hit=read ? await verifyEnding(worker,canvas,read) : null;
     return {hit,printed:/\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
