@@ -24,12 +24,14 @@
   }
   const linesOf=data=>(data.blocks||[]).flatMap(b=>b.paragraphs||[]).flatMap(p=>p.lines||[])
     .filter(l=>l.text?.trim());
+  function serialLine(data) {
+    const labels=linesOf(data).filter(l=>/\bSERIAL\b/i.test(l.text));
+    return labels.length===1 ? labels[0] : null;
+  }
   // A lone initial can look like punctuation when read in the context of digits.
   // Locate it using the label and the adjacent number, without guessing its value.
   function initial(data) {
-    const labels=linesOf(data).filter(l=>/\bSERIAL\b/i.test(l.text));
-    if(labels.length!==1) return null;
-    const words=labels[0].words||[];
+    const words=serialLine(data)?.words||[];
     const label=words.findIndex(w=>/^SERIAL[’'.,:;]*$/i.test(w.text));
     if(label<0) return null;
     let i=label+1;
@@ -125,7 +127,7 @@
       }
     };
   }
-  const api={normalize,valid,extract,initial,locate,candidate,checkEnding,tracker};
+  const api={normalize,valid,extract,serialLine,initial,locate,candidate,checkEnding,tracker};
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else root.CglSerial=api;
 })(globalThis);

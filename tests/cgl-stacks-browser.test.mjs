@@ -389,10 +389,12 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await p.evaluate(async ({usePhoto,center})=>{
     const canvas=document.createElement('canvas');canvas.width=960;canvas.height=1280;
     const g=canvas.getContext('2d');
-    window.printTest=serial=>{
+    window.printTest=(serial,tilt=0)=>{
       g.fillStyle='#f4f1e3';g.fillRect(0,0,960,1280);g.fillStyle='#161618';g.font='bold 35px Arial';
+      g.save();g.translate(480,640);g.rotate(tilt);g.translate(-480,-640);
       g.fillText('ORIGINAL SUISSE',130,600);g.fillText('MOVEMENT. SERIAL : '+serial,130,657);
       g.fillText('Natural Diamonds',130,710);
+      g.restore();
     };
     if(usePhoto){
       const img=new Image();img.src='/close.jpg';await img.decode();
@@ -416,7 +418,7 @@ test('real browser OCR of a printed serial on a simulated rear-camera stream, du
   await expect(p.locator('#reading')).toContainText('Stack full');
   await setLimit(p,2);
   await expect(p.locator('#camera')).toHaveText('Stop camera');
-  await p.evaluate(()=>window.printTest('K 12345 6789'));
+  await p.evaluate(()=>window.printTest('K 12345 6789',.065));
   await expect(p.locator('#list .entry strong').first()).toHaveText('K123456789',{timeout:15000});
   await expect(p.locator('#reading')).toContainText('Stack full');
   await p.click('#next');

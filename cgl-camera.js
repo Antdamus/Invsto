@@ -81,6 +81,22 @@
     return {strip,pad};
   }
   const output={text:true,blocks:true};
+  // On a tilted card the last group can drift into a neighboring text row.
+  // Level a single grouped SERIAL line before scoring its individual words.
+  function levelGroups(canvas,line){
+    const b=line?.baseline;
+    if(!b || b.x1<=b.x0 || !/\d{2,}\s+\d{2,}/.test(line.text))return null;
+    const angle=Math.atan2(b.y1-b.y0,b.x1-b.x0);
+    if(Math.abs(angle)<.04 || Math.abs(angle)>.35)return null;
+    const level=document.createElement('canvas');
+    level.width=canvas.width;level.height=canvas.height;
+    const ctx=level.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,level.width,level.height);
+    ctx.translate(level.width/2,level.height/2);
+    ctx.rotate(-angle);
+    ctx.drawImage(canvas,-level.width/2,-level.height/2);
+    return level;
+  }
   async function verifyInitial(worker,canvas,{prefix,before,digits}){
     // Include the lower hook of letters like J even if the original character
     // box covered just a vertical stroke. Keep the colon and digits outside.
@@ -123,12 +139,17 @@
     return CglSerial.checkEnding(hit,checked?.hit);
   }
   async function readFrame(worker,canvas){
-    const {data}=await worker.recognize(canvas,{},output);
+    let {data}=await worker.recognize(canvas,{},output);
+    const level=levelGroups(canvas,CglSerial.serialLine(data));
+    if(level){
+      canvas=level;
+      data=(await worker.recognize(canvas,{},output)).data;
+    }
     const initial=CglSerial.initial(data);
     if(initial && !await verifyInitial(worker,canvas,initial)) return {hit:null,printed:true};
     const read=CglSerial.locate(data,canvas.width);
     const hit=read ? await verifyEnding(worker,canvas,read) : null;
-    return {hit,printed:/\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
+    return {hit,printed:!!level || /\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
   }
   async function recognize(worker,canvas){
     return (await readFrame(worker,canvas)).hit;
