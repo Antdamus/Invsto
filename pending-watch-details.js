@@ -3,6 +3,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const bucket = 'order-evidence-photos';
+  const maxPhotos = 3;
   const titles = {
     brand: ['Identify the found watch','Save watch'],
     found: ['Identify this watch','Mark item found'],
@@ -86,7 +87,7 @@
       model.disabled=serial.disabled=saving||reading||photos.length>0;
       submit.disabled=saving||reading;
       const numbering=Boolean(model.value.trim()||serial.value.trim());
-      $('watch-take-photo').disabled=$('watch-choose-photo').disabled=saving||reading||numbering||photos.length>=2;
+      $('watch-take-photo').disabled=$('watch-choose-photo').disabled=saving||reading||numbering||photos.length>=maxPhotos;
       preview.hidden=!photos.length;
     }
     function redraw(){
@@ -96,7 +97,8 @@
         photo.path=null;
         const card=document.createElement('div'), image=new Image(), remove=document.createElement('button');
         image.src=photo.url;image.alt='Selected watch photo '+(i+1);
-        remove.type='button';remove.textContent='Remove photo '+(i+1);
+        remove.type='button';remove.textContent='Remove';
+        remove.setAttribute('aria-label','Remove photo '+(i+1));
         remove.onclick=()=>{
           if(saving||reading)return;
           URL.revokeObjectURL(photo.url);photos.splice(i,1);
@@ -108,7 +110,7 @@
     async function select(event) {
       const input=event.target,files=Array.from(input.files||[]);input.value='';
       if(!files.length||saving||reading)return;
-      if(files.length+photos.length>2){status.textContent='Use up to two photos per watch.';return;}
+      if(files.length+photos.length>maxPhotos){status.textContent=`Use up to ${maxPhotos} photos per watch.`;return;}
       reading=true;controls();status.textContent='Preparing…';
       try {
         const blobs=[];

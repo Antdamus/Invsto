@@ -26,7 +26,7 @@ still apply. CGL/missing-watch corrections keep their dedicated correction flows
 ### Identifying a found watch
 
 Staff can choose the brand or mark **Item found** first. The second step asks for
-a model number, serial number, or one or two photos of that watch. **Mark watch
+a model number, serial number, or up to three photos of that watch. **Mark watch
 found** on a missing-watch alert uses the same details. Marking an item missing
 doesn't require details. Cancel leaves the current action unfinished.
 
@@ -37,7 +37,7 @@ and certificate copies. Only photos added here count for identification.
 
 Use **Work status → Serial number not visible** to see open watches identified
 by photo. Combine it with **Pending CGL** to narrow the list. Open **View photo**
-or **View photos** on a matching watch. One watch counts once even with two photos.
+or **View photos** on a matching watch. Each watch counts once regardless of the number of photos.
 
 **Watch → Set Pending CGL** reuses that watch's saved details. If none are saved,
 the same form opens. A model or serial saved here also appears on the buyer's
@@ -46,9 +46,9 @@ Save a copy in the certificate panel and confirm that it belongs to the watch.
 Confirmation is available in Pending Orders, Packaging and History. A voided
 certificate reopens its requirement. Staff need a correction reason to remove it.
 
-Apply `20261228170000_pending_watch_identification.sql` before publishing the
-updated page. It adds the staff watch details and the `record_pending_watch`
-function. It leaves the existing certificate confirmation process in place.
+Before publishing the page, apply `20261228170000_pending_watch_identification.sql`
+followed by `20261228173000_pending_watch_three_photos.sql`. These updates
+preserve existing photos and certificate confirmation.
 
 Select **Pending CGL** and use **Find a pending CGL** to search the saved model
 or serial number. Partial numbers work. Capitalization, spaces and punctuation

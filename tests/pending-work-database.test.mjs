@@ -275,10 +275,11 @@ test('found watches require details on the second step and reuse them for Pendin
  create table storage.objects(name text,bucket_id text,owner_id text,metadata jsonb);
  alter table ebay_order_line_certificates add column watch_serial text;
  insert into ebay_orders values('${id(1400)}','08-10000-10000','watch-buyer','pending');
- insert into ebay_order_lines(id,order_id,line_status) values ${[1401,1402,1403,1404,1405,1406].map(n=>`('${id(n)}','${id(1400)}','pending')`).join(',')};`);
+ insert into ebay_order_lines(id,order_id,line_status) values ${[1401,1402,1403,1404,1405,1406,1407].map(n=>`('${id(n)}','${id(1400)}','pending')`).join(',')};`);
  const migration=async name=>readFile(new URL('../supabase/migrations/'+name+'.sql',import.meta.url),'utf8');
  await db.exec((await migration('20261004031000_pending_item_search')).split('create or replace function public.list_pending_ebay_order_queue_v2')[0]);
  await db.exec(await migration('20261228170000_pending_watch_identification'));
+ await db.exec(await migration('20261228173000_pending_watch_three_photos'));
  await db.exec("set test.staff='no'");
  await assert.rejects(identify(1401,'found'),/staff access/);
  await db.exec("set test.staff='yes'");
@@ -329,4 +330,14 @@ test('only dedicated staff photos for this line count and watch found is atomic'
  await upload(single,2);
  await identify(1405,'cgl',{work:1425,photos:[single]});
  assert.deepEqual((await identify(1405,'found')).watch.watch_photo_paths,[single]);
+
+ const three=[1,2,3].map(i=>'watch-identification/'+id(1407)+'/'+id(1437)+'/'+i+'-of-3.jpg');
+ await db.query("select set_order_line_watch_brand($1,true,0,'cartier')",[id(1407)]);
+ await upload(three[0],2);await upload(three[1],2);
+ await assert.rejects(identify(1407,'found',{photos:three}),/Upload photos/);
+ await upload(three[2],2);
+ await assert.rejects(identify(1407,'found',{photos:[...three,single]}),/model or serial/);
+ await assert.rejects(db.query('update order_line_watch_flags set watch_photo_paths=$1 where order_line_id=$2',[[...three,single],id(1407)]),/watch_photo_instead_of_number/);
+ assert.deepEqual((await identify(1407,'found',{photos:three})).watch.watch_photo_paths,three);
+ assert.deepEqual((await identify(1407,'cgl',{work:1427})).watch.watch_photo_paths,three);
 });

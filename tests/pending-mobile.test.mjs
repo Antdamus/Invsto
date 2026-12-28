@@ -930,7 +930,7 @@ async function openFoundWatches(t){
     supabase.storage={from:bucket=>({
       upload:async(path,blob)=>{
         if(bucket!=='order-evidence-photos'||blob.type!=='image/jpeg'||mockUploads[path])throw Error('Unexpected upload');
-        if(window.failUpload&&path.includes('2-of-2'))return {error:{message:'Upload failed'}};
+        if(window.failUpload&&/\/2-of-/.test(path))return {error:{message:'Upload failed'}};
         mockUploads[path]=URL.createObjectURL(blob);
         return {data:{path}};
       },createSignedUrl:async path=>({data:{signedUrl:mockUploads[path]}})
@@ -997,7 +997,7 @@ test('found watch before brand prompts on brand, preserves cancel and reuses the
   assert.equal(await page.evaluate(()=>databaseWrites.length),1);
 });
 
-test('watch photos from camera and phone gallery replace numbers on found, independent of receipt screenshots',async t=>{
+for(const count of [2,3])test(count+' watch photos from camera and gallery replace numbers on found, independent of screenshots',async t=>{
   const {page,first,second,identify,choose,expand,testPhoto}=await openFoundWatches(t);
   await choose();await expect(first.locator('[data-watch-toggle]')).toContainText('Rolex');
   await first.locator('[data-item-search]').click();
@@ -1011,20 +1011,29 @@ test('watch photos from camera and phone gallery replace numbers on found, indep
     const [picker]=await Promise.all([page.waitForEvent('filechooser'),page.locator(button).click()]);
     await picker.setFiles(files);
   };
-  const front=await testPhoto('front.png'), back=await testPhoto('back.png');
+  const front=await testPhoto('front.png'), back=await testPhoto('back.png'), side=await testPhoto('side.png');
   const preview=page.locator('#watch-photo-preview img');
-  await pick('#watch-choose-photo',[front,back]);await expect(preview).toHaveCount(2);
+  await pick('#watch-choose-photo',[front,back,side,await testPhoto('extra.png')]);
+  await expect(identify.getByRole('status')).toContainText('Use up to 3 photos');
+  await expect(preview).toHaveCount(0);
+  await pick('#watch-choose-photo',[front,back,side]);await expect(preview).toHaveCount(3);
   await page.locator('#pending-cgl-cancel').click();
   await expect(first.locator('[data-item-found]')).toHaveAttribute('aria-pressed','false');
   assert.deepEqual(await page.evaluate(()=>Object.keys(mockUploads)),[]);
   await first.locator('[data-item-found]').click();await expect(preview).toHaveCount(0);
   await pick('#watch-take-photo',front);await expect(preview).toHaveCount(1);
   await pick('#watch-choose-photo',back);await expect(preview).toHaveCount(2);
+  await expect(page.locator('#watch-take-photo')).toBeEnabled();
+  await pick('#watch-take-photo',side);await expect(preview).toHaveCount(3);
   await expect(page.locator('#watch-take-photo')).toBeDisabled();
-  await identify.getByText('Remove photo 2').click();await expect(preview).toHaveCount(1);
-  await pick('#watch-choose-photo',back);await expect(preview).toHaveCount(2);
+  await expect(page.locator('#watch-choose-photo')).toBeDisabled();
+  await identify.getByRole('button',{name:'Remove photo 2'}).click();await expect(preview).toHaveCount(2);
+  await expect(page.locator('#watch-choose-photo')).toBeEnabled();
+  if(count===3)await pick('#watch-choose-photo',back);
+  await expect(preview).toHaveCount(count);
   assert.equal(await identify.evaluate(el=>el.scrollWidth>el.clientWidth),false);
-  await identify.screenshot({path:'test-results/watch-photos-mobile.png'});
+  assert.equal(await preview.evaluateAll(images=>new Set(images.map(i=>i.offsetTop)).size),1);
+  await identify.screenshot({path:'test-results/watch-photos-'+count+'-mobile.png'});
   await page.evaluate(()=>{window.failUpload=true;});
   await page.locator('#pending-cgl-submit').click();await expect(identify.getByRole('status')).toContainText('Upload failed');
   assert.equal(await page.evaluate(()=>state.orders[0].item_search.is_missing),true);
@@ -1033,14 +1042,15 @@ test('watch photos from camera and phone gallery replace numbers on found, indep
   await expect(first.locator('[data-item-found]')).toHaveAttribute('aria-pressed','true');
   await expect(second.locator('[data-watch-photo]')).toHaveCount(0);
   const paths=await page.evaluate(()=>Object.keys(mockUploads));
-  assert.equal(paths.length,2);assert.match(paths[0],/^watch-identification\/line-0\/[a-f0-9-]+\/1-of-2.jpg$/);
-  assert.equal(paths[1],paths[0].replace('1-of-2','2-of-2'));
+  assert.equal(paths.length,count);
+  assert.match(paths[0],/^watch-identification\/line-0\/[a-f0-9-]+\/1-of-[23]\.jpg$/);
+  for(let i=0;i<count;i++)assert.equal(paths[i],paths[0].replace(/1-of-\d/,(i+1)+'-of-'+count));
   const photos=page.locator('#pending-work-photo');
   await expect(photos).toContainText('Serial number not visible 1');
   await photos.click();await expand();
   await expect(second).toHaveCount(0);
   await first.locator('[data-watch-photo]').click();
-  await expect(page.locator('#watch-photo-images img')).toHaveCount(2);
+  await expect(page.locator('#watch-photo-images img')).toHaveCount(count);
   await page.locator('#watch-photo-close').click();
   await first.locator('[data-work-cgl-add]').click();
   await expect(page.locator('[data-work-view="waiting"] [data-work-count]')).toHaveText('1');
@@ -1069,6 +1079,9 @@ test('watch photos are also accepted when clearing the separate missing-watch al
   await expect(page.locator('#pending-work-dialog')).toBeHidden();
   await expect(page.locator('#pending-work-photo span')).toHaveText('1');
   assert.equal(await page.evaluate(()=>databaseWrites[0]._action),'watch_found');
+  await page.locator('#pending-work-photo').click();await expand();
+  await first.locator('[data-watch-photo]').click();
+  await expect(page.locator('#watch-photo-images img')).toHaveCount(1);
 });
 
 for(const width of [390,1440])test('missing CGL accepts a model or serial on the selected watch at '+width+'px',async t=>{

@@ -68,10 +68,10 @@ mark.pending-cgl-reference{padding:2px 5px;border-radius:4px;background:#f1d39b;
 .watch-photo-actions{display:flex;flex-wrap:wrap;gap:8px}
 .watch-photo-actions button{flex:1 1 auto;font-size:14px}
 #watch-photo-hint{margin:8px 0 0}
-#watch-photo-preview:not([hidden]){display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
-#watch-photo-preview img{width:90px;height:90px;border-radius:10px;object-fit:contain;background:#0c130e}
-#watch-photo-preview>div{display:grid;justify-items:center;gap:4px}
-#watch-photo-preview button{font-size:14px}
+#watch-photo-preview:not([hidden]){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px}
+#watch-photo-preview img{width:100%;height:90px;border-radius:10px;object-fit:contain;background:#0c130e}
+#watch-photo-preview>div{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+#watch-photo-preview button{font-size:14px;padding:8px 2px}
 #watch-photo-viewer{overflow-wrap:anywhere}
 #watch-photo-images{display:grid;gap:12px}
 #watch-photo-viewer img{width:100%;max-height:68dvh;object-fit:contain;border-radius:10px}
