@@ -1,0 +1,39 @@
+/* A live hint on the buyer card and in the packing panel. */
+.batch-activity[hidden],#batch-activity-status[hidden],.reviewing-payment #found-actions {display:none!important}
+.batch-activity {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; width:fit-content;
+  max-width:100%; margin:4px 0 7px; border-radius:12px; padding:6px 10px;
+  background:#193d34; color:#c6f7df; border:1px solid #66d6ad69;
+  font:700 13px/1.4 Manrope,sans-serif; overflow-wrap:anywhere;
+}
+.batch-activity span::before {
+  content:""; display:inline-block; width:8px; height:8px; margin-right:8px;
+  border-radius:50%; background:#86e6b8; box-shadow:0 0 0 3px #86e6b81c;
+}
+.batch-activity button {
+  padding:6px 8px; min-height:34px; font:inherit; color:#edf9ee; background:#ffffff08;
+  border:1px solid #b9ecd653; border-radius:8px; cursor:pointer;
+}
+.batch-activity button:hover {background:#ffffff18}
+#batch-activity-status {color:#f5c88c;font-size:13px}
+#found-actions {display:flex; min-width:0; gap:0}
+#pending-quick-actions #jump-latest-found {border-radius:13px 0 0 13px}
+#pending-quick-actions #found-by-staff {border-radius:0 13px 13px 0; min-width:44px; padding-inline:10px; background:#304b3b40; border-color:#89bc9f55; color:#bce9d1}
+#found-by-dialog {width:min(470px,calc(100vw - 28px)); overflow-wrap:anywhere}
+#found-by-dialog h3 {font:700 14px Manrope,sans-serif; margin:20px 0 8px; color:#eacf99}
+#found-by-dialog .finder-choice {
+  display:flex; justify-content:space-between; align-items:baseline; gap:5px 10px; flex-wrap:wrap;
+  width:100%; text-align:left; margin:0 0 8px; color:#f4f5ef; font-size:14px; padding:12px;
+}
+#found-by-dialog .finder-choice:hover {background:#eacf9912; border-color:#eacf9999}
+#found-by-dialog .finder-choice time {font-size:12px; color:#c1c9bf}
+#found-by-dialog .finder-choice span {width:100%;color:#bddfcb;font-size:13px;line-height:1.4}
+@media(max-width:760px){
+  #pending-quick-actions:has(#found-actions) {grid-template-columns:minmax(0,1fr) minmax(111px,1.38fr) minmax(0,1fr);gap:4px}
+  #pending-quick-actions #jump-latest-found {padding:3px;white-space:normal}
+  #pending-quick-actions #jump-latest-found span {text-align:center}
+  #pending-quick-actions #jump-latest-found svg, #pending-quick-actions #found-by-staff svg {display:none}
+  #pending-quick-actions #found-by-staff {width:44px; flex:none}
+  #pending-quick-actions #found-by-staff span {font-size:11px}
+  .batch-activity button {min-height:40px}
+}

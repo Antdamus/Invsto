@@ -114,7 +114,7 @@ async function enableHeaderNotifications(page) {
 
 for(const width of [320,390,820,1366]) test(`${width}px: header actions stay reachable, notifications do not overlap them, and scan next focuses the scanner`,async t=>{
   const page=await open(t,width);
-  await page.evaluate(()=>{state.orders[8].item_search={is_missing:false,updated_at:new Date().toISOString()};repaintLatestFoundButton();});
+  await page.evaluate(()=>{state.orders[8].item_search={is_missing:false,updated_by:state.user.id,updated_at:new Date().toISOString()};repaintLatestFoundButton();});
   await enableHeaderNotifications(page);
   const actions=page.getByRole('navigation',{name:'Quick order actions'}),scanNext=page.getByRole('button',{name:'Scan next bag',exact:true});
   const latest=page.getByRole('button',{name:'Jump to latest found',exact:true}),updates=page.getByRole('button',{name:'Updates, 1 unread',exact:true});
@@ -235,6 +235,27 @@ for(const width of [320,390,1280])test(`${width}px: scan opens the exact line, c
   await page.locator('#bag-scan-found').click();
   await expect(page.locator('#bag-scan-found')).toHaveText('✓ Item found');
   assert.deepEqual(await page.evaluate(()=>calls.filter(c=>c.name==='set_pending_order_item_missing').map(c=>c.args)),[{_order_line_id:'line-8',_is_missing:false}]);
+});
+
+test('scanning a bag shows the staff member on that batch until Next bag',async t=>{
+  const page=await open(t);
+  await page.addScriptTag({url:origin+'/pending-batch-activity.js'});
+  await page.evaluate(()=>{
+    window.batchCalls=[];
+    const rpc=supabase.rpc;
+    supabase.rpc=(name,args)=>{
+      if(name!=='sync_pending_batch_activity')return rpc(name,args);
+      batchCalls.push(args);
+      return {data:args._line_id?[{buyer_key:'buyer_8',staff_id:state.user.id,staff_name:'Alex',seconds_left:75}]:[]};
+    };
+    OGPendingBatches.start();
+  });
+  await scan(page,'LIVE-A');
+  const badge=page.locator('[data-buyer-key="buyer_8"] [data-batch-activity]');
+  await expect(badge).toContainText('You');
+  await page.locator('#pending-scan-next').click();
+  await expect(badge).toBeHidden();
+  assert.deepEqual(await page.evaluate(()=>batchCalls.filter(c=>c._tab_id).map(c=>c._line_id)),['line-8',null]);
 });
 
 test('multiple matches show screenshots and identifying details; selection only navigates',async t=>{

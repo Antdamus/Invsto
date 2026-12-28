@@ -915,6 +915,145 @@ test('watch directory opens the matching brands from all pending orders on phone
   }
 });
 
+for(const width of [320,390,1366])test('personal Latest found stays mine after jumping to a teammate at '+width+'px',async t=>{
+  const page=await open(t,{width});
+  await page.evaluate(()=>{
+    state.orderTaskAssignees=[{user_id:'coworker',display_name:'Alex Rivera',email:'alex@example.test'}];
+    const found=(index,user,email,time)=>{state.orders[index].item_search={
+      order_line_id:'line-'+index,is_missing:false,updated_by:user,updated_by_email:email,
+      updated_at:'2026-12-27T10:'+time+':00Z'};};
+    found(0,'worker','worker@example.test','06');
+    found(1,null,'WORKER@example.test','03');
+    found(2,null,'ALEX@example.test','08');
+    found(3,'coworker','alex@example.test','10');
+    found(4,null,'team@example.test','09');
+    found(5,'coworker','alex@example.test','11');state.orders[5].item_search.is_missing=true;
+    found(6,'coworker','alex@example.test','12');state.orders[6].line_status='fulfilled';
+    applyOrderFilters();
+  });
+  const mine=page.locator('#jump-latest-found'), staff=page.locator('#found-by-staff');
+  await expect(mine.locator('small')).toContainText('jewelrylover_28');
+  await expect(staff).toBeVisible();
+  await staff.click();
+  const dialog=page.locator('#found-by-dialog');
+  await expect(dialog.locator('#found-by-me button')).toHaveCount(1);
+  await expect(dialog.locator('#found-by-others button')).toHaveCount(2);
+  const alex=dialog.locator('#found-by-others button').first();
+  await expect(alex).toContainText('Alex Rivera');
+  await expect(alex).toContainText('buyer_3');
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  if(width===390)await dialog.screenshot({path:'test-results/latest-by-staff.png'});
+  await alex.click();
+  await expect(page.locator('[data-line-id="line-3"]').first()).toBeFocused();
+  await expect(mine.locator('small')).toContainText('jewelrylover_28');
+  await mine.click();
+  await expect(page.locator('[data-line-id="line-0"]').first()).toBeFocused();
+  await page.evaluate(()=>{
+    state.orders[0].item_search.is_missing=true;
+    state.orders[1].item_search=null;
+    repaintItemSearch(state.orders.slice(0,2));
+  });
+  await expect(mine).toBeDisabled();await expect(staff).toBeEnabled();
+  await staff.click();
+  await expect(dialog.locator('#found-by-me')).toContainText('No finds by you');
+  await page.evaluate(()=>{state.orders[3].item_search.is_missing=true;repaintItemSearch([state.orders[3]]);});
+  await expect(dialog.locator('button').filter({hasText:'Alex Rivera'})).toContainText('buyer_2');
+  await dialog.locator('button').filter({hasText:'Alex Rivera'}).click();
+  await expect(page.locator('[data-line-id="line-2"]').first()).toBeFocused();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+});
+
+test('shared batch activity follows each worker across buyer cards, packing, idle and disconnects',async t=>{
+  const tabs=new Map(),clients=[];
+  async function worker(id,name,width){
+    const page=await open(t,{width});
+    await page.exposeFunction('batchRpc',async args=>{
+      if(args._tab_id){
+        if(args._line_id)tabs.set(args._tab_id,{staff_id:id,staff_name:name,seconds_left:75,
+          buyer_key:['line-0','line-1'].includes(args._line_id)?'jewelrylover_28':'buyer_'+args._line_id.slice(5)});
+        else tabs.delete(args._tab_id);
+        for(const peer of clients)if(peer!==page&&!peer.isClosed())await peer.evaluate(()=>window.notifyBatch({kind:'batch_activity'}));
+      }
+      return {data:Array.from(tabs.values())};
+    });
+    await page.addScriptTag({url:origin+'/pending-batch-activity.js'});
+    await page.evaluate(id=>{
+      state.user.id=id;
+      window.OGOrderLiveUpdates={subscribe:(_,fn)=>{window.notifyBatch=fn;}};
+      const old=supabase.rpc;
+      supabase.rpc=(name,args)=>{
+        if(name!=='sync_pending_batch_activity')return old(name,args);
+        if(window.testOffline)return Promise.resolve({error:{message:'offline'}});
+        return batchRpc(args);
+      };
+      const set=window.setInterval;
+      window.setInterval=(fn,ms)=>{if(ms===5000)window.batchTick=fn;else return set(fn,ms);};
+      OGPendingBatches.start();
+      window.setInterval=set;
+      const now=Date.now;
+      window.timeOffset=0;
+      Date.now=()=>now()+timeOffset;
+    },id);
+    clients.push(page);
+    return page;
+  }
+  const phone=await worker('alex','Alex',390),desktop=await worker('jordan','Jordan',1440);
+  const card=(p,key='jewelrylover_28')=>p.locator('.buyer-order-card[data-buyer-key="'+key+'"]');
+  const badge=(p,key)=>card(p,key).locator('[data-batch-activity]');
+  const toggle=(p,key)=>card(p,key).locator('[data-buyer-expand-key]').first();
+  assert.equal(tabs.size,0,'loading the queue should not publish any batch');
+  await toggle(phone).click();
+  await expect(badge(phone)).toContainText('Working now · You');
+  await expect(badge(desktop)).toContainText('Alex');
+  await expect(badge(desktop,'buyer_2')).toBeHidden();
+  await expect(toggle(desktop)).toHaveAttribute('aria-expanded','false');
+  await toggle(desktop).click();
+  await expect(badge(phone)).toContainText('You, Jordan');
+  await expect(badge(desktop)).toContainText('You, Alex');
+  await phone.evaluate(()=>{renderOrders();window.keepRow=document.querySelector('[data-line-id="line-0"]');});
+  await expect(badge(phone)).toContainText('You, Jordan');
+  await phone.locator('.buyer-order-card[data-buyer-key="jewelrylover_28"] .buyer-card-head').screenshot({path:'test-results/batch-active-mobile.png'});
+  await toggle(desktop,'buyer_2').click();
+  await expect(badge(phone,'buyer_2')).toContainText('Jordan');
+  await expect(badge(phone)).not.toContainText('Jordan');
+  assert.equal(await phone.evaluate(()=>keepRow===document.querySelector('[data-line-id="line-0"]')),true);
+  await badge(phone).getByRole('button',{name:'Step away'}).click();
+  await expect(badge(desktop)).toBeHidden();
+  await expect(toggle(phone)).toHaveAttribute('aria-expanded','true');
+  await phone.evaluate(()=>selectOrderLine('line-1'));
+  await expect(phone.locator('#packing-batch-activity')).toContainText('Working now · You');
+  await expect(badge(desktop)).toContainText('Alex');
+  await phone.locator('#close-mobile-order-detail').click();
+  await expect(badge(desktop)).toBeHidden();
+  await toggle(desktop,'buyer_2').click();
+  await expect(badge(phone,'buyer_2')).toBeHidden();
+  await desktop.evaluate(()=>selectOrderLine('line-2'));
+  await expect(badge(phone,'buyer_2')).toContainText('Jordan');
+  await phone.evaluate(()=>{
+    state.orders[2].item_search={is_missing:false,updated_by:'jordan',updated_by_email:'jordan@example.test',updated_at:new Date().toISOString()};
+    repaintItemSearch([state.orders[2]]);
+  });
+  await phone.locator('#found-by-staff').click();
+  await phone.locator('#found-by-others [data-finder="id:jordan"]').click();
+  await expect(phone.locator('[data-line-id="line-2"]').first()).toBeFocused();
+  await expect(badge(phone,'buyer_2')).toHaveText('Working now · Jordan');
+  assert.equal(tabs.size,1,'looking up a teammate does not join their batch');
+  await desktop.evaluate(()=>{timeOffset+=181000;batchTick();});
+  await expect(badge(phone,'buyer_2')).toBeHidden();
+  await phone.evaluate(()=>{OGPendingBatches.activate('buyer_3');});
+  await expect(badge(desktop,'buyer_3')).toContainText('Alex');
+  await desktop.evaluate(()=>{window.testOffline=true;timeOffset+=76000;batchTick();});
+  await expect(badge(desktop,'buyer_3')).toBeHidden();
+  await expect(desktop.locator('#batch-activity-status')).toBeVisible();
+  await desktop.evaluate(()=>{window.testOffline=false;window.notifyBatch({kind:'reconnected'});});
+  await expect(badge(desktop,'buyer_3')).toContainText('Alex');
+  await phone.evaluate(()=>{state.orders[3].line_status='fulfilled';applyOrderFilters();});
+  await expect(badge(desktop,'buyer_3')).toBeHidden();
+  assert.equal(tabs.size,0);
+  for(const p of clients)assert.deepEqual(await p.evaluate(()=>databaseWrites),[]);
+});
+
 async function openFoundWatches(t){
   const page=await open(t,{width:390});
   for(const file of ['pending-watch-details.js','pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});

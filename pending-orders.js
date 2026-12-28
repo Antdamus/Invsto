@@ -1681,6 +1681,7 @@ function setupDashboardShell() {
 
   const signOut = async (event) => {
     event.preventDefault();
+    await Promise.race([window.OGPendingBatches?.release(), new Promise(resolve => setTimeout(resolve, 1000))]);
     await supabase.auth.signOut();
     window.location.href = "index.html";
   };
@@ -4098,27 +4099,88 @@ const itemSearchReadVersions = new Map();
 function isItemFound(line) {
   return line.item_search?.is_missing === false;
 }
-function getLatestFoundItem(lines = state.filteredOrders) {
-  return lines.filter(line => isOpenOrderLine(line) && isItemFound(line)).reduce((latest, line) => {
+// Use the signed account first. Older queue snapshots may have only the signer's email.
+function foundByKey(search) {
+  if (!search) return "";
+  if (search.updated_by) return search.updated_by === state.user?.id ? "me" : "id:" + search.updated_by;
+  const email = String(search.updated_by_email || "").trim().toLowerCase();
+  if (!email.includes("@")) return "";
+  if (email === String(state.user?.email || state.employee?.email || "").trim().toLowerCase()) return "me";
+  const person = state.orderTaskAssignees?.find(p => p.email?.trim().toLowerCase() === email);
+  return person?.user_id ? "id:" + person.user_id : "email:" + email;
+}
+function getLatestFoundItem(lines = state.filteredOrders, finder = "") {
+  return lines.reduce((latest, line) => {
+    if (!isOpenOrderLine(line) || !isItemFound(line) || (finder && foundByKey(line.item_search) !== finder)) return latest;
     return !latest || (Date.parse(line.item_search.updated_at) || 0) > (Date.parse(latest.item_search.updated_at) || 0) ? line : latest;
   }, null);
+}
+function foundItemLabel(line) {
+  return `${line.order?.buyer_username || "Customer"} · ${line.item_title || "Item"}`;
 }
 function repaintLatestFoundButton() {
   const button = $("jump-latest-found");
   if (!button) return;
-  const line = getLatestFoundItem();
-  button.classList.remove("hidden");
+  const line = getLatestFoundItem(state.filteredOrders, "me");
   button.disabled = !line;
   const context = button.querySelector("small");
-  if (context) context.textContent = line ? `${line.order?.buyer_username || "Customer"} · ${line.item_title || "Item"}` : "";
-  button.title = line ? `Jump to latest found: ${line.order?.buyer_username || "Customer"} — ${line.item_title || "Item"}` : "No found items in this view yet";
+  if (context) context.textContent = line ? foundItemLabel(line) : "";
+  button.title = line ? `Your latest find · ${foundItemLabel(line)}` : "You haven't marked any items found in this view";
+  if ($("found-by-dialog")?.open) renderLatestFinders();
+}
+function renderLatestFinders() {
+  const dialog = $("found-by-dialog");
+  const focused = dialog.querySelector("button[data-finder]:focus")?.dataset.finder;
+  const latest = new Map();
+  for (const line of state.filteredOrders) {
+    if (!isOpenOrderLine(line) || !isItemFound(line)) continue;
+    const key = foundByKey(line.item_search);
+    if (!key) continue;
+    const time = Date.parse(line.item_search.updated_at) || 0;
+    if (!latest.has(key) || time > latest.get(key).time) latest.set(key, {key, line, time});
+  }
+  function row({key, line}) {
+    const search = line.item_search;
+    const staff = state.orderTaskAssignees?.find(person => search.updated_by
+      ? person.user_id === search.updated_by
+      : person.email?.toLowerCase() === search.updated_by_email?.toLowerCase());
+    const name = key === "me" ? "You" : staff?.display_name || search.updated_by_email || "Staff";
+    return `<button type="button" class="finder-choice" data-finder="${escapeHtml(key)}">
+      <strong>${escapeHtml(name)}</strong><time>${escapeHtml(formatDate(search.updated_at))}</time>
+      <span>${escapeHtml(foundItemLabel(line))}</span>
+    </button>`;
+  }
+  const mine = latest.get("me");
+  latest.delete("me");
+  const team = [...latest.values()].sort((a,b) => b.time - a.time);
+  $("found-by-me").innerHTML = mine ? row(mine) : '<p class="pending-work-hint">No finds by you in this view.</p>';
+  $("found-by-others").innerHTML = team.map(row).join("") || '<p class="pending-work-hint">No finds by other users in this view.</p>';
+  if (focused) (dialog.querySelector(`[data-finder="${CSS.escape(focused)}"]`) || $("found-by-close")).focus({preventScroll:true});
+}
+function setupLatestFound() {
+  $("jump-latest-found")?.addEventListener("click", () => jumpToLatestFoundItem());
+  const dialog = $("found-by-dialog");
+  if (!dialog) return;
+  $("found-by-staff").onclick = () => {
+    renderLatestFinders();
+    dialog.showModal();
+  };
+  $("found-by-close").onclick = () => dialog.close();
+  dialog.onkeydown = event => event.stopPropagation();
+  dialog.onclick = event => {
+    const person = event.target.closest("[data-finder]");
+    if (!person || state.busy) return;
+    dialog.close();
+    jumpToLatestFoundItem("", person.dataset.finder);
+  };
 }
 let itemFoundJumpVersion = 0;
-function jumpToLatestFoundItem(buyerKey = "") {
+function jumpToLatestFoundItem(buyerKey = "", finder = "me") {
   if (state.busy) return;
   const candidates = state.filteredOrders.filter(line => !buyerKey || getBuyerKey(line) === buyerKey);
-  const line = getLatestFoundItem(candidates);
+  const line = getLatestFoundItem(candidates, buyerKey ? "" : finder);
   if (!line) { repaintLatestFoundButton(); return; }
+  window.OGPendingBatches?.jump(getBuyerKey(line));
   window.PendingOrdersMobile?.closeTools({restoreFocus: false});
   $("fulfillment-workflow")?.classList.add("hidden");
   document.body.classList.remove("pending-order-detail-open", "pending-mobile-sheet-open");
@@ -4133,7 +4195,8 @@ function jumpToLatestFoundItem(buyerKey = "") {
   if (!findTarget()) renderOrders({buyerKey: key});
   let attempts = 0;
   const scrollToLine = () => {
-    if (version !== itemFoundJumpVersion || !state.filteredOrders.some(row => row.id === line.id && isOpenOrderLine(row) && isItemFound(row))) return;
+    if (version !== itemFoundJumpVersion || !state.filteredOrders.some(row =>
+      row.id === line.id && isOpenOrderLine(row) && isItemFound(row) && (buyerKey || foundByKey(row.item_search) === finder))) return;
     const target = findTarget();
     if (!target) {
       // Groups beyond the initial render chunk appear on subsequent frames.
@@ -5059,6 +5122,7 @@ function renderOrders(options = {}) {
     else state.expandedCardToolKeys.delete(details.dataset.cardTools);
   });
   repaintLatestFoundButton();
+  window.OGPendingBatches?.reconcile();
   const previousCard = options.buyerKey
     ? [...list.querySelectorAll(".buyer-order-card")].find(card => card.dataset.buyerKey === options.buyerKey) : null;
   const partial = Boolean(previousCard);
@@ -5177,6 +5241,7 @@ function renderOrders(options = {}) {
       <div class="buyer-card-head">
         <div class="buyer-card-primary">
           <span class="buyer-kicker">eBay buyer</span>
+          <div class="batch-activity" data-batch-activity hidden></div>
           <div class="buyer-card-title-row">
             <button type="button" class="buyer-insight-link buyer-card-buyer-name"
               data-buyer-insights="${escapeHtml(group.buyer)}" data-buyer-context="pending-orders"
@@ -5287,6 +5352,7 @@ function renderOrders(options = {}) {
       event.stopPropagation();
       openOrderShippingLabels(group.lines);
     });
+    window.OGPendingBatches?.paintCard(card);
     const lineList = card.querySelector(".buyer-line-list");
     const buyerLabelButton = card.querySelector("[data-buyer-label-key]");
     buyerLabelButton?.addEventListener("click", event => {
@@ -5719,6 +5785,8 @@ function selectOrderLine(lineId, options = {}) {
   state.pieceLineId = (staged?.pieces || options.multiple) ? line.id : "";
   state.selectedLine = line;
   state.activeBuyerKey = nextBuyerKey;
+  if (isOpenOrderLine(line)) window.OGPendingBatches?.activate(nextBuyerKey);
+  else window.OGPendingBatches?.release();
   setBuyerGroupExpanded(nextBuyerKey, true, { render: false });
   state.selectedItem = null;
   state.stockRows = [];
@@ -5770,6 +5838,7 @@ function openMobileOrderDetail() {
 
 function closeMobileOrderDetail() {
   if (state.busy) return;
+  window.OGPendingBatches?.release();
   if (isMobilePendingOrderLayout() && window.PendingOrdersMobile) {
     window.PendingOrdersMobile.dismissCheckout();
     return;
@@ -6636,7 +6705,10 @@ function setBuyerGroupExpanded(groupOrKey = "", expanded = true, { render = true
 function toggleBuyerGroupExpanded(groupOrKey = "") {
   const key = getBuyerExpansionKey(groupOrKey);
   if (!key) return;
-  setBuyerGroupExpanded(key, !isBuyerGroupExpanded(key));
+  const opening = !isBuyerGroupExpanded(key);
+  if (opening) window.OGPendingBatches?.activate(key);
+  else window.OGPendingBatches?.release(key);
+  setBuyerGroupExpanded(key, opening);
 }
 
 function isClearedVideoReceiptCaptureTask(task = {}, events = []) {
@@ -8875,6 +8947,7 @@ async function openRequestedBagOrder(params) {
 }
 
 function clearOrderLineSelectionForBagLookup() {
+  window.OGPendingBatches?.release();
   invalidateInventoryLookup();
   state.pieceLineId = "";
   state.selectedLine = null;
@@ -11758,6 +11831,7 @@ async function fulfillSelectedOrder({ skipReview = false } = {}) {
 async function completeFulfilledShippingTasksForLines() { return 0; }
 
 function clearSelection() {
+  window.OGPendingBatches?.release();
   state.pieceLineId = "";
   invalidateInventoryLookup();
   clearItemSearchTimer();
@@ -14028,7 +14102,7 @@ function setupEvidencePhotoViewerListeners() {
 function setupListeners() {
   window.PendingPayments?.init(supabase);
   window.PendingBagScan?.init();
-  $("jump-latest-found")?.addEventListener("click", () => jumpToLatestFoundItem());
+  setupLatestFound();
   $("refresh-orders")?.addEventListener("click", async () => {
     clearEbayLaunchFilter({ apply: false });
     clearOrderSearch({ apply: false });
@@ -14592,6 +14666,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   clearOrderSearch({ apply: false });
   clearOrderCreatedDateFilter({ apply: false });
   window.PendingOrderChats?.start({client:supabase,userId:state.user.id,getLines:()=>state.orders});
+  window.OGPendingBatches?.start();
   await Promise.all([loadCheckoutStores(), loadOrders()]);
   startFinanceQueueStatus();
   window.EbayAutoSync?.start({db:supabase,refresh:()=>$("refresh-orders")?.click()});

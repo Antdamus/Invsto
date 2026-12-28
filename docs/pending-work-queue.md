@@ -23,6 +23,27 @@ revision; a changed CGL requirement cannot be accidentally undone. Later, open
 optional and the release is audited. Linked tasks stay open, and other blockers
 still apply. CGL/missing-watch corrections keep their dedicated correction flows.
 
+### Working on a buyer batch
+
+**Working now** lists staff on each buyer card and in its packing panel. Open
+the items, select a line, scan a matching bag or work on the buyer's order to
+appear there. Multiple people can work on the same batch. The indicator leaves
+assignments, holds and fulfillment unchanged.
+
+Switch batches, collapse the card or use **Step away** to clear activity for
+that tab. After three minutes without interaction the tab steps away automatically.
+If a connection drops, the indicator expires within 75 seconds of the last update.
+Each open tab tracks its own batch. A person appears only once per batch.
+
+**My latest find** jumps to the last open item you marked found within the
+current filters. Choose **Team** to see your own latest find and select another
+person's latest find. This leaves your personal shortcut in place. The link
+inside a buyer card still jumps to the most recent find for that buyer across
+the team. Looking up a find alone does not mark you as working on the batch.
+
+Apply `20261228174000_pending_batch_activity.sql` before publishing the page.
+The staff-only function derives the user and buyer on the server.
+
 ### Identifying a found watch
 
 Staff can choose the brand or mark **Item found** first. The second step asks for

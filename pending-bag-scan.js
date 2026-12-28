@@ -187,6 +187,7 @@
     clearOrderCreatedDateFilter({apply: false});
     setBuyerGroupExpanded(key, true, {render: false});
     state.bagScanLineId = line.id;
+    window.OGPendingBatches?.activate(key);
     window.PendingOrdersMobile?.closeTools({restoreFocus: false});
     // Leave any staged bundle intact so packing can be resumed later.
     byId('fulfillment-workflow')?.classList.add('hidden');
@@ -281,6 +282,7 @@
 
   async function processNext() {
     if (processing || saving || !queue.length) return;
+    window.OGPendingBatches?.release();
     processing = active = true; waiting = false; current = null;
     state.bagScanLineId = '';
     document.querySelectorAll('.is-bag-scan-target').forEach(row => row.classList.remove('is-bag-scan-target'));
@@ -339,6 +341,7 @@
   function nextBag() {
     if (state.busy || saving || processing) return;
     window.OGTaskNotifications?.dismiss();
+    window.OGPendingBatches?.release();
     return queue.length ? processNext() : focusScanner();
   }
 
@@ -347,6 +350,7 @@
     clearTimeout(inputTimer); clearLiveLotSearchTimer();
     byId('pending-bag-scan').value = '';
     window.PendingOrdersMobile?.closeTools({restoreFocus: false});
+    window.OGPendingBatches?.release();
     ++version; finishChoice(null); queue.length = 0;
     processing = waiting = active = false; current = null; state.bagScanLineId = '';
     document.querySelectorAll('.is-bag-scan-target').forEach(row => row.classList.remove('is-bag-scan-target'));

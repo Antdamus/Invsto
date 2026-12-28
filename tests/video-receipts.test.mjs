@@ -911,6 +911,7 @@ for(const desktop of [true,false])test(`item not found marks exactly one line, s
 async function foundItemsPage(t,desktop) {
   const p=await screenshotPage(t,{desktop});
   await p.evaluate(()=>{
+    state.user={id:'finder',email:'finder@example.test'};
     state.orders=Array.from({length:100},(_,index)=>({...structuredClone(fixtureLine),id:`item-${index+1}`,item_title:`#${String(index+1).padStart(3,'0')} — Pending jewelry item`,transaction_id:`txn-${index}`}));
     state.filteredOrders=state.orders;state.selectedLine=null;
     state.expandedBuyerKeys.add(getBuyerKey(state.orders[0]));
@@ -990,13 +991,18 @@ test('found status respects save failures, shared updates, collapsed customer gr
     state.filteredOrders=state.orders;
     setBuyerGroupExpanded(getBuyerKey(state.orders[0]),false,{render:false});renderOrders();
   });
-  assert.match(await p.locator('#jump-latest-found small').textContent(),/other-buyer/);
+  assert.equal(await p.locator('#jump-latest-found').isDisabled(),true,'teammates do not replace my latest find');
+  await p.locator('#found-by-staff').click();
+  assert.match(await p.locator('#found-by-others button').first().textContent(),/other-buyer/);
+  await p.locator('#found-by-close').click();
   await p.locator('[data-jump-found-buyer="fixture-buyer"]').click();
   await p.waitForFunction(()=>document.activeElement?.dataset.lineId==='item-5');
   assert.match(await p.locator('[data-item-search-status="item-5"]').textContent(),/other-staff@example.test/);
   // The queue-wide jump follows the current filter; it never exposes a filtered-out customer.
   await p.evaluate(()=>{state.filteredOrders=state.orders.filter(line=>line.id!=='other-buyer-item');renderOrders();});
-  await p.locator('#jump-latest-found').click();
+  await p.locator('#found-by-staff').click();
+  assert.equal(await p.locator('#found-by-others button').count(),1);
+  await p.locator('#found-by-others button').click();
   await p.waitForFunction(()=>document.activeElement?.dataset.lineId==='item-5');
   await p.evaluate(()=>{state.orders[4].line_status='fulfilled';renderOrders();});
   assert.equal(await p.locator('#jump-latest-found').isDisabled(),true);
