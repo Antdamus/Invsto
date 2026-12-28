@@ -914,6 +914,73 @@ test('watch directory opens the matching brands from all pending orders on phone
   }
 });
 
+for(const width of [390,1440])test('missing CGL requires a model or serial on the selected watch at '+width+'px',async t=>{
+  const page=await open(t,{width});
+  for(const file of ['pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});
+  await page.evaluate(async()=>{
+    state.orders[0].item_title='Cartier Santos watch';
+    state.orders[1].item_title='Second watch';
+    const fallback=supabase.rpc;
+    let holds=[];
+    supabase.from=table=>table==='order_line_watch_flags'
+      ? {select:()=>({in:async()=>({data:state.orders.slice(0,2).map(row=>({order_line_id:row.id,is_watch:true,brand:'cartier',revision:1}))})})}
+      : {select:()=>({in:()=>({is:()=>({order:async()=>({data:[]})})})})};
+    supabase.rpc=(name,args)=>{
+      if(name==='list_pending_order_work')return {range:async()=>({data:holds})};
+      if(name==='create_pending_order_work'&&args._kind==='cgl'){
+        databaseWrites.push(args);
+        if(window.failNextCgl){window.failNextCgl=false;return {error:{message:'Offline'}};}
+        holds=[{id:args._id,kind:args._kind,reason:args._reason,buyer_key:getBuyerKey(state.orders[0]),line_ids:args._line_ids,active:true,revision:1}];
+        return {data:args._id};
+      }
+      return fallback(name,args);
+    };
+    OGPendingWork.start();await OGPendingWork.load(state.orders,{paint:false});await OGOrderWatches.load();applyOrderFilters();
+  });
+  const toggle=page.locator('.buyer-order-card').filter({hasText:/jewelrylover_28/i}).first().locator('[data-buyer-expand-key]').first();
+  const expand=async()=>{if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();};
+  const first=page.locator('[data-line-id="line-0"]'),second=page.locator('[data-line-id="line-1"]');
+  const dialog=page.getByRole('dialog',{name:'Missing CGL'});
+  const model=dialog.getByLabel('Model number'),serial=dialog.getByLabel('Serial number');
+  const save=dialog.getByRole('button',{name:'Set Pending CGL'});
+  await expand();await second.locator('[data-work-cgl-add]').click();
+  await expect(dialog).toContainText('Second watch');
+  await model.fill('discard');await dialog.getByRole('button',{name:'Cancel'}).click();
+  await first.locator('[data-work-cgl-add]').click();
+  await expect(dialog).toContainText('Cartier Santos watch');await expect(model).toHaveValue('');
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  if(width===390)await dialog.screenshot({path:'test-results/missing-cgl-mobile.png'});
+  await model.fill('   ');await save.click();
+  await expect(dialog.getByRole('status')).toContainText('Enter a model number or serial number');
+  assert.deepEqual(await page.evaluate(()=>databaseWrites),[]);
+  const reference=width===390?'Serial number J 085794 7202':'Model number 001-WSSA/61';
+  if(width===390){
+    await serial.fill(' J 085794 7202 ');
+    await page.evaluate(()=>{window.failNextCgl=true;});
+    await save.click();await expect(dialog.getByRole('status')).toContainText('Offline');
+    await expect(serial).toHaveValue(' J 085794 7202 ');
+    await save.click();
+  }else{
+    await model.fill(' 001-WSSA/61 ');await model.press('Enter');
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('[data-work-view="waiting"] [data-work-count]')).toHaveText('1');
+  const writes=await page.evaluate(()=>databaseWrites);
+  assert.equal(writes.length,width===390?2:1);
+  assert.equal(new Set(writes.map(r=>r._id)).size,1);
+  assert.deepEqual(writes[0]._line_ids,['line-0']);assert.equal(writes[0]._reason,'Pending CGL · '+reference);
+  await expect(page.locator('[data-work-undo]')).toBeVisible();
+  await page.locator('[data-work-dismiss]').click();
+  await page.evaluate(async()=>{OGPendingWork.reset();await OGPendingWork.load();});
+  await page.locator('#pending-work-cgl').click();
+  await expect(page.locator('#pending-work-cgl span')).toHaveText('1');
+  await expect(page.locator('.pending-work-summary')).toContainText(reference);
+  await expand();await expect(first.locator('.pending-cgl-reference')).toHaveText(reference);
+  await expect(second.locator('[data-work-cgl-add]')).toBeVisible();await expect(second).not.toContainText(reference);
+  await first.locator('[data-work-cgl-manage]').click();
+  await expect(page.locator('#pending-work-existing')).toContainText(reference);
+});
+
 for(const width of [390,1440])test('CGL remake quick reason, custom reason, filtering and completion at '+width+'px',async t=>{
   const page=await open(t,{width});
   for(const file of ['pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});

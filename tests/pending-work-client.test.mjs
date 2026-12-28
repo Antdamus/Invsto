@@ -38,6 +38,12 @@ test('CGL is line-specific, HTML is escaped, ordinary customer tasks do not manu
  await f.load([blocker({kind:'cgl',line_ids:['a'],task_id:null})]);
  assert.match(f.api.line(f.rows[0]),/Pending CGL/);assert.match(f.api.line(f.rows[1]),/Set Pending CGL/);
  assert.match(f.api.summary({key:'buyer'}),/Pending CGL · 1 item/);
+ assert.doesNotMatch(f.api.line(f.rows[0]),/pending-cgl-reference/);
+ await f.load([blocker({kind:'cgl',line_ids:['a'],reason:'Pending CGL · Model number <WSSA0061>',task_id:null})]);
+ for(const html of [f.api.line(f.rows[0]),f.api.summary({key:'buyer'})]){
+  assert.match(html,/Model number &lt;WSSA0061/);assert.doesNotMatch(html,/<WSSA0061>/);
+ }
+ assert.doesNotMatch(f.api.line(f.rows[1]),/WSSA0061/);
  await f.load([blocker({reason:'<script>bad</script>'})]);assert.ok(!f.api.summary({key:'buyer'}).includes('<script>'));
 });
 test('a failed read does not classify orders as ready and a late read cannot erase a newer hold',async()=>{

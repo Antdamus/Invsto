@@ -49,17 +49,25 @@
 .phone-not-found-summary{border-color:#e58a9360;background:#bd455412;color:#ffb9bd}.phone-not-found-summary[aria-pressed=true]{background:#bd455429;border-color:#ffb9bd;box-shadow:inset 0 -2px #ffb9bd}
 .pending-work-dialog{width:min(620px,calc(100vw - 28px));max-height:calc(100dvh - 32px);overflow:auto;box-sizing:border-box;border:1px solid #c5b37d70;border-radius:22px;background:#17221b;color:#f1efdf;padding:24px;box-shadow:0 22px 100px #0008}
 .pending-work-dialog::backdrop{background:#000a;backdrop-filter:blur(3px)}
-#cgl-remake-dialog{width:min(440px,calc(100vw - 28px));overflow-wrap:anywhere}
+#cgl-remake-dialog,#pending-cgl-dialog{width:min(440px,calc(100vw - 28px));overflow-wrap:anywhere}
+#pending-cgl-item{margin:10px 0 6px;font-size:14px;line-height:1.5}
+#pending-cgl-hint{margin:0 0 16px}
+#pending-cgl-form label{margin:0 0 6px}
+.pending-cgl-or{display:flex;align-items:center;gap:12px;margin:8px 0;color:#bbc3b7;font-size:13px}
+.pending-cgl-or::before,.pending-cgl-or::after{content:"";flex:1;border-top:1px solid #b2bba430}
+#pending-cgl-form footer{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+#pending-cgl-form .primary-btn{flex:1 1 auto}
+.pending-cgl-reference{max-width:100%;min-width:0;overflow-wrap:anywhere;color:#ffe0a3;font-size:13px}
 #cgl-remake-dialog>button{display:block;width:100%;margin-top:10px}
 #cgl-remake-dialog form button{margin-top:10px}
-#cgl-remake-status{color:#ffc2ae;margin-bottom:0}
-#cgl-remake-status:empty{display:none}
+#cgl-remake-status,#pending-cgl-status{color:#ffc2ae;margin-bottom:0}
+#cgl-remake-status:empty,#pending-cgl-status:empty{display:none}
 .remake-reason{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;max-width:100%;color:#ffe0a3}
 .buyer-line-watch-actions .remake-reason{flex:1 0 100%;font-size:13px}
 .pending-work-dialog header{display:flex;justify-content:space-between;gap:16px;align-items:start}.pending-work-dialog h2{margin:6px 0;font-size:24px;color:#f1efdf}.pending-work-dialog header small{font-size:10px;letter-spacing:1.5px;color:#edcf94}
 .pending-work-dialog button{font:inherit;min-height:44px;border:1px solid #bfbb9955;border-radius:10px;background:#ffffff08;color:#eacf99;padding:10px 15px;cursor:pointer}
 .pending-work-dialog button.primary-btn{background:#eacf99;color:#252419;font-weight:700}.pending-work-dialog button:disabled{opacity:.5;cursor:wait}
-.pending-work-dialog label{display:block;margin:12px 0 6px;font-size:14px}.pending-work-dialog textarea,.pending-work-dialog select{width:100%;box-sizing:border-box;border:1px solid #b2bba455;border-radius:10px;background:#0f1912;color:#f1efdf;padding:12px;font:inherit;font-size:16px;min-height:44px;max-width:100%}
+.pending-work-dialog label{display:block;margin:12px 0 6px;font-size:14px}.pending-work-dialog textarea,.pending-work-dialog select,#pending-cgl-form input{width:100%;box-sizing:border-box;border:1px solid #b2bba455;border-radius:10px;background:#0f1912;color:#f1efdf;padding:12px;font:inherit;font-size:16px;min-height:44px;max-width:100%}
 .pending-work-dialog textarea{resize:vertical}.pending-work-dialog :is(button,input,textarea,select):focus-visible{outline:2px solid #edcf94;outline-offset:3px}
 .pending-work-entry{border:1px solid #d9be7e40;border-radius:12px;padding:16px;margin:14px 0;overflow-wrap:anywhere}.pending-work-entry h3{font-size:16px;margin:0 0 10px;color:#edcf94}
 .pending-work-entry p,.pending-work-hint{font-size:13px;color:#bbc3b7;line-height:1.6}.pending-work-entry a{color:#edcf94}.pending-work-entry details{margin-top:16px}.pending-work-entry summary{cursor:pointer;min-height:44px;font-size:13px;display:flex;align-items:center;color:#bbc3b7}

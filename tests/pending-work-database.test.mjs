@@ -73,7 +73,10 @@ test('only resolved tasks clear holds; review still waits; reopening restores th
 test('CGL requires Watch, a saved matching copy, explicit confirmation; voiding reopens and removal is audited',async()=>{
  await assert.rejects(create(43,'cgl',[20]),/Mark this item Watch/);
  await db.query('select set_order_line_watch($1,true,0)',[id(20)]);
- await create(43,'cgl',[20]);await create(44,'cgl',[20]);assert.equal((await list()).length,1);
+ const reference='Pending CGL · Serial number J 085794 7202';
+ await db.query("select create_pending_order_work($1,$2,'cgl',$3)",[id(43),[id(20)],reference]);
+ await create(44,'cgl',[20]);
+ assert.deepEqual((await list()).map(b=>[b.line_ids,b.reason]),[[[id(20)],reference]]);
  await assert.rejects(db.query('select set_order_line_watch($1,false,1)',[id(20)]),/CGL requirement/);
  await db.query('insert into ebay_order_line_certificates values($1,$2,null)',[id(50),id(22)]);
  await assert.rejects(db.query('select confirm_pending_cgl($1,1,$2)',[id(43),id(50)]),/valid certificate/);
@@ -84,6 +87,7 @@ test('CGL requires Watch, a saved matching copy, explicit confirmation; voiding 
  await db.query("insert into packaging_shipments values($1,$2,'packing')",[id(70),[id(10)]]);
  await db.query("update packaging_shipments set status='ready' where id=$1",[id(70)]);
  await db.query('update ebay_order_line_certificates set voided_at=now() where id=$1',[id(51)]);
+ assert.equal((await list())[0].reason,reference);
  assert.equal((await list())[0].active,true);await assert.rejects(complete(21),/Package is waiting/);
  await assert.rejects(db.query("update packaging_shipments set status='dispatched' where id=$1",[id(70)]),/Pending CGL/);
  await assert.rejects(release(43,2),/Attach and confirm/);

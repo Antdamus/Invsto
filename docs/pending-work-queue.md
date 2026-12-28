@@ -23,8 +23,11 @@ revision; a changed CGL requirement cannot be accidentally undone. Later, open
 optional and the release is audited. Linked tasks stay open, and other blockers
 still apply. CGL/missing-watch corrections keep their dedicated correction flows.
 
-**Watch → Set Pending CGL** records a requirement for that item. Save a certificate
-copy through the existing certificate panel, then explicitly confirm it belongs
+**Watch → Set Pending CGL** opens **Missing CGL** for that watch. Enter its model
+number or serial number and select **Set Pending CGL**. Either field is enough.
+The buyer’s Waiting summary, the watch line and its certificate details show the
+saved number. Cancel leaves the order unchanged. Earlier requirements without
+a number still work. Save a copy in the certificate panel, then confirm it belongs
 to the watch. Confirmation is available in Pending Orders, Packaging and History.
 A wrong/voided certificate reopens its requirement. Removing a requirement needs
 a correction reason; removing Watch cannot silently erase an existing requirement.

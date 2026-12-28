@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <link rel="stylesheet" href="pending-orders.css?v=20261030-phone-tracking" />
   <link rel="stylesheet" href="ebay-auto-sync.css?v=20261025" />
-  <link rel="stylesheet" href="pending-work-queue.css?v=20261227-cgl-remake" />
+  <link rel="stylesheet" href="pending-work-queue.css?v=20261228-cgl-watch" />
   <link rel="stylesheet" href="extension-updates.css?v=20261003" />
   <script src="extension-updates.js?v=20261117-signed-firefox" defer></script>
   <link rel="stylesheet" href="bag-order-links.css?v=20260930" />
@@ -1521,6 +1521,26 @@
     </div>
   </div>
   <script src="pending-order-chats.js?v=20261009"></script>
+  <dialog id="pending-cgl-dialog" class="pending-work-dialog" aria-labelledby="pending-cgl-title" aria-describedby="pending-cgl-item pending-cgl-hint">
+    <header>
+      <div><small>PENDING ORDERS</small><h2 id="pending-cgl-title">Missing CGL</h2></div>
+      <button type="button" id="pending-cgl-close" aria-label="Close missing CGL">×</button>
+    </header>
+    <p id="pending-cgl-item"></p>
+    <p class="pending-work-hint" id="pending-cgl-hint">Enter the watch’s model number or serial number. Only one is needed.</p>
+    <form id="pending-cgl-form" autocomplete="off">
+      <label for="pending-cgl-model">Model number</label>
+      <input type="text" id="pending-cgl-model" maxlength="100" autocapitalize="characters" autocorrect="off" spellcheck="false" autofocus />
+      <div class="pending-cgl-or" aria-hidden="true">or</div>
+      <label for="pending-cgl-serial">Serial number</label>
+      <input type="text" id="pending-cgl-serial" maxlength="100" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" />
+      <p id="pending-cgl-status" role="status" aria-live="polite"></p>
+      <footer>
+        <button type="button" id="pending-cgl-cancel">Cancel</button>
+        <button class="primary-btn" type="submit">Set Pending CGL</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="cgl-remake-dialog" class="pending-work-dialog" aria-labelledby="cgl-remake-title">
     <header>
       <div><small>PENDING ORDERS</small><h2 id="cgl-remake-title">CGL remake</h2></div>
@@ -1549,7 +1569,7 @@
     </form>
   </dialog>
   <script src="pending-watch-flags.js?v=20261227-boxes-omega"></script>
-  <script src="pending-work-queue.js?v=20261227-cgl-remake"></script>
+  <script src="pending-work-queue.js?v=20261228-cgl-watch"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="buyer-promise-checkout.js?v=20261013-photos"></script>
   <script src="partial-refund-facts.js?v=20261105-durable-approval"></script>
