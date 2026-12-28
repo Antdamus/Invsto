@@ -49,6 +49,7 @@ before(async()=>{
  const financeIndex=await readFile(new URL('../supabase/migrations/20261128070000_shipment_watch_financials.sql',import.meta.url),'utf8');
  await db.exec(financeIndex.slice(0,financeIndex.indexOf('create function public.shipment_watch_page')));
  await db.exec(await readFile(new URL('../supabase/migrations/20261204010000_shipment_tracking_identity.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261228184000_shipment_carrier_eta.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -65,6 +66,28 @@ const pack=async()=>{
  return await val('select id value from shipment_watch_packages limit 1');
 };
 const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,movement_check_source:'carrier_poll',last_movement_at:event.accepted_at||null,...event}]);
+
+test('carrier ETA changes without a scan, rejects replay, and can be withdrawn independently of movement',async()=>{
+ const id=await pack();
+ const at=new Date(Date.now()-120000).toISOString();
+ const expected={carrier:'usps',tracking_number:track};
+ const event=(eta,source='poll',time=at)=>trackingEvent({...expected,eta,original_eta:'2027-01-31T00:00:00Z',
+   tracking_status:{status:'TRANSIT',status_date:time}},expected,{source});
+ const read=()=>val("select to_char(estimated_delivery_date,'YYYY-MM-DD') value from shipment_watch_packages where id=$1",[id]);
+ assert.equal(event('2027-01-04T02:00:00Z').estimated_delivery_date,'2027-01-03');
+ for(const value of ['2027-02-30','bad','2027-01-01T00:00',null,undefined])assert.equal(event(value).estimated_delivery_date,null);
+ await apply(id,event('2027-01-03T00:00:00.000Z','webhook'));
+ assert.equal(await read(),'2027-01-03');
+ await apply(id,event('2027-01-04'));
+ await apply(id,event('2027-01-03','webhook'));
+ await apply(id,event('2027-01-02','poll',new Date(Date.parse(at)-1).toISOString()));
+ assert.equal(await read(),'2027-01-04');
+ assert.equal(await val('select eta_checked_at is not null and last_movement_at=$2 and delivered_at is null value from shipment_watch_packages where id=$1',[id,at]),true);
+ await apply(id,event(null));
+ assert.equal(await read(),null);
+ await apply(id,event('2027-01-05','webhook',new Date(Date.now()-60000).toISOString()));
+ assert.equal(await read(),'2027-01-05');
+});
 
 const fedexCode='385923086877',fedexBarcode='1289408270170008534000385923086877';
 

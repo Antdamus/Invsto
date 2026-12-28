@@ -4,6 +4,16 @@ const movement = new Set([...acceptance,'package_processing','delivery_attempted
 const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const tracking = value => String(value || '').replace(/[\s-]/g,'').toUpperCase();
 
+// Shippo can supply a delivery day at midnight UTC. Keep that calendar day
+// intact and use the report's Eastern time for an actual timed estimate.
+const eastern = new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'});
+function deliveryDay(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d))?$/.test(value)) return null;
+  const day = value.slice(0,10);
+  if (!date(value) || date(day)?.slice(0,10) !== day) return null;
+  return value.length === 10 || /T00:00(?::00(?:\.0+)?)?(?:Z|\+00:?00)$/.test(value) ? day : eastern.format(Date.parse(value));
+}
+
 // Do not interpret manifest creation, label purchase, or a worker's barcode scan as carrier possession.
 export function trackingEvent(data, expected, {source = 'webhook'} = {}) {
   if (!data || data.test === true || tracking(data.tracking_number) !== expected.tracking_number || data.carrier !== expected.carrier) throw new Error('Tracking identity mismatch');
@@ -28,6 +38,8 @@ export function trackingEvent(data, expected, {source = 'webhook'} = {}) {
     status_at:date(current.status_date),details:String(current.status_details || current.substatus?.text ||
       (status === 'UNKNOWN' ? (Array.isArray(data.messages) ? data.messages.map(m => m.text || m.message || m.code || '').filter(Boolean).join('; ') : '') || 'The carrier returned no usable tracking status. Delivery and acceptance remain unconfirmed.' : '')).slice(0,500),
     accepted_at:accepted,delivered_at:delivered,last_movement_at:lastMovement,
+    // original_eta can survive a withdrawal and is not the current ETA.
+    estimated_delivery_date:status === 'TRANSIT' || status === 'PRE_TRANSIT' ? deliveryDay(data.eta) : null,
     movement_checked:historyChecked,movement_check_source:source === 'poll' ? 'carrier_poll' : 'webhook'};
 }
 

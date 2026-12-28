@@ -15,7 +15,7 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  insert into employees values(auth.uid(),true,'admin');
  create table shipment_watch_packages(id text primary key,carrier text,tracking_number text,last_checked_at timestamptz,last_error text,
    due_at timestamptz, accepted_at timestamptz,delivered_at timestamptz,marketplace_delivered boolean default false,stopped_at timestamptz,
-   last_movement_at timestamptz,movement_checked_at timestamptz);
+   last_movement_at timestamptz,movement_checked_at timestamptz,estimated_delivery_date date,eta_checked_at timestamptz);
  create table shipment_watch_items(package_id text,platform text,order_id text,order_number text);
  create function shipment_watch_state(shipment_watch_packages) returns text language sql as $$
    select case when ($1).delivered_at is not null or ($1).marketplace_delivered then 'delivered' else 'awaiting' end $$;
@@ -75,11 +75,25 @@ test('live report only skips delivered releases and reacts to a changing hold, c
  `);
  await db.exec(await migration('20261224010500_shipment_funds_check_result.sql'));
  await db.exec(await migration('20261226212000_shipment_funds_movement.sql'));
- await db.exec("update shipment_watch_packages set last_error='carrier check error',last_movement_at='2026-12-24T01:00Z',movement_checked_at='2026-12-25T03:00Z' where id='shipped'");
+ await db.exec(await migration('20261228185000_shipment_delivery_estimates.sql'));
+ await db.exec(`update ebay_orders set raw_payload='{"order":{
+   "fulfillmentStartInstructions":[{"minEstimatedDeliveryDate":"2026-12-30T08:00:00Z","maxEstimatedDeliveryDate":"2027-01-02T08:00:00Z","shippingStep":{"shipTo":"private"}},
+     {"maxEstimatedDeliveryDate":"2027-01-03T08:00:00Z"}],
+   "paymentSummary":{"payments":[{"paymentHolds":[{"holdState":"HELD","expectedReleaseDate":"2027-01-07T20:00:00Z","releaseDate":"2026-12-02"},
+     {"holdState":"RELEASED","expectedReleaseDate":"2027-01-08T20:00:00Z"}]}]}
+ }}' where id='shipped'`);
+ await db.exec("update shipment_watch_packages set last_error='carrier check error',estimated_delivery_date='2026-12-29',eta_checked_at='2026-12-25T04:00Z',last_movement_at='2026-12-24T01:00Z',movement_checked_at='2026-12-25T03:00Z' where id='shipped'");
  const work=async(market='all')=>(await db.query('select shipment_funds_worklist($1) as result',[market])).rows[0].result;
  const ids=async(market)=>(await work(market)).orders.map(o=>o.order_id).sort();
  const scoped=await work();
+ const estimate=scoped.orders.find(o=>o.order_id==='shipped');
+ assert.deepEqual(estimate.delivery_windows,[['2026-12-30T08:00:00Z','2027-01-02T08:00:00Z'],[null,'2027-01-03T08:00:00Z']]);
+ assert.deepEqual(estimate.release_estimates,['2027-01-07T20:00:00Z']);
+ assert.ok(scoped.orders.filter(o=>o.order_id!=='shipped').every(o=>o.delivery_windows===null&&o.release_estimates===null));
+ assert.ok(!JSON.stringify(scoped).includes('private'));
  const shipped=scoped.packages.find(p=>p.id==='shipped');
+ assert.equal(shipped.estimated_delivery_date,'2026-12-29');
+ assert.equal(Date.parse(shipped.eta_checked_at),Date.parse('2026-12-25T04:00Z'));
  assert.equal(Date.parse(shipped.last_movement_at),Date.parse('2026-12-24T01:00Z'));
  assert.equal(Date.parse(shipped.movement_checked_at),Date.parse('2026-12-25T03:00Z'));
  assert.equal(scoped.packages.find(p=>p.id==='shipped').check_failed,true);
