@@ -70,16 +70,62 @@
     if(h<6 || x1<=x0) return null;
     const slope=b && b.x1>b.x0 ? Math.max(-.14,Math.min(.14,(b.y1-b.y0)/(b.x1-b.x0))) : 0;
     const top=(a.y1+a.y0)/2-h*1.05/2+slope*(x0-(a.x1+a.x0)/2);
-    const scale=Math.min(40/h,1800/(x1-x0)),pad=20;
+    const scale=Math.min(40/h,1800/(x1-x0));
+    return alignedStrip(source,x0,top,x1-x0,h*1.05,scale,slope,20);
+  }
+  function alignedStrip(source,x0,top,width,height,scale,slope,pad=18){
     const strip=document.createElement('canvas');
-    strip.width=Math.round((x1-x0)*scale)+2*pad;
-    strip.height=Math.round(h*scale*1.05)+2*pad;
+    strip.width=Math.round(width*scale)+2*pad;
+    strip.height=Math.round(height*scale)+2*pad;
     const ctx=strip.getContext('2d');
     ctx.fillStyle='white';ctx.fillRect(0,0,strip.width,strip.height);
     ctx.beginPath();ctx.rect(pad,pad,strip.width-2*pad,strip.height-2*pad);ctx.clip();
     ctx.setTransform(scale,-scale*slope,0,scale,pad-x0*scale,pad-(top-slope*x0)*scale);
     ctx.drawImage(source,0,0);
     return {strip,pad};
+  }
+  // On tightly printed CGLs the bold heading below SERIAL touches the
+  // letters. Use the centers of MODEL and its code to follow the paper's tilt.
+  async function belowModel(worker,canvas,{label:a,code:b}){
+    const slope=(b.y0+b.y1-a.y0-a.y1)/(b.x0+b.x1-a.x0-a.x1);
+    // All distances are relative to the capital height in this layout.
+    // The width of MODEL stays more stable under tilt than its box height.
+    const h=(a.x1-a.x0)/4.15, left=a.x0-h*.4, start=left+h*5.43;
+    if(h<10 || left<0 || a.y0<=1 || b.x0<=a.x1 || Math.abs(slope)>.2)return null;
+    const y=(a.y1+a.y0)/2+slope*(left-(a.x0+a.x1)/2);
+    const baseline=x=>y+(x-left)*slope;
+    const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    const sample=(x,offset)=>pixels[(Math.round(baseline(x)+h*offset)*canvas.width+x)*4+1];
+    let low=255,high=0;
+    for(let x=a.x0;x<a.x1;x++){
+      const v=sample(x,0);
+      low=Math.min(low,v);high=Math.max(high,v);
+    }
+    if(high-low<35)return null;
+    // Find the end of the number in the upper, unobscured part of the
+    // row. Leave its entire last character and stop before a facing column.
+    let last=0;
+    for(let x=Math.round(start);x<canvas.width && (!last || x-last<h*1.25);x++){
+      let ink=0;
+      for(let j=.88;j<1.62;j+=.07)if(sample(x,j)<(low+high)/2)ink++;
+      if(ink>=2)last=x;
+    }
+    if(last<=start || last>=canvas.width-6 ||
+      Math.max(baseline(left),baseline(last))+h*1.8>=canvas.height)return null;
+    const right=last+h*.9;
+    const read=async(x,end,size)=>{
+      const {strip}=alignedStrip(canvas,x,baseline(x)+h*.68,right-x,h*(end-.68),size/h,slope);
+      return (await worker.recognize(strip,{tessedit_pageseg_mode:'7'},{text:true})).data;
+    };
+    // Require the printed SERIAL label and the same complete value in a
+    // second, higher-resolution crop that excludes the label and colon.
+    const line=await read(left,1.79,45);
+    const hit=CglSerial.extract(line.text);
+    if(!hit || hit.wrapped || hit.value.length<6)return null;
+    const number=await read(start,1.78,80);
+    if(number.text.trim().toUpperCase()!==hit.value)return null;
+    const confidence=number.confidence??0;
+    return {value:hit.value,confidence,safe:hit.clean && confidence>=80};
   }
   const output={text:true,blocks:true};
   // Level tilted grouped and wrapped serials before scoring individual words.
@@ -243,7 +289,19 @@
       read=CglSerial.locate(data,canvas.width);
     }
     const hit=read ? await verifyEnding(worker,canvas,read) : null;
-    return {hit,wrapped:read?.wrapped,printed:!!level || /\b(?:SERIAL|MOVEMENT|DIAMONDS|WATCH|CGL)\b/i.test(data.text)};
+    if(!hit?.safe){
+      const model=CglSerial.modelLine(data);
+      // With the serial near the top of the guide the model may be clipped.
+      if(above && (model?.label.y0<=1 || (!model && !label && /CUT\s*AND\s*SHAPE/i.test(data.text)))){
+        const expanded=await readFrame(worker,above());
+        if(expanded.belowModel)return expanded;
+      }
+      if(model){
+        const recovered=await belowModel(worker,canvas,model);
+        if(recovered)return {hit:recovered,printed:true,belowModel:true};
+      }
+    }
+    return {hit,wrapped:read?.wrapped,printed:!!level || /\b(?:SERIAL|MODEL|MOVEMENT|DIAMONDS|WATCH|CGL|CUT\s*AND\s*SHAPE)\b/i.test(data.text)};
   }
   async function recognize(worker,canvas){
     return (await readFrame(worker,canvas)).hit;

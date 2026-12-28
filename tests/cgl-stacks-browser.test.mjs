@@ -410,6 +410,42 @@ test('spaced letter pairs keep genuine repeats and recheck overlapping character
   await p.close();
 });
 
+test('overlapping print requires matching reads of the labeled row and isolated value',async()=>{
+  const p=await open(390);
+  const results=await p.evaluate(async()=>{
+    const canvas=document.createElement('canvas');canvas.width=500;canvas.height=150;
+    const g=canvas.getContext('2d');
+    g.fillStyle='white';g.fillRect(0,0,500,150);
+    g.fillStyle='black';g.fillRect(41,20,10,20);g.fillRect(145,47,168,17);
+    g.fillStyle='red';g.fillRect(40,47,80,17);
+    g.fillStyle='blue';g.fillRect(40,63,220,24);
+    const model={text:'MODEL : X1234',words:[
+      {text:'MODEL',bbox:{x0:40,y0:20,x1:123,y1:40}},
+      {text:'X1234',bbox:{x0:147,y0:20,x1:260,y1:40}}
+    ]};
+    const merged={text:'Rah 4419880Y'};
+    async function scan(line,value,confidence=91){
+      let calls=0;
+      return CglCamera.recognize({recognize(image,params){
+        if(image===canvas)return {data:{text:model.text+'\n'+merged.text,
+          blocks:[{paragraphs:[{lines:[model,merged]}]}]}};
+        const {data}=image.getContext('2d').getImageData(0,0,image.width,image.height);
+        const hasLabel=data.some((v,i)=>i%4===0 && v>200 && data[i+1]<20);
+        if(hasLabel!==(calls++===0) || params.tessedit_pageseg_mode!=='7')throw Error('Unexpected row crop');
+        return {data:hasLabel?{text:line,confidence:8}:{text:value,confidence}};
+      }},canvas);
+    }
+    const line='SERIAL.:.4100234567DX';
+    return [await scan(line,'4100234567DX'),await scan(line,'4100234567DX',36),
+      await scan(line,'4100234567DY'),await scan('MODEL : X1234','X1234'),
+      await scan('4100234567DX','4100234567DX'),await scan('SERIAL : 2750000000000000','2750000000000000')];
+  });
+  assert.deepEqual(results[0],{value:'4100234567DX',confidence:91,safe:true});
+  assert.equal(results[1].safe,false);
+  assert.deepEqual(results.slice(2),[null,null,null,null]);
+  await p.close();
+});
+
 test('wrapped serials isolate punctuation and recheck the actual value before saving',async()=>{
   const p=await open(390);
   const results=await p.evaluate(async()=>{

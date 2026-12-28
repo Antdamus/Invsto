@@ -14,6 +14,8 @@ For a serial printed in groups, keep the full line inside the guide, including a
 
 If the number starts on the next line, center both the SERIAL label and the number in the guide. Invsto checks the value separately when punctuation makes it hard to read. For manual entry, leave out the colon.
 
+If “Natural Diamonds” overlaps the serial, hold the card level with both MODEL and SERIAL in view. Invsto uses the MODEL row to line up a second read of the serial. Check the full number before adding it if the camera pauses.
+
 To switch from 10 to 5 during a sale, tap **Change limit** under the session name, enter **5** and tap **Save limit**. This changes the limit for everyone in this session. Piles and rebuild drafts retain every card in order. A pile of seven shows 7 / 5 and is full. Start a fresh pile for a new serial, or keep pulling cards. Once there are fewer than five, you can add new serials to that pile again.
 
 ## Repeated serials

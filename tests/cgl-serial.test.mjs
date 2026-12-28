@@ -16,6 +16,19 @@ test('select only printed watch SERIAL on same line or below, never report, date
     'DATE 12.12.2026\nCGL 2750000000000000']) assert.equal(CGL.extract(invalid),null,invalid);
 });
 
+test('only one clearly positioned MODEL row can guide an overlapping serial read',()=>{
+  const label={x0:30,y0:15,x1:120,y1:37},code={x0:150,y0:16,x1:220,y1:39};
+  const model={text:'MODEL : X1234',words:[{text:'MODEL',bbox:label},{text:'X1234',bbox:code}]};
+  const merged={text:'Ra1 g3b1'},other={text:'SERIAL : ABC123'};
+  const anchor=(...lines)=>CGL.modelLine({blocks:[{paragraphs:[{lines}]}]});
+  assert.deepEqual(anchor(model,merged),{label,code});
+  assert.equal(anchor(model),null);
+  assert.equal(anchor(model,merged,other),null);
+  assert.equal(anchor(model,merged,model,merged),null);
+  assert.equal(anchor({text:'CGL report number 2750000000000000'},merged),null);
+  assert.equal(CGL.extract(model.text),null);
+});
+
 test('a leading colon on the row below SERIAL belongs to the label',()=>{
   const read=mark=>{
     const label={text:'SUISSE MOVEMENT. SERIAL'};

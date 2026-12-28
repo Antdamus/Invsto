@@ -32,6 +32,18 @@
     const labels=linesOf(data).filter(l=>/\bSERIAL\b/i.test(l.text));
     return labels.length===1 ? labels[0] : null;
   }
+  // MODEL is a position reference only. Do not use it when another serial
+  // elsewhere in the frame could belong to a different certificate.
+  function modelLine(data) {
+    const rows=linesOf(data);
+    const models=rows.filter(l=>/^MODEL\s*[:.]?\s+[A-Z0-9/-]+$/i.test(l.text.trim()));
+    if(models.length!==1)return null;
+    const row=models[0],next=rows[rows.indexOf(row)+1];
+    if(!next || rows.some(l=>l!==next && /\bSERIAL\b/i.test(l.text)))return null;
+    const words=row.words;
+    if(!words?.[0]?.bbox || !/^MODEL$/i.test(words[0].text) || !words.at(-1)?.bbox)return null;
+    return {label:words[0].bbox,code:words.at(-1).bbox};
+  }
   // A lone initial can look like punctuation when read in the context of digits.
   // Locate it using the label and the adjacent number, without guessing its value.
   function initial(data) {
@@ -137,7 +149,7 @@
       }
     };
   }
-  const api={normalize,valid,extract,serialLine,initial,locate,candidate,checkEnding,tracker};
+  const api={normalize,valid,extract,serialLine,modelLine,initial,locate,candidate,checkEnding,tracker};
   if (typeof module!=='undefined' && module.exports) module.exports=api;
   else root.CglSerial=api;
 })(globalThis);
