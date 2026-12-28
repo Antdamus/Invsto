@@ -914,6 +914,62 @@ test('watch directory opens the matching brands from all pending orders on phone
   }
 });
 
+for(const width of [390,1440])test('CGL remake quick reason, custom reason, filtering and completion at '+width+'px',async t=>{
+  const page=await open(t,{width});
+  for(const file of ['pending-watch-flags.js','pending-work-queue.js'])await page.addScriptTag({url:origin+'/'+file});
+  await page.evaluate(async()=>{
+    const fallback=supabase.rpc;
+    let holds=[];
+    supabase.from=()=>({select:()=>({in:async()=>({data:[]})})});
+    supabase.rpc=(name,args)=>{
+      if(name==='list_pending_order_work')return {range:async()=>({data:holds})};
+      if(name==='create_pending_order_work'&&args._kind==='cgl_remake'){
+        databaseWrites.push(args);
+        holds=[{id:args._id,kind:args._kind,reason:args._reason,buyer_key:getBuyerKey(state.orders[0]),line_ids:args._line_ids,active:true,revision:1}];
+        return Promise.resolve({data:args._id});
+      }
+      if(name==='release_pending_order_work'&&args._reason==='CGL remake complete'&&args._id===holds[0].id&&args._expected_revision===1){
+        holds=[];return Promise.resolve({data:null});
+      }
+      return fallback(name,args);
+    };
+    OGPendingWork.start();await OGPendingWork.load(state.orders,{paint:false});await OGOrderWatches.load();applyOrderFilters();
+  });
+  const line=page.locator('[data-line-id="line-0"]');
+  const toggle=page.locator('.buyer-order-card').filter({hasText:/jewelrylover_28/i}).first().locator('[data-buyer-expand-key]').first();
+  const expand=async()=>{if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click();};
+  const prefix=width===390?'#phone-summary-':'#summary-';
+  const dialog=page.locator('#cgl-remake-dialog');
+  const reason=width===390?'Bracelet changed during show':'Other · Change <dial> & crown';
+  await expand();await line.getByRole('button',{name:'CGL remake',exact:true}).click();
+  await expect(dialog).toBeVisible();
+  if(width===390){
+    await dialog.screenshot({path:'test-results/cgl-remake-mobile.png'});
+    await dialog.getByText(reason,{exact:true}).click();
+  }else{
+    await dialog.getByRole('button',{name:'Other'}).click();
+    await dialog.locator('textarea').fill('   ');
+    await dialog.getByText('Save remake request').click();
+    await expect(dialog).toContainText('Enter a reason');
+    await dialog.locator('textarea').fill(' Change <dial> & crown ');
+    await dialog.getByText('Save remake request').click();
+  }
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator(prefix+'cgl-remake')).toHaveText('1');
+  await expect(page.locator('#pending-work-remake span')).toHaveText('1');
+  assert.deepEqual(await page.evaluate(()=>databaseWrites.map(r=>[r._line_ids,r._reason])),[[['line-0'],reason]]);
+  await page.locator(prefix+'remake-button').click();
+  await expect(page.locator('#pending-work-remake')).toHaveAttribute('aria-pressed','true');
+  await expect(page.locator('.pending-work-summary')).toContainText(reason);
+  await expect(page.locator('.pending-work-summary')).toContainText('11-22222-33330');
+  assert.deepEqual(await page.evaluate(()=>state.filteredOrders.map(r=>r.id)),['line-0']);
+  await expand();await expect(line.locator('.remake-reason')).toContainText(reason);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await line.getByRole('button',{name:'Remake complete'}).click();
+  await expect(page.locator(prefix+'cgl-remake')).toHaveText('0');
+  assert.equal(await page.evaluate(()=>state.orders[0].line_status),'pending');
+});
+
 for(const width of [390,1440])test('missing box, Omega and box found on '+width+'px screens',async t=>{
   const page=await open(t,{width});
   for(const file of ['pending-watch-flags.js','pending-work-queue.js']) await page.addScriptTag({url:origin+'/'+file});

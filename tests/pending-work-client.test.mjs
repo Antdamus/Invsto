@@ -235,11 +235,32 @@ test('missing box shortcuts show only flagged lines and leave other work intact'
   assert.equal(f.api.missingBox('a'),false);assert.equal(f.api.missingWatch('b'),true);
  }
 });
+test('CGL remake filters count and isolate only open remake lines, independently of pending CGL',async()=>{
+ for(const id of ['pending-work-remake','summary-remake-button','phone-summary-remake-button']){
+  const f=fixture();
+  for(const key of ['summary-cgl-remake','phone-summary-cgl-remake','summary-pending-cgl'])f.elements[key]={};
+  const remake=blocker({id:'r',kind:'cgl_remake',reason:'Other · <clasp>',line_ids:['a'],task_id:null});
+  const cgl=blocker({id:'c',kind:'cgl',line_ids:['b'],task_id:null});
+  await f.load([remake,cgl]);f.api.summaryCounts();
+  assert.equal(f.elements['summary-cgl-remake'].textContent,'1');
+  assert.equal(f.elements['phone-summary-cgl-remake'].textContent,'1');
+  assert.equal(f.elements['summary-pending-cgl'].textContent,'1');
+  assert.match(f.api.summary({key:'buyer'}),/Other · &lt;clasp/);
+  assert.match(f.api.line(f.rows[0]),/Remake complete/);
+  f.click({},id);assert.deepEqual(f.state.filteredOrders.map(r=>r.id),['a']);
+  f.click({},'pending-work-show-all');assert.deepEqual(f.state.filteredOrders.map(r=>r.id),['a','b']);
+  await f.load([cgl]);f.api.summaryCounts();
+  assert.equal(f.api.filter(f.rows).length,0);assert.equal(f.elements['summary-cgl-remake'].textContent,'0');
+  assert.equal(f.elements['summary-pending-cgl'].textContent,'1');assert.match(f.api.emptyMessage(),/No items need a CGL remake/);
+ }
+});
 test('only selected missing-watch lines block partial completion; other holds and failed reads still block',async()=>{
  const f=fixture(),missing=blocker({kind:'watch_missing',line_ids:['a'],task_id:null});
  const check=async(rows,data,error)=>{const attempt=f.api.assertReady(rows);f.reads.at(-1)({data,error});return attempt;};
  await check([f.rows[1]],[missing]);
  await check([f.rows[1]],[{...missing,kind:'box_missing'}]);
+ await check([f.rows[1]],[{...missing,kind:'cgl_remake'}]);
+ await assert.rejects(check([f.rows[0]],[{...missing,kind:'cgl_remake'}]),/CGL remake/);
  await assert.rejects(check([f.rows[0]],[{...missing,kind:'box_missing'}]),/Missing box/);
  await assert.rejects(check([f.rows[0],f.rows[1]],[missing]),/Watch missing.*unselected/);
  assert.deepEqual(Array.from(f.api.filter(f.rows),r=>r.id),['c'],'buyer stays in Waiting');

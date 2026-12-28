@@ -12,7 +12,8 @@
   const pendingCgl = key => active(key).filter(b => b.kind === 'cgl');
   const missingWatches = key => active(key).filter(b => b.kind === 'watch_missing');
   const missingBoxes = key => active(key).filter(b => b.kind === 'box_missing');
-  const boxesByLine = new Map();
+  const boxesByLine = new Map(), remakesByLine = new Map();
+  const remakeFor = id => remakesByLine.get(id);
   const boxFor = id => boxesByLine.get(id);
   const missingFor = id => [...records.values()].find(b => b.kind === 'watch_missing' && b.active && b.line_ids.includes(id));
   const pendingCancellations = key => active(key).filter(b => b.kind === 'pending_cancel');
@@ -58,7 +59,7 @@
       undoBusy=false;notice.querySelectorAll('button').forEach(button=>button.disabled=false);
     }
   }
-  function reset() { generation++; records.clear(); boxesByLine.clear(); known.clear(); failure = ''; filterRows = []; }
+  function reset() { generation++; records.clear(); boxesByLine.clear(); remakesByLine.clear(); known.clear(); failure = ''; filterRows = []; }
   function snapshot() { return JSON.stringify([...records.values()].sort((a,b) => a.id.localeCompare(b.id))); }
   async function load(rows = state.orders, {paint = true} = {}) {
     const run = ++generation, before = snapshot(), previous = new Map([...records].map(([id,b])=>[id,{key:b.buyer_key,value:JSON.stringify(b)}])), beforeKnown = [...known].sort().join(), beforeFailure = failure;
@@ -75,10 +76,11 @@
         rows.filter(r=>batch.includes(r.id)).forEach(r=>loaded.add(getBuyerKey(r)));
       }
       if(run!==generation)return;
-      records.clear();boxesByLine.clear();
+      records.clear();boxesByLine.clear();remakesByLine.clear();
       for(const [id,b] of next){
         records.set(id,b);
         if(b.kind==='box_missing'&&b.active)for(const lineId of b.line_ids)boxesByLine.set(lineId,b);
+        if(b.kind==='cgl_remake'&&b.active)for(const lineId of b.line_ids)remakesByLine.set(lineId,b);
       }
       known.clear();loaded.forEach(key=>known.add(key));failure='';
     } catch(error) {
@@ -117,16 +119,25 @@
     const brand=itemFilter.startsWith('brand:')?itemFilter.slice(6):'';
     window.OGOrderWatches?.counters?.(brand);
     const matchesBrand=row=>window.OGOrderWatches?.matches?.(row,brand);
-    const missingOnly=['not-found','missing','boxes'].includes(itemFilter);
-    const matchesMissingLine=row=>itemFilter==='not-found'?isNotFound(row):isOpenOrderLine(row)&&Boolean(itemFilter==='boxes'?boxFor(row.id):missingFor(row.id));
-    const matchesItem=g=>!itemFilter||(brand?g.lines.some(matchesBrand):itemFilter==='not-found'?g.lines.some(isNotFound):
-      itemFilter==='boxes'?g.lines.some(matchesMissingLine):
-      (itemFilter==='cgl'?pendingCgl(g.key):itemFilter==='cancel'?pendingCancellations(g.key):missingWatches(g.key)).length>0);
+    const lineOnly=['not-found','missing','boxes','remake'].includes(itemFilter);
+    const matchesLine=row=>{
+      if(!isOpenOrderLine(row))return false;
+      if(itemFilter==='not-found')return isNotFound(row);
+      if(itemFilter==='remake')return Boolean(remakeFor(row.id));
+      return Boolean(itemFilter==='boxes'?boxFor(row.id):missingFor(row.id));
+    };
+    const matchesItem=g=>{
+      if(!itemFilter)return true;
+      if(brand)return g.lines.some(matchesBrand);
+      if(itemFilter==='missing')return missingWatches(g.key).length>0;
+      if(lineOnly)return g.lines.some(matchesLine);
+      return (itemFilter==='cgl'?pendingCgl(g.key):pendingCancellations(g.key)).length>0;
+    };
     const matchesView=g=>workView==='all'||(isKnown(g.key)&&(workView==='waiting')===Boolean(active(g.key).length));
     // Each set of counts applies the other filter, so it describes the buyers/items
     // that choosing that button will show instead of the unfiltered queue.
     const matching=groups.filter(matchesItem), visible=matching.filter(matchesView);
-    const counts={ready:0,waiting:0,all:matching.length,cgl:0,missing:0,boxes:0,cancel:0,'not-found':0,checking:0};
+    const counts={ready:0,waiting:0,all:matching.length,cgl:0,missing:0,boxes:0,remake:0,cancel:0,'not-found':0,checking:0};
     for(const g of matching){
       if(!g.lines.some(isOpenOrderLine))continue;
       if(!isKnown(g.key))counts.checking++;
@@ -140,6 +151,7 @@
       counts.cgl+=pendingCgl(g.key).length;
       counts.missing+=missingWatches(g.key).length;
       counts.boxes+=g.lines.filter(row=>isOpenOrderLine(row)&&boxFor(row.id)).length;
+      counts.remake+=g.lines.filter(row=>isOpenOrderLine(row)&&remakeFor(row.id)).length;
       counts.cancel+=pendingCancellations(g.key).length;
       counts['not-found']+=g.lines.filter(isNotFound).length;
     }
@@ -147,23 +159,28 @@
       b.setAttribute('aria-pressed',String(!searching&&b.dataset.workView===view));b.disabled=history||searching;
       const counter=b.querySelector('[data-work-count]');if(counter)counter.textContent=itemUnknown||(counts.checking&&b.dataset.workView!=='all')?'…':String(counts[b.dataset.workView]);
     });
-    for(const kind of ['cgl','missing','boxes','cancel','not-found']){
+    // Selecting Remake opens Waiting, even from the default Ready view.
+    if(workView==='ready'&&itemFilter!=='remake')counts.remake=rows.filter(row=>isOpenOrderLine(row)&&remakeFor(row.id)).length;
+    for(const kind of ['cgl','remake','missing','boxes','cancel','not-found']){
       const button=$(`pending-work-${kind}`);
       if(button){button.setAttribute('aria-pressed',String(!searching&&watchFilter===kind));button.disabled=history||searching;button.querySelector('span').textContent=workUnknown&&(kind!=='not-found'||workView!=='all')?'…':String(counts[kind]);}
     }
     for(const id of ['summary-cancel-button','phone-summary-cancel-button'])$(id)?.setAttribute('aria-pressed',String(!history&&!searching&&watchFilter==='cancel'));
     for(const id of ['summary-boxes-button','phone-summary-boxes-button'])$(id)?.setAttribute('aria-pressed',String(!history&&!searching&&watchFilter==='boxes'));
+    for(const id of ['summary-remake-button','phone-summary-remake-button'])$(id)?.setAttribute('aria-pressed',String(!history&&!searching&&watchFilter==='remake'));
     for(const id of ['summary-not-found-button','phone-summary-not-found-button'])$(id)?.setAttribute('aria-pressed',String(!history&&!searching&&watchFilter==='not-found'));
     const showAll=$('pending-work-show-all');
     const boxesOnly=itemFilter==='boxes';
-    const lineLabel=boxesOnly?'lines missing a box':'missing order lines';
-    if(showAll){showAll.hidden=!missingOnly;showAll.setAttribute('aria-pressed',String(showAllBuyerLines));showAll.textContent=showAllBuyerLines?'Show only '+lineLabel:'Show all buyer order lines';}
+    const lineLabel=itemFilter==='remake'?'items needing a CGL remake':boxesOnly?'lines missing a box':'missing order lines';
+    const itemName=itemFilter==='remake'?'CGL remake':boxesOnly?'missing box':'missing item line';
+    const countLabel=counts[itemFilter]===1?itemName:itemName+(boxesOnly?'es':'s');
+    if(showAll){showAll.hidden=!lineOnly;showAll.setAttribute('aria-pressed',String(showAllBuyerLines));showAll.textContent=showAllBuyerLines?'Show only '+lineLabel:'Show all buyer order lines';}
     const help=$('pending-work-status');
     if(help){help.innerHTML=failure?`${esc(failure)} <button type="button" data-work-retry>Retry</button>`
-      :history?'Completed orders are shown here.':searching?'Search and scans include ready and waiting orders.':counts.checking||itemUnknown?'Checking which orders are ready…':missingOnly?`Showing ${visible.length} ${visible.length===1?'buyer':'buyers'} with ${counts[itemFilter]} ${boxesOnly?(counts.boxes===1?'missing box':'missing boxes'):(counts[itemFilter]===1?'missing item line':'missing item lines')}. ${showAllBuyerLines?'All their order lines are included.':'Only '+lineLabel+' are shown.'} Ready, Waiting and All count matching buyers.`:'Buyer counts match the selected item filter; item counts match the selected work status. Click the selected item filter again to clear it.';}
+      :history?'Completed orders are shown here.':searching?'Search and scans include ready and waiting orders.':counts.checking||itemUnknown?'Checking which orders are ready…':lineOnly?`Showing ${visible.length} ${visible.length===1?'buyer':'buyers'} with ${counts[itemFilter]} ${countLabel}. ${showAllBuyerLines?'All their order lines are included.':'Only '+lineLabel+' are shown.'} Ready, Waiting and All count matching buyers.`:'Buyer counts match the selected item filter; item counts match the selected work status. Click the selected item filter again to clear it.';}
     if(history||searching)return rows;
     const keys=new Set(visible.map(g=>g.key));
-    return rows.filter(r=>keys.has(getBuyerKey(r))&&(!brand||matchesBrand(r))&&(!missingOnly||showAllBuyerLines||matchesMissingLine(r)));
+    return rows.filter(r=>keys.has(getBuyerKey(r))&&(!brand||matchesBrand(r))&&(!lineOnly||showAllBuyerLines||matchesLine(r)));
   }
   function itemSearchChanged() {
     // The existing item-search stream supplies changes; no extra reads or writes.
@@ -187,6 +204,8 @@
     }
     const total=$('summary-pending-cgl');if(total)total.textContent=groups.some(g=>!isKnown(g.key))?'…':String(groups.reduce((n,g)=>n+pendingCgl(g.key).length,0));
     const missing=$('summary-missing-watches');if(missing)missing.textContent=groups.some(g=>!isKnown(g.key))?'…':String(groups.reduce((n,g)=>n+missingWatches(g.key).length,0));
+    const remakes=$('order-status-filter')?.value==='fulfilled'?'—':groups.some(g=>!isKnown(g.key))?'…':String(openRows(state.orders).filter(row=>remakeFor(row.id)).length);
+    for(const id of ['summary-cgl-remake','phone-summary-cgl-remake']){const el=$(id);if(el&&el.textContent!==remakes)el.textContent=remakes;}
     const boxes=$('order-status-filter')?.value==='fulfilled'?'—':groups.some(g=>!isKnown(g.key))?'…':String(groups.reduce((n,g)=>n+missingBoxes(g.key).length,0));
     for(const id of ['summary-missing-boxes','phone-summary-missing-boxes']){const el=$(id);if(el&&el.textContent!==boxes)el.textContent=boxes;}
     const cancellations=$('order-status-filter')?.value==='fulfilled'?'—':groups.some(g=>!isKnown(g.key))?'…':String(groups.reduce((n,g)=>n+pendingCancellations(g.key).length,0));
@@ -201,9 +220,16 @@
     const cgl=blockers.filter(b=>b.kind==='cgl').length;
     const missing=blockers.filter(b=>b.kind==='watch_missing').length;
     const boxes=missingBoxes(group.key).length;
+    const remakes=blockers.filter(b=>b.kind==='cgl_remake');
+    const remakeSummary=remakes.length?`<button type="button" data-work-buyer="${esc(group.key)}">CGL remake · ${remakes.length} ${remakes.length===1?'item':'items'}</button>`:'';
+    const remakeReasons=remakes.map(b=>{
+      const row=state.orders.find(r=>b.line_ids.includes(r.id));
+      const order=row?.order?.order_number;
+      return `<p class="remake-reason">${esc(order||'CGL remake')} · ${esc(b.reason)}</p>`;
+    }).join('');
     const cancellations=blockers.filter(b=>b.kind==='pending_cancel').length;
-    const ordinary=blockers.filter(b=>!['cgl','watch_missing','box_missing','pending_cancel'].includes(b.kind));
-    return `<div class="pending-work-summary" role="note"><div class="pending-work-badges"><strong>Waiting</strong>${cancellations?`<button type="button" class="pending-cancel-badge" data-work-buyer="${esc(group.key)}">Pending to cancel · ${cancellations} ${cancellations===1?'item':'items'}</button>`:''}${boxes?`<button type="button" class="missing-watch-badge" data-work-buyer="${esc(group.key)}">Missing ${boxes===1?"box":"boxes"} · ${boxes} ${boxes===1?"item":"items"}</button>`:""}${missing?`<button type="button" class="missing-watch-badge" data-work-buyer="${esc(group.key)}">Watch missing · ${missing} ${missing===1?'item':'items'}</button>`:''}${cgl?`<button type="button" data-work-buyer="${esc(group.key)}">Pending CGL · ${cgl} ${cgl===1?'item':'items'}</button>`:''}${ordinary.length?`<span>${ordinary.length} ${ordinary.length===1?'blocker':'blockers'}</span>`:''}</div>${ordinary.slice(0,2).map(b=>`<p>${esc(b.reason)} <small>${esc(b.assignee)} · Since ${esc(stamp(b.created_at))}${b.task_id?` · <a href="team-tasks.html?taskId=${encodeURIComponent(b.task_id)}">Open task</a>`:''}</small></p>`).join('')}${ordinary.length>2?`<button type="button" data-work-buyer="${esc(group.key)}">View all ${ordinary.length} blockers</button>`:''}</div>`;
+    const ordinary=blockers.filter(b=>!['cgl','watch_missing','box_missing','cgl_remake','pending_cancel'].includes(b.kind));
+    return `<div class="pending-work-summary" role="note"><div class="pending-work-badges"><strong>Waiting</strong>${remakeSummary}${cancellations?`<button type="button" class="pending-cancel-badge" data-work-buyer="${esc(group.key)}">Pending to cancel · ${cancellations} ${cancellations===1?'item':'items'}</button>`:''}${boxes?`<button type="button" class="missing-watch-badge" data-work-buyer="${esc(group.key)}">Missing ${boxes===1?"box":"boxes"} · ${boxes} ${boxes===1?"item":"items"}</button>`:""}${missing?`<button type="button" class="missing-watch-badge" data-work-buyer="${esc(group.key)}">Watch missing · ${missing} ${missing===1?'item':'items'}</button>`:''}${cgl?`<button type="button" data-work-buyer="${esc(group.key)}">Pending CGL · ${cgl} ${cgl===1?'item':'items'}</button>`:''}${ordinary.length?`<span>${ordinary.length} ${ordinary.length===1?'blocker':'blockers'}</span>`:''}</div>${remakeReasons}${ordinary.slice(0,2).map(b=>`<p>${esc(b.reason)} <small>${esc(b.assignee)} · Since ${esc(stamp(b.created_at))}${b.task_id?` · <a href="team-tasks.html?taskId=${encodeURIComponent(b.task_id)}">Open task</a>`:''}</small></p>`).join('')}${ordinary.length>2?`<button type="button" data-work-buyer="${esc(group.key)}">View all ${ordinary.length} blockers</button>`:''}</div>`;
   }
   function line(row, {watchOnly=false, cancellationOnly=false} = {}) {
     if(!isOpenOrderLine(row))return '';
@@ -215,9 +241,13 @@
     const boxControl=box
       ? `<span class="missing-watch-badge">Missing box</span><button type="button" class="line-cgl-toggle line-box-found" data-work-box-found="${esc(box.id)}" ${disabled}>Box found</button>`
       : `<button type="button" class="line-cgl-toggle line-missing-toggle" data-work-box-add="${esc(row.id)}" ${disabled}>Missing box</button>`;
-    if(!cgl&&!missing&&!window.OGOrderWatches?.marked(row.id))return boxControl+cancel;
-    const certificate=cgl?`<button type="button" class="line-cgl-toggle ${cgl.active?'is-pending':'is-confirmed'}" data-work-cgl-manage="${esc(row.id)}">${cgl.active?'Pending CGL':'CGL confirmed'}</button>`:`<button type="button" class="line-cgl-toggle" data-work-cgl-add="${esc(row.id)}" ${disabled}>Set Pending CGL</button>`;
-    return certificate+`<button type="button" class="line-cgl-toggle line-missing-toggle ${missing?'is-missing':''}" ${missing?'data-work-missing-manage':'data-work-missing-add'}="${esc(row.id)}" ${disabled}>${missing?'Watch missing · Mark found':'Watch missing'}</button>`+boxControl+cancel;
+    const remake=remakeFor(row.id);
+    const remakeControl=remake
+      ? `<span class="remake-reason"><strong>CGL remake</strong> · ${esc(remake.reason)}</span><button type="button" class="line-cgl-toggle line-box-found" data-work-remake-done="${esc(remake.id)}" ${disabled}>Remake complete</button>`
+      : `<button type="button" class="line-cgl-toggle" data-work-remake-add="${esc(row.id)}" aria-haspopup="dialog" ${disabled}>CGL remake</button>`;
+    if(!cgl&&!missing&&!window.OGOrderWatches?.marked(row.id))return remakeControl+boxControl+cancel;
+    const certificate=cgl?`<button type="button" class="line-cgl-toggle ${cgl.active?'is-pending':'is-confirmed'}" data-work-cgl-manage="${esc(row.id)}">${cgl.active?'Pending CGL':remake?'Previous CGL confirmed':'CGL confirmed'}</button>`:`<button type="button" class="line-cgl-toggle" data-work-cgl-add="${esc(row.id)}" ${disabled}>Set Pending CGL</button>`;
+    return certificate+`<button type="button" class="line-cgl-toggle line-missing-toggle ${missing?'is-missing':''}" ${missing?'data-work-missing-manage':'data-work-missing-add'}="${esc(row.id)}" ${disabled}>${missing?'Watch missing · Mark found':'Watch missing'}</button>`+remakeControl+boxControl+cancel;
   }
   function createDialog() {
     if(dialog)return;
@@ -267,6 +297,7 @@
     const entries=forBuyer(context.group.key).filter(b=>context.onlyCgl?b.kind==='cgl'&&b.line_ids.includes(context.onlyCgl):context.onlyMissing?b.kind==='watch_missing'&&b.active&&b.line_ids.includes(context.onlyMissing):b.active);
     $('pending-work-existing').innerHTML=entries.map(b=>{
       const row=state.orders.find(r=>b.line_ids.includes(r.id));
+      if(b.kind==='cgl_remake')return `<article class="pending-work-entry"><h3>${esc(row?.item_title||'Order item')}</h3><strong>CGL remake</strong><p class="remake-reason">${esc(b.reason)}</p><p>${esc(row?.order?.order_number)} · ${esc(b.assignee)} · Since ${esc(stamp(b.created_at))}</p><button type="button" class="secondary-btn" data-certificate-line="${esc(row?.id)}" data-certificate-title="${esc(row?.item_title)}">Open / add certificate</button> <button type="button" class="primary-btn" data-work-remake-done="${esc(b.id)}">Remake complete</button></article>`;
       if(b.kind==='box_missing')return `<article class="pending-work-entry"><h3>${esc(row?.item_title||'Order item')}</h3><strong class="missing-watch-badge">Missing box</strong><p>${esc(row?.order?.order_number)} · ${esc(b.assignee)} · Since ${esc(stamp(b.created_at))}</p><p>Leave this item unchecked to ship other available items.</p><button type="button" class="primary-btn" data-work-box-found="${esc(b.id)}">Box found</button></article>`;
       if(b.kind==='pending_cancel')return `<article class="pending-work-entry"><h3>${esc(row?.item_title||'Order item')}</h3><strong class="pending-cancel-badge">Pending to cancel</strong><p>${esc(b.assignee)} · Since ${esc(stamp(b.created_at))}</p><p>This is a reminder; the order has not been cancelled. Use the normal Cancel action when ready.</p><button type="button" data-work-cancel-clear="${esc(row?.id)}">Clear cancellation marker</button></article>`;
       if(b.kind==='watch_missing')return `<article class="pending-work-entry"><h3>${esc(row?.item_title||'Watch')}</h3><strong class="missing-watch-badge">Watch missing</strong><p>${esc(b.assignee)} · Since ${esc(stamp(b.created_at))}</p><p>This watch stays in Waiting until it is found. Leave its line unchecked to complete and ship the available items as a partial order. Other requirements, including CGL, still apply.</p><label class="pending-work-check"><input type="checkbox" id="found-${esc(b.id)}">I have located and checked this watch.</label><button type="button" class="primary-btn" data-work-found="${esc(b.id)}">Mark watch found</button><details><summary>Marked missing by mistake</summary><label for="release-${esc(b.id)}">Correction reason</label><textarea id="release-${esc(b.id)}" rows="2" maxlength="2000"></textarea><button type="button" data-work-release="${esc(b.id)}">Remove missing marker</button></details></article>`;
@@ -318,6 +349,57 @@
     const b=records.get(id),reason=$(`correct-${id}`).value.trim();if(!b||!reason){message('Enter why CGL is not required.',true);return;}
     await mutate(()=>supabase.rpc('confirm_pending_cgl',{_id:id,_expected_revision:b.revision,_correction_reason:reason}),'CGL requirement removed; the correction is saved in history.');
   }
+  function openRemake(lineId) {
+    const row=state.orders.find(r=>r.id===lineId);
+    if(!row||!isOpenOrderLine(row)||!isKnown(getBuyerKey(row))||remakeFor(lineId))return;
+    const picker=$('cgl-remake-dialog'),form=$('cgl-remake-form'),note=$('cgl-remake-reason');
+    const quick=$('cgl-remake-bracelet'),other=$('cgl-remake-other'),status=$('cgl-remake-status');
+    const id=crypto.randomUUID(),buyer=getBuyerLabel(row);
+    $('cgl-remake-item').textContent=[buyer,row.order?.order_number,row.item_title].filter(Boolean).join(' · ');
+    form.reset();form.hidden=true;status.textContent='';
+    other.setAttribute('aria-expanded','false');
+    $('cgl-remake-close').onclick=()=>picker.close();
+    picker.oncancel=e=>{if(saving)e.preventDefault();};
+    picker.onkeydown=e=>e.stopPropagation();
+    other.onclick=()=>{
+      form.hidden=false;other.setAttribute('aria-expanded','true');
+      note.focus();
+    };
+    async function save(reason) {
+      if(saving||undoBusy||!picker.open)return;
+      setBusy(true);status.textContent='Saving…';
+      const controls=picker.querySelectorAll('button,textarea');
+      controls.forEach(el=>el.disabled=true);
+      try{
+        const {data,error}=await supabase.rpc('create_pending_order_work',{
+          _id:id,_line_ids:[lineId],_kind:'cgl_remake',_reason:reason
+        });
+        if(error)throw error;
+        picker.close();
+        await load();
+        if(failure){
+          showNotice('Request saved. Retry the status check to refresh the list.',null,true);
+        }else if(data===id){
+          showNotice(`CGL remake saved · ${buyer}`,{id,kind:'cgl_remake',revision:1,key:getBuyerKey(row),buyer});
+          setStatus('CGL remake saved. This item is waiting.','success');
+        }else{
+          showNotice('A teammate already requested this remake. The original reason is still saved.');
+        }
+      }catch(error){
+        status.textContent=error.message||'Could not save. Try again.';
+      }finally{
+        controls.forEach(el=>el.disabled=false);setBusy(false);
+      }
+    }
+    quick.onclick=()=>void save('Bracelet changed during show');
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const text=note.value.trim();
+      if(!text){status.textContent='Enter a reason.';note.focus();return;}
+      void save('Other · '+text);
+    };
+    picker.showModal();
+  }
   const lineHolds={
     cgl:['Pending CGL','Pending CGL certificate'],
     pending_cancel:['Pending to cancel','Pending to cancel — cancellation not yet completed'],
@@ -340,13 +422,14 @@
   async function clearMarker(b,button) {
     if(!b||!b.active||button.disabled||saving)return;
     const box=b.kind==='box_missing';
-    if(!box&&b.kind!=='pending_cancel')return;
+    const remake=b.kind==='cgl_remake';
+    if(!box&&!remake&&b.kind!=='pending_cancel')return;
     button.disabled=true;setBusy(true);
     try{
-      const {error}=await supabase.rpc('release_pending_order_work',{_id:b.id,_expected_revision:b.revision,_reason:box?'Box found':'Pending-to-cancel marker cleared by staff'});
+      const {error}=await supabase.rpc('release_pending_order_work',{_id:b.id,_expected_revision:b.revision,_reason:remake?'CGL remake complete':box?'Box found':'Pending-to-cancel marker cleared by staff'});
       if(error)throw error;
       await load();
-      const text=failure?'Marker cleared, but the queue could not refresh. Use Retry to check its status.':`${box?'Box found.':'Cancellation marker cleared.'} ${removalMessage(b.buyer_key)}`;
+      const text=failure?'Marker cleared, but the queue could not refresh. Use Retry to check its status.':`${remake?'CGL remake complete.':box?'Box found.':'Cancellation marker cleared.'} ${removalMessage(b.buyer_key)}`;
       showNotice(text);setStatus(text,failure?'error':'success');
       if(dialog?.open)await renderExisting();
     }catch(error){
@@ -360,9 +443,10 @@
     for(const row of rows){
       const key=getBuyerKey(row);
       if(!isKnown(key))throw Error('Waiting status has not loaded. Refresh Pending Orders.');
-      const b=active(key).find(b=>!['watch_missing','box_missing'].includes(b.kind)||b.line_ids.includes(row.id));
+      const b=active(key).find(b=>!['watch_missing','box_missing','cgl_remake'].includes(b.kind)||b.line_ids.includes(row.id));
       if(b?.kind==='watch_missing')throw Error('Watch missing: leave this item unselected to ship the available items, or mark the watch found after checking it.');
       if(b?.kind==='box_missing')throw Error('Missing box. Leave this item unselected to ship the others, or select Box found once you have the box.');
+      if(b?.kind==='cgl_remake')throw Error('CGL remake needed. Leave this item unchecked or complete the remake first.');
       if(b)throw Error(`Package is waiting: ${b.reason}. Open Manage waiting on the buyer summary.`);
     }
   }
@@ -372,7 +456,7 @@
     view=kind==='not-found'||brand?'all':'waiting';watchFilter=kind;showAllBuyerLines=false;state.orderDueFilter='all';
     clearOrderSearch({apply:false});clearOrderCreatedDateFilter({apply:false});clearEbayLaunchFilter({apply:false});
     for(const id of ['buyer-refund-filter','buyer-refund-timing']){const el=$(id);if(el)el.value='all';}
-    if(brand)for(const id of ['pending-hold-reason','pending-hold-release-date']){const el=$(id);if(el)el.value='all';}
+    if(brand||kind==='remake')for(const id of ['pending-hold-reason','pending-hold-release-date']){const el=$(id);if(el)el.value='all';}
     if(state.selectedLiveLot){clearLiveLotSelection({render:false});renderLiveLotPanel();}
     const status=$('order-status-filter'),previous=status?.value;
     if(status)status.value='pending';
@@ -393,7 +477,7 @@
         else void showPendingItemFilter(kind);
         return;
       }
-      const b=event.target.closest('[data-work-view],[data-work-summary-view],[data-work-buyer],[data-work-cgl-add],[data-work-cgl-manage],[data-work-box-add],[data-work-box-found],[data-work-missing-add],[data-work-missing-manage],[data-work-cancel-add],[data-work-cancel-clear],[data-work-retry],#pending-work-cgl,#pending-work-missing,#pending-work-boxes,#summary-boxes-button,#phone-summary-boxes-button,#pending-work-cancel,#pending-work-not-found,#pending-work-show-all,#summary-cgl-button,#summary-missing-button,#summary-cancel-button,#phone-summary-cancel-button,#summary-not-found-button,#phone-summary-not-found-button');if(!b)return;
+      const b=event.target.closest('[data-work-view],[data-work-summary-view],[data-work-buyer],[data-work-cgl-add],[data-work-cgl-manage],[data-work-remake-add],[data-work-remake-done],[data-work-box-add],[data-work-box-found],[data-work-missing-add],[data-work-missing-manage],[data-work-cancel-add],[data-work-cancel-clear],[data-work-retry],#pending-work-cgl,#pending-work-missing,#pending-work-boxes,#pending-work-remake,#summary-remake-button,#phone-summary-remake-button,#summary-boxes-button,#phone-summary-boxes-button,#pending-work-cancel,#pending-work-not-found,#pending-work-show-all,#summary-cgl-button,#summary-missing-button,#summary-cancel-button,#phone-summary-cancel-button,#summary-not-found-button,#phone-summary-not-found-button');if(!b)return;
       event.preventDefault();event.stopPropagation();
       if(b.disabled||saving||undoBusy)return;
       if(b.id==='pending-work-show-all'){showAllBuyerLines=!showAllBuyerLines;applyOrderFilters();return;}
@@ -402,6 +486,13 @@
       if(['summary-not-found-button','phone-summary-not-found-button'].includes(b.id)){void showPendingItemFilter('not-found');return;}
       if(b.dataset.workCglAdd){void addLineHold(b.dataset.workCglAdd,b,'cgl');return;}
       if(['summary-boxes-button','phone-summary-boxes-button'].includes(b.id)){void showPendingItemFilter('boxes');return;}
+      if(['summary-remake-button','phone-summary-remake-button'].includes(b.id)){void showPendingItemFilter('remake');return;}
+      if(b.dataset.workRemakeAdd){openRemake(b.dataset.workRemakeAdd);return;}
+      if(b.dataset.workRemakeDone){
+        const request=records.get(b.dataset.workRemakeDone);
+        if(request?.kind==='cgl_remake')void clearMarker(request,b);
+        return;
+      }
       if(b.dataset.workBoxAdd){void addLineHold(b.dataset.workBoxAdd,b,'box_missing');return;}
       if(b.dataset.workBoxFound){
         const box=records.get(b.dataset.workBoxFound);
@@ -414,7 +505,7 @@
       if(b.dataset.workMissingManage){const row=state.orders.find(r=>r.id===b.dataset.workMissingManage);if(row)void show(getBuyerKey(row),{onlyMissing:row.id});return;}
       if(b.dataset.workCglManage){const row=state.orders.find(r=>r.id===b.dataset.workCglManage);if(row)void show(getBuyerKey(row),{onlyCgl:row.id});return;}
       if(b.dataset.workBuyer){void show(b.dataset.workBuyer);return;}
-      if(['pending-work-cgl','pending-work-missing','pending-work-boxes','pending-work-cancel','pending-work-not-found'].includes(b.id)){const kind=b.id.slice('pending-work-'.length);watchFilter=watchFilter===kind?'':kind;showAllBuyerLines=false;if(watchFilter)view=kind==='not-found'?'all':'waiting';}
+      if(['pending-work-cgl','pending-work-missing','pending-work-boxes','pending-work-remake','pending-work-cancel','pending-work-not-found'].includes(b.id)){const kind=b.id.slice('pending-work-'.length);watchFilter=watchFilter===kind?'':kind;showAllBuyerLines=false;if(watchFilter)view=kind==='not-found'?'all':'waiting';}
       else if(['summary-cgl-button','summary-missing-button'].includes(b.id)){watchFilter=b.id==='summary-cgl-button'?'cgl':'missing';showAllBuyerLines=false;view='waiting';state.orderDueFilter='all';clearOrderSearch({apply:false});}
       else{view=b.dataset.workView||b.dataset.workSummaryView;if(b.dataset.workDue){watchFilter='';state.orderDueFilter=b.dataset.workDue;clearOrderSearch({apply:false});}}
       applyOrderFilters();
@@ -424,6 +515,6 @@
     window.addEventListener('order-certificate-changed',async()=>{await load();if(dialog?.open&&!saving)await renderExisting();});
     window.setInterval(schedule,60000);
   }
-  const emptyMessage=()=>watchFilter==='not-found'&&!isSearch()?'No pending items are marked not found in this view.':failure?'Waiting status is unavailable. Use Retry above.':!known.size&&state.orders.some(isOpenOrderLine)?'Checking order work status…':view==='waiting'&&!isSearch()?watchFilter==='cancel'?'No order lines are pending to cancel in this view.':watchFilter==='boxes'?'No boxes are marked missing in this view.':watchFilter==='missing'?'No watches are marked missing in this view.':watchFilter==='cgl'?'No watches are waiting for CGL in this view.':'No orders are waiting in this view. Choose Ready to work to continue.':'No orders match this view.';
-  window.OGPendingWork={reset,load,filter,summaryCounts,control,summary,line,start,assertReady,emptyMessage,itemSearchChanged,missingWatch:id=>Boolean(missingFor(id)),missingBox:id=>Boolean(boxFor(id))};
+  const emptyMessage=()=>watchFilter==='not-found'&&!isSearch()?'No pending items are marked not found in this view.':failure?'Waiting status is unavailable. Use Retry above.':!known.size&&state.orders.some(isOpenOrderLine)?'Checking order work status…':view==='waiting'&&!isSearch()?watchFilter==='cancel'?'No order lines are pending to cancel in this view.':watchFilter==='remake'?'No items need a CGL remake in this view.':watchFilter==='boxes'?'No boxes are marked missing in this view.':watchFilter==='missing'?'No watches are marked missing in this view.':watchFilter==='cgl'?'No watches are waiting for CGL in this view.':'No orders are waiting in this view. Choose Ready to work to continue.':'No orders match this view.';
+  window.OGPendingWork={reset,load,filter,summaryCounts,control,summary,line,start,assertReady,emptyMessage,itemSearchChanged,missingWatch:id=>Boolean(missingFor(id)),missingBox:id=>Boolean(boxFor(id)),cglRemake:id=>Boolean(remakeFor(id))};
 })();

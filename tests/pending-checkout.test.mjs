@@ -324,13 +324,14 @@ test('verified shipment defaults override stale admin checks, retain missing-wat
   await p.evaluate(async()=>{
     state.adminSelectedLineIds=new Set(['verified-10']);
     selectOrderLine('verified-10');
-    window.OGPendingWork={missingWatch:id=>id==='verified-0',missingBox:id=>id==='verified-1'};
+    window.OGPendingWork={missingWatch:id=>id==='verified-0',missingBox:id=>id==='verified-1',cglRemake:id=>id==='verified-2'};
     await openWorkerNoInventoryModal();
   });
-  assert.deepEqual(await p.evaluate(()=>[...state.workerNoInventoryLineIds]),Array.from({length:8},(_,i)=>`verified-${i+2}`));
+  assert.deepEqual(await p.evaluate(()=>[...state.workerNoInventoryLineIds]),Array.from({length:7},(_,i)=>`verified-${i+3}`));
   await p.locator('#select-all-worker-no-inventory').click();
   assert.equal(await p.locator('[data-no-inventory-line="verified-0"]').isChecked(),false);
   assert.equal(await p.locator('[data-no-inventory-line="verified-1"]').isChecked(),false);
+  assert.equal(await p.locator('[data-no-inventory-line="verified-2"]').isChecked(),false);
   await p.evaluate(async()=>{
     closeWorkerNoInventoryModal();
     await openWorkerNoInventoryModal({lineIds:['verified-10'],batchCandidateIds:['verified-10']});

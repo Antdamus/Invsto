@@ -36,6 +36,7 @@ before(async()=>{
  await db.exec(await readFile(new URL('../supabase/migrations/20261013201000_partial_pending_watch_fulfillment.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261103170000_pending_watch_brands.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261228003500_pending_missing_boxes_omega.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261228023500_pending_cgl_remake.sql',import.meta.url),'utf8'));
  await db.exec(`insert into ebay_orders values('${id(10)}','01-10000-10000','Buyer','pending'),('${id(11)}','02-10000-10000','BUYER','pending'),('${id(12)}','03-10000-10000','Someone','pending');
  insert into ebay_order_lines(id,order_id,line_status) values('${id(20)}','${id(10)}','pending'),('${id(21)}','${id(11)}','pending'),('${id(22)}','${id(12)}','pending');
  insert into ebay_order_tasks(id,order_id,status,assigned_to_email,created_by) values('${id(30)}','${id(10)}','assigned','staff@example.test','${id(1)}');
@@ -225,4 +226,39 @@ test('Omega and a missing box are shared, line-specific and independent of a mis
  await db.query("update ebay_order_lines set line_status='pending' where id=$1",[id(1101)]);
  assert.deepEqual(await list([1101]),[]);
  await complete(1101);
+});
+
+test('CGL remakes keep the first reason, block only the affected item and preserve certificate verification',async()=>{
+ await db.exec(`insert into ebay_orders values('${id(1200)}','07-10000-10000','remake-buyer','pending');
+ insert into ebay_order_lines(id,order_id,line_status) values('${id(1201)}','${id(1200)}','pending'),('${id(1202)}','${id(1200)}','pending');`);
+ const request=(n,reason,lines=[1201])=>db.query("select create_pending_order_work($1,$2,'cgl_remake',$3) as marker",[id(n),lines.map(id),reason]);
+ const quick='Bracelet changed during show';
+ await assert.rejects(request(1203,quick,[1201,1202]),/one CGL remake/);
+ for(const reason of ['Other','Other ·   ','Other · \t\n','no preset'])await assert.rejects(request(1203,reason),/remake reason/);
+ await db.exec("set test.staff='no'");await assert.rejects(request(1203,quick),/staff access/);await db.exec("set test.staff='yes'");
+ await request(1203,quick);
+ assert.equal((await request(1204,'Other · Replace clasp')).rows[0].marker,id(1203));
+ assert.deepEqual((await list([1201])).map(r=>[r.kind,r.reason,r.active]),[['cgl_remake',quick,true]]);
+ await assert.rejects(complete(1201),/CGL remake/);
+ await complete(1202);
+ await db.query("insert into packaging_shipments values($1,$2,'packing')",[id(1205),[id(1200)]]);
+ await db.query('insert into packaging_items values($1,$2,1)',[id(1205),id(1202)]);
+ await db.query("update packaging_shipments set status='ready' where id=$1",[id(1205)]);
+ await db.query('insert into packaging_items values($1,$2,1)',[id(1205),id(1201)]);
+ await assert.rejects(db.query("update packaging_shipments set status='dispatched' where id=$1",[id(1205)]),/CGL remake/);
+ await db.query("select set_order_line_watch_brand($1,true,0,'omega')",[id(1201)]);
+ await create(1206,'cgl',[1201]);
+ await assert.rejects(release(1203,3),/changed/);
+ await db.query("select release_pending_order_work($1,1,'CGL remake complete')",[id(1203)]);
+ await assert.rejects(complete(1201),/Pending CGL/);
+ await db.query('insert into ebay_order_line_certificates values($1,$2,null)',[id(1207),id(1201)]);
+ await db.query('select confirm_pending_cgl($1,1,$2)',[id(1206),id(1207)]);
+ await request(1208,'Other · Replace clasp');
+ const holds=await list([1201]);
+ assert.equal(holds.find(r=>r.active).reason,'Other · Replace clasp');
+ assert.equal(holds.find(r=>!r.active).certificate_id,id(1207));
+ await db.query("update ebay_order_lines set line_status='cancelled' where id=$1",[id(1201)]);
+ await db.query("update ebay_order_lines set line_status='pending' where id=$1",[id(1201)]);
+ assert.equal((await list([1201])).some(r=>r.active),false);
+ await complete(1201);
 });

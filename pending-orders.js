@@ -3818,7 +3818,7 @@ function renderPendingOrderSummaryLoading() {
   $("summary-today-lines").textContent = "Checking due dates...";
   $("summary-tomorrow-orders").textContent = "Loading";
   $("summary-tomorrow-lines").textContent = "Checking due dates...";
-  for (const id of ["summary-not-found", "phone-summary-not-found", "summary-missing-boxes", "phone-summary-missing-boxes"]) { const el = $(id); if (el) el.textContent = "…"; }
+  for (const id of ["summary-not-found", "phone-summary-not-found", "summary-missing-boxes", "phone-summary-missing-boxes", "summary-cgl-remake", "phone-summary-cgl-remake"]) { const el = $(id); if (el) el.textContent = "…"; }
   $("order-count-pill").textContent = "Loading orders";
   const cancellationCount = $("cancellation-review-count");
   if (cancellationCount) cancellationCount.textContent = "0";
@@ -3835,7 +3835,7 @@ function renderPendingOrderSummaryError() {
     $(id).textContent = "Refresh to try again";
   }
   $("order-count-pill").textContent = "Could not load orders";
-  for (const id of ["summary-not-found", "phone-summary-not-found", "summary-missing-boxes", "phone-summary-missing-boxes"]) { const el = $(id); if (el) el.textContent = "Unavailable"; }
+  for (const id of ["summary-not-found", "phone-summary-not-found", "summary-missing-boxes", "phone-summary-missing-boxes", "summary-cgl-remake", "phone-summary-cgl-remake"]) { const el = $(id); if (el) el.textContent = "Unavailable"; }
 }
 
 function getPendingOrderLineAmounts(line) {
@@ -10601,6 +10601,7 @@ function setAllWorkerNoInventoryLines(checked) {
 function isWorkerNoInventoryDefaultSelectedLine(line) {
   return !window.OGPendingWork?.missingWatch?.(line.id)
     && !window.OGPendingWork?.missingBox?.(line.id)
+    && !window.OGPendingWork?.cglRemake?.(line.id)
     && (state.workerNoInventoryVerifiedOnly
       ? Boolean(window.OGPendingShipments?.isVerified(line))
       : getLineVideoReceiptPhotoCount(line) > 0);
@@ -10650,6 +10651,7 @@ function renderWorkerNoInventoryList() {
           ${window.OGPendingShipments?.lineMarkup(line) || ""}
           ${window.OGPendingWork?.missingWatch?.(line.id) ? '<p class="missing-watch-badge">Watch missing · leave unchecked to ship the other items</p>' : ''}
           ${window.OGPendingWork?.missingBox?.(line.id) ? '<p class="missing-watch-badge">Missing box · leave unchecked to ship the other items</p>' : ''}
+          ${window.OGPendingWork?.cglRemake?.(line.id) ? '<p class="missing-watch-badge">CGL remake needed · leave unchecked to ship the other items</p>' : ''}
           <small>Qty ${Number(getRemainingLineQuantity(line) || line?.quantity || 1).toLocaleString()} - ${escapeHtml(storeName)} - ${escapeHtml(window.PendingInventory?.summary(line.id) || "No saved inventory attachment")}</small>
           ${replayHint(receiptLink)}
           ${receiptLink.url || receiptLink.orderNumber ? `<button type="button" class="buyer-line-receipt no-inventory-video-receipt" title="${escapeHtml(receiptLink.title)}">${receiptLink.byTime ? "Try video replay ↗" : "View video receipt"}</button>` : ""}
@@ -10805,7 +10807,7 @@ async function openWorkerNoInventoryModal(options = {}) {
   $("worker-no-inventory-error").textContent = "";
   setNoInventoryPhotoStatus("");
   $("worker-no-inventory-subtitle").textContent =
-    `Complete only the checked items for ${getBuyerLabel(line)}. Unchecked items stay pending. Leave items with missing watches or boxes unchecked to ship the rest. Selected items move to Packaging. Saved inventory attachments are deducted automatically; items without an attachment do not remove stock. ${state.workerNoInventoryVerifiedOnly ? "Verified shipment lines start selected even without a receipt screenshot." : "Items without a saved receipt screenshot start unchecked."} Signed by your account at ${getCheckoutStoreName() || "the selected store"}.`;
+    `Complete only the checked items for ${getBuyerLabel(line)}. Unchecked items stay pending. Leave items awaiting a watch, box or CGL remake unchecked to ship the rest. Selected items move to Packaging. Saved inventory attachments are deducted automatically; items without an attachment do not remove stock. ${state.workerNoInventoryVerifiedOnly ? "Verified shipment lines start selected even without a receipt screenshot." : "Items without a saved receipt screenshot start unchecked."} Signed by your account at ${getCheckoutStoreName() || "the selected store"}.`;
   renderWorkerNoInventoryList();
   renderEbayLabelPanel();
   renderNoInventoryEvidencePhotos();

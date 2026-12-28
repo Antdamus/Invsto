@@ -1,12 +1,12 @@
 .summary-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
-/* Four shipping totals above five waiting and search shortcuts. */
+/* Four shipping totals above six waiting and search shortcuts. */
 @media(min-width:1101px){
-  #summary-strip{grid-template-columns:repeat(20,minmax(0,1fr))}
-  #summary-strip>div{grid-column:span 5}
-  #summary-strip>.summary-money-disclaimer~div{grid-column:span 4}
+  #summary-strip{grid-template-columns:repeat(12,minmax(0,1fr))}
+  #summary-strip>div{grid-column:span 3}
+  #summary-strip>.summary-money-disclaimer~div{grid-column:span 2}
 }
 @media(max-width:760px){
-  .pending-watch-filters #pending-work-boxes{grid-column:1/-1}
+  #cgl-remake-dialog form button{width:100%}
 }
 .summary-strip .pending-work-totals span{display:inline;font-size:inherit}
 @media(min-width:761px) and (max-width:1100px){.summary-strip{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -35,13 +35,13 @@
 #pending-work-cancel,.pending-cancel-badge{color:#ffd2a5!important}#pending-work-cancel[aria-pressed=true]{background:#f0c292;color:#342519!important;border-color:#f0c292}
 .line-cgl-toggle:disabled{opacity:.55;cursor:wait}.line-cgl-toggle:focus-visible{outline:2px solid #edcf94;outline-offset:3px}
 .pending-work-totals{font-size:12px!important}.pending-work-totals button{border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:8px 0;min-height:36px}
-#summary-cgl-button,#summary-missing-button,#summary-boxes-button,#summary-cancel-button,#summary-not-found-button{border:0;background:none;color:#f5d392;padding:0;font:inherit;text-align:left;cursor:pointer;display:grid;gap:4px;min-height:60px;width:100%;height:100%}
+#summary-cgl-button,#summary-remake-button,#summary-missing-button,#summary-boxes-button,#summary-cancel-button,#summary-not-found-button{border:0;background:none;color:#f5d392;padding:0;font:inherit;text-align:left;cursor:pointer;display:grid;gap:4px;min-height:60px;width:100%;height:100%}
 #summary-missing-button,#summary-boxes-button{color:#f4b6a7}
-#summary-boxes-button[aria-pressed=true]{box-shadow:inset 0 -2px #f4b6a7}
+#summary-remake-button[aria-pressed=true],#summary-boxes-button[aria-pressed=true]{box-shadow:inset 0 -2px #f4b6a7}
 .line-box-found{color:#b3e7d0;border-color:#75cda660;background:#75cda611}
 #summary-cancel-button{color:#ffd2a5}#summary-cancel-button[aria-pressed=true]{box-shadow:inset 0 -2px #efbc88}
 .summary-strip .summary-pending-cancel-card{border-color:#e5ad7355;background:linear-gradient(180deg,#bd713418,#bd713408),var(--panel)}
-#summary-boxes-button:focus-visible,#summary-cancel-button:focus-visible,#summary-not-found-button:focus-visible{outline:2px solid #edcf94;outline-offset:4px;border-radius:4px}
+#summary-remake-button:focus-visible,#summary-boxes-button:focus-visible,#summary-cancel-button:focus-visible,#summary-not-found-button:focus-visible{outline:2px solid #edcf94;outline-offset:4px;border-radius:4px}
 #summary-not-found-button{color:#ffb9bd}#summary-not-found-button[aria-pressed=true]{box-shadow:inset 0 -2px #ffb9bd}
 .summary-strip .summary-not-found-card{border-color:#e58a9355;background:linear-gradient(180deg,#bd455418,#bd455408),var(--panel)}
 .phone-cancel-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:62px;border:1px solid #e5ad7360;border-radius:16px;padding:13px 16px;background:#bd713412;color:#ffd2a5;text-align:left;font:700 14px Manrope,sans-serif;cursor:pointer}
@@ -49,6 +49,13 @@
 .phone-not-found-summary{border-color:#e58a9360;background:#bd455412;color:#ffb9bd}.phone-not-found-summary[aria-pressed=true]{background:#bd455429;border-color:#ffb9bd;box-shadow:inset 0 -2px #ffb9bd}
 .pending-work-dialog{width:min(620px,calc(100vw - 28px));max-height:calc(100dvh - 32px);overflow:auto;box-sizing:border-box;border:1px solid #c5b37d70;border-radius:22px;background:#17221b;color:#f1efdf;padding:24px;box-shadow:0 22px 100px #0008}
 .pending-work-dialog::backdrop{background:#000a;backdrop-filter:blur(3px)}
+#cgl-remake-dialog{width:min(440px,calc(100vw - 28px));overflow-wrap:anywhere}
+#cgl-remake-dialog>button{display:block;width:100%;margin-top:10px}
+#cgl-remake-dialog form button{margin-top:10px}
+#cgl-remake-status{color:#ffc2ae;margin-bottom:0}
+#cgl-remake-status:empty{display:none}
+.remake-reason{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;max-width:100%;color:#ffe0a3}
+.buyer-line-watch-actions .remake-reason{flex:1 0 100%;font-size:13px}
 .pending-work-dialog header{display:flex;justify-content:space-between;gap:16px;align-items:start}.pending-work-dialog h2{margin:6px 0;font-size:24px;color:#f1efdf}.pending-work-dialog header small{font-size:10px;letter-spacing:1.5px;color:#edcf94}
 .pending-work-dialog button{font:inherit;min-height:44px;border:1px solid #bfbb9955;border-radius:10px;background:#ffffff08;color:#eacf99;padding:10px 15px;cursor:pointer}
 .pending-work-dialog button.primary-btn{background:#eacf99;color:#252419;font-weight:700}.pending-work-dialog button:disabled{opacity:.5;cursor:wait}

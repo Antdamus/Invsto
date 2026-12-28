@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <link rel="stylesheet" href="pending-orders.css?v=20261030-phone-tracking" />
   <link rel="stylesheet" href="ebay-auto-sync.css?v=20261025" />
-  <link rel="stylesheet" href="pending-work-queue.css?v=20261227-boxes-omega" />
+  <link rel="stylesheet" href="pending-work-queue.css?v=20261227-cgl-remake" />
   <link rel="stylesheet" href="extension-updates.css?v=20261003" />
   <script src="extension-updates.js?v=20261117-signed-firefox" defer></script>
   <link rel="stylesheet" href="bag-order-links.css?v=20260930" />
@@ -229,6 +229,7 @@
             <button type="button" data-order-due-filter="today" aria-pressed="false"><strong data-phone-count="today">—</strong><span>Today</span></button>
             <button type="button" data-order-due-filter="tomorrow" aria-pressed="false"><strong data-phone-count="tomorrow">—</strong><span>Tomorrow</span></button>
           </div>
+          <button type="button" id="phone-summary-remake-button" class="phone-cancel-summary" aria-pressed="false"><span>CGL remake <small>View items and reasons</small></span><strong id="phone-summary-cgl-remake">…</strong></button>
           <button type="button" id="phone-summary-boxes-button" class="phone-cancel-summary" aria-pressed="false"><span>Missing boxes <small>View items waiting for a box</small></span><strong id="phone-summary-missing-boxes">…</strong></button>
           <button type="button" id="phone-summary-cancel-button" class="phone-cancel-summary" aria-pressed="false"><span>Pending to cancel <small>View marked orders</small></span><strong id="phone-summary-pending-cancel">…</strong></button>
           <button type="button" id="phone-summary-not-found-button" class="phone-cancel-summary phone-not-found-summary" aria-pressed="false"><span>Not found <small>Item lines · View all marked items</small></span><strong id="phone-summary-not-found">…</strong></button>
@@ -335,6 +336,7 @@
         </div>
         <p class="summary-money-disclaimer">Item sales and shipping collected cover open item lines, before fees and excluding tax. Missing fees use an estimate of 5.5% + $0.30 per order on the known checkout amount, replaced by actual eBay fees when available. Combined after-fee amounts deduct marketplace fees only; shipping labels, refunds and item costs are not deducted. Due cards include whole buyer groups and can overlap.</p>
         <div><button type="button" id="summary-cgl-button"><span>Pending CGL</span><strong id="summary-pending-cgl">…</strong><small>Watch item lines · View waiting</small></button></div>
+        <div><button type="button" id="summary-remake-button" aria-pressed="false"><span>CGL remake</span><strong id="summary-cgl-remake">…</strong><small>View items and reasons</small></button></div>
         <div><button type="button" id="summary-missing-button"><span>Missing watches</span><strong id="summary-missing-watches">…</strong><small>Watch item lines · View waiting</small></button></div>
         <div><button type="button" id="summary-boxes-button" aria-pressed="false"><span>Missing boxes</span><strong id="summary-missing-boxes">…</strong><small>Item lines · View waiting</small></button></div>
         <div class="summary-pending-cancel-card"><button type="button" id="summary-cancel-button" aria-pressed="false"><span>Pending to cancel</span><strong id="summary-pending-cancel">…</strong><small>Item lines · View marked orders</small></button></div>
@@ -516,6 +518,7 @@
                 <button type="button" data-work-view="all" aria-pressed="false">All <span data-work-count>…</span></button>
                 <div class="pending-watch-filters">
                   <button type="button" id="pending-work-cgl" aria-pressed="false">Pending CGL <span>…</span></button>
+                  <button type="button" id="pending-work-remake" aria-pressed="false">CGL remake <span>…</span></button>
                   <button type="button" id="pending-work-missing" aria-pressed="false">Missing watches <span>…</span></button>
                   <button type="button" id="pending-work-boxes" aria-pressed="false">Missing boxes <span>…</span></button>
                   <button type="button" id="pending-work-cancel" aria-pressed="false">Pending to cancel <span>…</span></button>
@@ -1517,6 +1520,22 @@
     </div>
   </div>
   <script src="pending-order-chats.js?v=20261009"></script>
+  <dialog id="cgl-remake-dialog" class="pending-work-dialog" aria-labelledby="cgl-remake-title">
+    <header>
+      <div><small>PENDING ORDERS</small><h2 id="cgl-remake-title">CGL remake</h2></div>
+      <button type="button" id="cgl-remake-close" aria-label="Close CGL remake">×</button>
+    </header>
+    <p id="cgl-remake-item"></p>
+    <p class="pending-work-hint">Choose a reason to put this item in Waiting.</p>
+    <button type="button" id="cgl-remake-bracelet" class="primary-btn">Bracelet changed during show</button>
+    <button type="button" id="cgl-remake-other" aria-expanded="false" aria-controls="cgl-remake-form">Other</button>
+    <form id="cgl-remake-form" hidden>
+      <label for="cgl-remake-reason">Why does the certificate need to be remade?</label>
+      <textarea id="cgl-remake-reason" rows="3" maxlength="1992" required></textarea>
+      <button class="primary-btn" type="submit">Save remake request</button>
+    </form>
+    <p id="cgl-remake-status" role="status" aria-live="polite"></p>
+  </dialog>
   <dialog id="watch-brand-picker" aria-labelledby="watch-brand-title">
     <form method="dialog"><div class="watch-picker-head"><span>WATCH CLASSIFICATION</span><button type="submit" aria-label="Close brand picker">×</button></div>
       <h2 id="watch-brand-title">Choose a watch brand</h2><p data-watch-item></p>
@@ -1529,7 +1548,7 @@
     </form>
   </dialog>
   <script src="pending-watch-flags.js?v=20261227-boxes-omega"></script>
-  <script src="pending-work-queue.js?v=20261227-boxes-omega"></script>
+  <script src="pending-work-queue.js?v=20261227-cgl-remake"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="buyer-promise-checkout.js?v=20261013-photos"></script>
   <script src="partial-refund-facts.js?v=20261105-durable-approval"></script>
@@ -1544,7 +1563,7 @@
   <script src="bulk-order-cancellation.js?v=20261203"></script>
   <script src="pending-payment-report.js?v=20261219-review"></script>
   <script src="pending-payment.js?v=20261219-replays"></script>
-  <script src="pending-orders.js?v=20261227-boxes-omega"></script>
+  <script src="pending-orders.js?v=20261227-cgl-remake"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>
