@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <link rel="stylesheet" href="pending-orders.css?v=20261030-phone-tracking" />
   <link rel="stylesheet" href="ebay-auto-sync.css?v=20261025" />
-  <link rel="stylesheet" href="pending-work-queue.css?v=20261228-cgl-watch" />
+  <link rel="stylesheet" href="pending-work-queue.css?v=20261228-cgl-search" />
   <link rel="stylesheet" href="extension-updates.css?v=20261003" />
   <script src="extension-updates.js?v=20261117-signed-firefox" defer></script>
   <link rel="stylesheet" href="bag-order-links.css?v=20260930" />
@@ -422,7 +422,7 @@
                   aria-describedby="pending-tracking-search-help"
                 />
               </div>
-              <p id="pending-tracking-search-help" class="tracking-search-help">Use a buyer, title, order number or the last 6+ tracking digits.</p>
+              <p id="pending-tracking-search-help" class="tracking-search-help">Search by buyer, title, order number, pending CGL model or serial, or the last 6+ tracking digits.</p>
             </section>
             <section class="bag-scan-bar" aria-label="Find an order by scanning its bag">
               <label class="lookup-label" for="pending-bag-scan">Find an auction bag</label>
@@ -518,13 +518,21 @@
                 <button type="button" data-work-view="waiting" aria-pressed="false">Waiting <span data-work-count>…</span></button>
                 <button type="button" data-work-view="all" aria-pressed="false">All <span data-work-count>…</span></button>
                 <div class="pending-watch-filters">
-                  <button type="button" id="pending-work-cgl" aria-pressed="false">Pending CGL <span>…</span></button>
+                  <button type="button" id="pending-work-cgl" aria-pressed="false" aria-controls="pending-cgl-lookup">Pending CGL <span>…</span></button>
                   <button type="button" id="pending-work-remake" aria-pressed="false">CGL remake <span>…</span></button>
                   <button type="button" id="pending-work-missing" aria-pressed="false">Missing watches <span>…</span></button>
                   <button type="button" id="pending-work-boxes" aria-pressed="false">Missing boxes <span>…</span></button>
                   <button type="button" id="pending-work-cancel" aria-pressed="false">Pending to cancel <span>…</span></button>
                   <button type="button" id="pending-work-not-found" aria-pressed="false">Item not found <span>…</span></button>
                 </div>
+              </div>
+              <div id="pending-cgl-lookup" hidden>
+                <label for="pending-cgl-search">Find a pending CGL</label>
+                <div>
+                  <input id="pending-cgl-search" type="search" placeholder="Model or serial number" aria-describedby="pending-cgl-results" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+                  <button id="pending-cgl-clear" type="button" hidden>Clear</button>
+                </div>
+                <p id="pending-cgl-results" role="status"></p>
               </div>
               <div class="pending-report-actions">
                 <button type="button" id="pending-work-show-all" class="secondary-btn" aria-pressed="false" hidden>Show all buyer order lines</button>
@@ -1569,7 +1577,7 @@
     </form>
   </dialog>
   <script src="pending-watch-flags.js?v=20261227-boxes-omega"></script>
-  <script src="pending-work-queue.js?v=20261228-cgl-watch"></script>
+  <script src="pending-work-queue.js?v=20261228-cgl-search"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="buyer-promise-checkout.js?v=20261013-photos"></script>
   <script src="partial-refund-facts.js?v=20261105-durable-approval"></script>
@@ -1584,7 +1592,7 @@
   <script src="bulk-order-cancellation.js?v=20261203"></script>
   <script src="pending-payment-report.js?v=20261219-review"></script>
   <script src="pending-payment.js?v=20261219-replays"></script>
-  <script src="pending-orders.js?v=20261227-tracking"></script>
+  <script src="pending-orders.js?v=20261228-cgl-search"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261219-payment"></script>
   <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>

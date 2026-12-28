@@ -32,6 +32,13 @@ to the watch. Confirmation is available in Pending Orders, Packaging and History
 A wrong/voided certificate reopens its requirement. Removing a requirement needs
 a correction reason; removing Watch cannot silently erase an existing requirement.
 
+Select **Pending CGL** and use **Find a pending CGL** to search the saved model
+or serial number. Partial numbers work. Capitalization, spaces and punctuation
+are ignored. Matches are highlighted and the other items for the same buyer
+stay visible. **Clear** restores the full filtered list. **Find an order** also
+matches these numbers alongside normal order and tracking searches. Only active
+requests with a saved number can be found by number.
+
 **Watch → Watch missing** creates a separate hold for that item. The missing-watch
 filter and summary count watch item lines and keep the entire buyer package together.
 **Mark watch found** requires staff to confirm they located and checked the watch;

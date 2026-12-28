@@ -46,6 +46,33 @@ test('CGL is line-specific, HTML is escaped, ordinary customer tasks do not manu
  assert.doesNotMatch(f.api.line(f.rows[1]),/WSSA0061/);
  await f.load([blocker({reason:'<script>bad</script>'})]);assert.ok(!f.api.summary({key:'buyer'}).includes('<script>'));
 });
+test('CGL lookup matches only active identifiers, separates values and keeps matching buyer bundles',async()=>{
+ const f=fixture();
+ const box=f.elements['pending-cgl-lookup']={},input=f.elements['pending-cgl-search']={value:''};
+ const status=f.elements['pending-cgl-results']={};f.elements['pending-cgl-clear']={};
+ const watch=(line,reason,extra={})=>blocker({id:line,kind:'cgl',line_ids:[line],reason,task_id:null,...extra});
+ const first=watch('a','Pending CGL · Model number 001-WSSA/61 · Serial number J 85794 7202');
+ const other=watch('c','Pending CGL · Serial number j-857947202',{buyer_key:'other'});
+ const list=async entries=>{await f.load(entries);return Array.from(f.api.filter(f.rows),r=>r.id);};
+ const search=value=>{input.value=value;return Array.from(f.api.filter(f.rows),r=>r.id);};
+ await list([first,watch('b','Pending CGL certificate'),other]);
+ assert.equal(box.hidden,true);
+ f.click({},'pending-work-cgl');assert.equal(box.hidden,false);
+ assert.deepEqual(search('   001wSsA 61 '),['a','b']);
+ assert.match(status.textContent,/1 matching watch · 1 buyer/);
+ assert.match(f.api.line(f.rows[0]),/<mark class="pending-cgl-reference">/);
+ assert.doesNotMatch(f.api.line(f.rows[1]),/<mark/);
+ assert.deepEqual(search('7202'),['a','b','c']);
+ assert.match(status.textContent,/2 matching watches · 2 buyers/);
+ for(const term of ['model','serial','number','61j','--','00000'])assert.deepEqual(search(term),[]);
+ assert.match(f.api.emptyMessage(),/No pending CGLs match/);
+ assert.deepEqual(search('J85-794'),['a','b','c']);
+ assert.deepEqual(await list([{...first,active:false},other]),['c']);
+ assert.deepEqual(await list([first,{...other,kind:'cgl_remake'}]),['a','b']);
+ f.click({},'pending-work-cgl');assert.equal(box.hidden,true);assert.equal(input.value,'');
+ assert.deepEqual(f.counts(),{ready:'0',waiting:'2',all:'2'});
+});
+
 test('a failed read does not classify orders as ready and a late read cannot erase a newer hold',async()=>{
  const f=fixture();await f.load();
  const earlier=f.api.load(f.rows,{paint:false});const later=f.api.load(f.rows,{paint:false});

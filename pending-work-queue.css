@@ -17,6 +17,14 @@
 .pending-work-filters span{display:inline-block;margin-left:6px;font-weight:750}
 .pending-watch-filters{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
 #pending-work-cgl{color:#f3d492}#pending-work-cgl[aria-pressed=true]{color:#252419}
+#pending-cgl-lookup{margin-top:12px;border-top:1px solid #b2bba430;padding-top:12px}
+#pending-cgl-lookup label{display:block;margin:0 0 6px;font-size:14px;font-weight:700;color:#f6f2e8}
+#pending-cgl-lookup>div{display:flex;gap:8px}
+#pending-cgl-search{flex:1;min-width:0;box-sizing:border-box;min-height:44px;border:1px solid #66685a;border-radius:10px;background:#151916;color:#fff9eb;font:inherit;font-size:16px;padding:10px 12px}
+#pending-cgl-clear{min-height:44px;border:1px solid #e9d09940;border-radius:10px;padding:8px 12px;background:#e9d09908;color:#f3d492;cursor:pointer;font:inherit;font-size:14px}
+#pending-cgl-lookup :focus-visible{outline:2px solid #edcf94;outline-offset:2px}
+#pending-cgl-results{margin:6px 0 0;color:#bfc8bd;font-size:13px;line-height:1.45}
+mark.pending-cgl-reference{padding:2px 5px;border-radius:4px;background:#f1d39b;color:#252419;font-weight:700}
 #pending-work-boxes,#pending-work-missing,.missing-watch-badge{color:#f4b6a7!important}
 #pending-work-boxes[aria-pressed=true],#pending-work-missing[aria-pressed=true]{background:#f2b5a6;color:#32201c!important;border-color:#f2b5a6}
 #pending-work-status{font-size:12px;color:#acb8ad;margin:5px 0 16px;line-height:1.5}

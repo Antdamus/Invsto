@@ -3480,7 +3480,9 @@ function clearOrderCreatedDateFilter({ apply = true } = {}) {
 
 function expandSearchMatchesToBuyerBundles(lines = [], term = "") {
   if (!term) return lines;
+  const cglLines = window.OGPendingWork?.matchingCglLines?.(term);
   return filterBuyerBundles(lines, line => (line.searchText || "").includes(term)
+    || cglLines?.has(line.id)
     || window.OGPendingShipments?.matchesTracking(line, term));
 }
 
