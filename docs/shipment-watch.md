@@ -101,6 +101,14 @@ In **Shipment & funds report**, expand either amount under **Carrier accepted ·
 
 The report requires a carrier history check at or after the 24-hour cutoff and within the past 12 hours. **Needs tracking check** keeps unconfirmed delays outside the stalled total. Deploy `20261226212000_shipment_funds_movement.sql` before the report assets to include both timestamps in the admin worklist.
 
+**Not stalled** includes orders whose accepted, undelivered labels all have an acceptance or movement scan within 24 hours. **Total excluding confirmed stalls** also includes orders awaiting a tracking check. The chart starts with recent scans. Select **Include orders needing a tracking check** to include the second group.
+
+**Deliveries** shows orders and net item value by the last expected package. A carrier date requires a successful ETA check within 24 hours on every outstanding package. If any date is missing, the optional eBay fallback uses the end of the saved delivery window or the latest known package date, whichever is later. Past dates and missing estimates stay outside the upcoming total. Select a date to inspect orders and the cumulative total through that date.
+
+**Funds release** uses verified held dollars checked within 24 hours. It prefers eBay’s saved expected release date for open holds. Otherwise the planning estimate for an eBay sale is two calendar days after expected delivery, including weekends. Orders awaiting authentication require an explicit release estimate. Actual availability and bank deposits can differ. The verified delivery and 48-hour follow-up rules remain unchanged.
+
+Deploy `20261228184000_shipment_carrier_eta.sql` and `20261228185000_shipment_delivery_estimates.sql` before updating the `shipment-watch` worker and report. The worker saves Shippo’s current `eta` during normal checks. A new poll can revise or withdraw it, even when the last scan time is unchanged. Replaying an older webhook does not restore a withdrawn date.
+
 Expand **View orders** to see elapsed time since the last movement scan for each confirmed delay. Durations use the report snapshot and count full elapsed minutes, including weekends. The scan time and the latest carrier history check appear separately in Eastern time. The visible report updates each minute. A new movement scan resets the clock.
 
 Each order shows its Invsto status alongside the elapsed time or beneath the tracking number. **Open** means at least one item remains in Pending Orders. **Closed** means the queue check confirmed that no items remain pending. **Unverified** means the check was incomplete. Delivery and payment status are tracked separately.

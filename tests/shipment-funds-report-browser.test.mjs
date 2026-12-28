@@ -198,6 +198,73 @@ for(const width of [375,1366])test(`shipping handoff separates packing, pickup a
  await expect(page.locator('#report-account .account-amount')).toHaveText('$45.00');
  assert.deepEqual(errors,[]);
 });
+for(const width of [320,390,1366])test(`carrier forecasts show dated orders, switch to held dollars and keep selection after refresh at ${width}px`,async t=>{
+ const context=await browser.newContext({viewport:{width,height:980}});t.after(()=>context.close());
+ await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());
+ const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.install({time:new Date('2026-12-28T18:59Z')});
+ await page.clock.pauseAt(new Date('2026-12-28T19:00Z'));
+ await page.addInitScript(()=>{
+   const ids=Array.from({length:18},(_,i)=>String(i));
+   const checked='2026-12-28T18:50Z';
+   const order=id=>({platform:'ebay',order_id:id,order_number:'order-'+id,delivery_windows:id==='13'?null:[['2026-12-29','2027-01-04']],
+     release_estimates:id==='1'?['2027-01-02T12:00Z']:null});
+   window.rpc=async(name,args)=>{
+     if(name==='shipment_funds_account')return {data:null};
+     if(name==='shipment_funds_worklist')return {data:{settings:{can_finance:true},orders:ids.map(order),packing:[],
+       packages:ids.map((id,i)=>({id,carrier:'usps',tracking_number:'USPS-'+id,orders:['ebay:'+id],state:'moving',
+         accepted_at:'2026-12-25T12:00Z',last_checked_at:checked,movement_checked_at:i===15?null:checked,
+         last_movement_at:i===16?'2026-12-25T12:00Z':i>=15?'2026-12-26T12:00Z':checked,
+         estimated_delivery_date:window.revised&&i===1?'2027-01-03':i<2?'2026-12-28':i<7?'2026-12-29':i<10?'2026-12-30':i===10?'2027-01-04':i===14?'2026-12-22':null,
+         eta_checked_at:checked})),
+       queue:ids.map(id=>({...order(id),package_id:id,is_open:id==='16'}))}};
+     if(name==='shipment_watch_financials')return {data:args._orders.map(o=>({...o,key:'ebay:'+o.order_id,currency:'USD',
+       sales_complete:true,net_sales:1200,payment:{fund:'held',held:870,checked}}))};
+     if(name==='shipment_funds_followup')return {data:args._orders.map(o=>({key:'ebay:'+o.order_id,issues_checked_at:checked}))};
+     throw Error(name);
+   };
+ });
+ await page.route(origin+'/initSupabase.js',r=>r.fulfill({contentType:'text/javascript',
+   body:'window.supabaseClient={rpc:window.rpc,auth:{getSession:async()=>({data:{session:{}}}),onAuthStateChange:()=>{}}};'}));
+ await page.goto(origin+'/shipment-funds-report.html#carrier-scans');
+ const card=page.locator('#carrier-scans'),graph=card.locator('#transit-forecast');
+ await expect(card.locator(':scope > .movement-summary .movement-recent')).toContainText('15 orders');
+ await expect(card.locator(':scope > .movement-summary .movement-outsideStalled')).toContainText('$19,200.00');
+ await expect(graph.locator('.forecast-total')).toHaveText('13 orders · $15,600.00');
+ await expect(graph.locator('.forecast-key')).toContainText('Carrier ETA · 11');
+ await expect(graph.locator('time')).toHaveText(['Today','Tue, Dec 29','Wed, Dec 30','Mon, Jan 4']);
+ await expect(graph.locator('.undated summary b')).toHaveText(['$1,200.00','$1,200.00']);
+ await expect(graph.locator('[data-queue=delivery-2027-01-04] i').first()).toHaveAttribute('style','width:20%');
+ await expect(graph.locator('[data-queue=delivery-2027-01-04] i').last()).toHaveAttribute('style','width:40%');
+ await mkdir(new URL('../outputs/shipment-funds-report/',import.meta.url),{recursive:true});
+ const shot=name=>card.screenshot({path:new URL(`../outputs/shipment-funds-report/${name}-${width}.png`,import.meta.url).pathname.replace(/^\/(\w:)/,'$1')});
+ await shot('forecast');
+ await graph.locator('[data-option=fallback]').uncheck();
+ await expect(graph.locator('.forecast-total')).toHaveText('11 orders · $13,200.00');
+ await graph.locator('[data-option=fallback]').check();
+ await graph.locator('[data-option=includeChecks]').check();
+ await expect(graph.locator('.forecast-total')).toHaveText('14 orders · $16,800.00');
+ await graph.getByRole('button',{name:'Funds release'}).click();
+ await expect(graph.locator('.forecast-total')).toHaveText('14 orders · $12,180.00');
+ await expect(graph.locator('.forecast-key')).toContainText('eBay estimate · 1');
+ const dec=graph.locator('[data-queue=release-2026-12-31]');
+ await dec.locator('summary').click();
+ await expect(dec.locator('li')).toHaveCount(5);
+ await expect(dec.locator('p')).toContainText('6 orders · $5,220.00');
+ await expect(dec.locator('li').first()).toContainText('Projected release · Thu, Dec 31');
+ await expect(dec.locator('li b').first()).toHaveText('$870.00 held');
+ await expect(graph.locator('h3')).toContainText('Includes tracking checks');
+ await expect(dec.locator('li a').first()).toHaveAttribute('href',/ebay-order-history/);
+ await page.evaluate(()=>window.revised=true);await page.clock.fastForward(60000);
+ await expect(graph.locator('[data-option=includeChecks]')).toBeChecked();
+ await expect(graph.getByRole('button',{name:'Funds release'})).toHaveAttribute('aria-pressed','true');
+ await expect(dec.locator('.scan-orders')).toBeVisible();
+ await expect(graph.locator('[data-queue=release-2027-01-02] li')).toContainText('Carrier ETA · Sun, Jan 3');
+ await dec.locator('summary').click();
+ await shot('projected');
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ assert.deepEqual(errors,[]);
+});
 for(const width of [375,1366])test(`first-scan delays lead the list, pending checks stay separate and new movement clears the alert at ${width}px`,async t=>{
  const context=await browser.newContext({viewport:{width,height:950}});t.after(()=>context.close());
  await context.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():r.abort());

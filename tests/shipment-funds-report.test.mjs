@@ -1,9 +1,70 @@
 import { test } from 'node:test';
+import { transitForecast } from '../shipment-funds-forecast.mjs';
 import assert from 'node:assert/strict';
 import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from '../shipment-funds-report.mjs';
 const now = Date.parse('2026-12-04T02:00:00Z');
 const rec = (sales, held, extra = {}) => ({currency:'USD',net_sales:sales,sales_complete:true,payment:{fund:'held',held,credit:held,checked:'2026-12-04T01:00:00Z',source:'Finances API'},followup:{issues_checked_at:'2026-12-04T01:00:00Z',exclusions:[],hold_memos:[]},...extra});
 const pkg = (id, orders, extra = {}) => ({id,orders,state:'moving',accepted_at:'2026-12-01T12:00:00Z',...extra});
+test('non-stalled totals reconcile split and shared labels, checks and both stall types',()=>{
+ const ids=['shared','split','delivered','old','check','pickup','late','problem','awaiting','undated','incomplete'];
+ const orders=ids.map(id=>({platform:'ebay',order_id:id,order_number:'order-'+id,
+   queueState:id==='shared'?'open':'closed',
+   delivery_windows:['undated','incomplete'].includes(id)?null:[['2026-12-06','2026-12-08']]}));
+ const records=new Map(ids.map(id=>['ebay:'+id,rec(100.01,70.12)]));
+ records.set('ebay:problem',rec(200,150,{refunded:20}));
+ const recent=(id,keys,eta,extra={})=>pkg(id,keys.map(k=>'ebay:'+k),{accepted_at:'2026-12-03T17:00:00Z',
+    estimated_delivery_date:eta,eta_checked_at:'2026-12-04T01:55:00Z',...extra});
+ const old={accepted_at:'2026-12-01T12:00:00Z',last_movement_at:'2026-12-02T01:00:00Z',movement_checked_at:'2026-12-04T01:55:00Z'};
+ const r=buildShipmentFundsReport([
+   recent('shared',['shared','shared','split','late','problem'],'2026-12-04'),
+   recent('other',['split'],'2026-12-06'),recent('done',['split','delivered'],'2026-12-10',{delivered_at:'2026-12-04T01:00Z'}),
+   recent('old',['old'],'2026-12-02'),recent('undated',['undated'],'2026-02-30'),
+   recent('part1',['incomplete'],'2026-12-04'),recent('part2',['incomplete'],null),
+   recent('check',['check'],'2026-12-07',{...old,movement_checked_at:null}),
+   recent('pickup',['pickup'],'2026-12-05',{...old,last_movement_at:old.accepted_at}),
+   recent('late',['late'],'2026-12-05',old),
+   recent('wait',['awaiting'],'2026-12-06',{state:'awaiting',accepted_at:null}),
+ ],orders,records,now);
+ const {recent:active,total,verify,outsideStalled}=r.inTransit.movement;
+ assert.deepEqual([active.orders,active.itemValue,total.orders,total.itemValue,verify.orders,verify.itemValue],[5,500.05,2,200.02,1,100.01]);
+ assert.deepEqual([outsideStalled.orders,outsideStalled.itemValue,r.inTransit.itemValue],[6,600.06,800.08]);
+ assert.equal(r.scanQueue.open.movement.recent.orders,1);
+ assert.equal(r.scanQueue.closed.movement.recent.orders,4);
+ const f=transitForecast(r.inTransit,r.generatedAt);
+ assert.deepEqual(f.groups.map(g=>[g.key,g.items.length,g.cents]),[['2026-12-04',1,10001],['2026-12-06',1,10001],['past',1,10001],['unknown',2,20002]]);
+ assert.equal(f.groups[1].running,20002);
+ assert.deepEqual(f.counts,{carrier:2,ebay:0,release:0});
+ assert.equal(transitForecast(r.inTransit,r.generatedAt,{includeChecks:true}).dated,3);
+ assert.equal(r.waitingHeld.orders,1,'only the delivered order starts the 48-hour clock');
+ assert.equal(r.overdueHeld.orders,0);
+});
+
+test('prefer fresh carrier dates, keep unknown amounts partial and use only current held dollars in projections',()=>{
+ const ids=['a','b','c','d','e','f','g','h'];
+ const orders=ids.map(id=>({platform:'ebay',order_id:id,order_number:id,delivery_windows:[[null,'2026-12-05T08:00:00Z'],['2026-12-04','2026-12-06']],
+   release_estimates:id==='b'?['2026-12-05T02:00:00Z']:null}));
+ const records=new Map(ids.map(id=>['ebay:'+id,rec(99,15.12)]));
+ records.set('ebay:c',rec(99,0,{payment:{fund:'available'}}));
+ records.set('ebay:d',rec(99,50,{payment:{fund:'held',held:50,checked:'2026-12-01T01:00Z'}}));
+ records.set('ebay:e',rec(99,null));
+ records.set('ebay:f',rec(null,7.05,{sales_complete:false}));
+ const packages=ids.map(id=>pkg(id,['ebay:'+id],{accepted_at:'2026-12-03T12:00Z',
+   estimated_delivery_date:id==='b'?null:id==='g'?'2026-12-02':id==='a'?'2026-12-31':'2026-12-03',
+   eta_checked_at:id==='f'?'2026-12-01T09:00Z':'2026-12-04T01:00Z',check_failed:id==='d'}));
+ const r=buildShipmentFundsReport(packages,orders,records,now);
+ const calc=options=>transitForecast(r.inTransit,r.generatedAt,options);
+ const delivery=calc();
+ assert.equal(delivery.today,'2026-12-03');
+ assert.deepEqual([delivery.dated,delivery.cents,delivery.unknown,delivery.counts.carrier,delivery.counts.ebay],[7,59400,1,4,3]);
+ assert.equal(calc({fallback:false}).dated,4);
+ const release=calc({releases:true});
+ assert.deepEqual([release.excluded,release.dated,release.cents,release.peak],[3,4,5241,1512]);
+ assert.deepEqual(release.groups.map(g=>[g.key,g.cents]),[['2026-12-04',1512],['2026-12-05',1512],['2026-12-08',705],['2027-01-02',1512],['unknown',1512]]);
+ assert.deepEqual(release.counts,{release:1,carrier:2,ebay:1});
+ assert.equal(calc({releases:true,fallback:false}).dated,3);
+ assert.equal(r.rows.find(o=>o.order_id==='h').followupDueAt,'');
+});
+
 test('tracking sort keeps numeric IDs intact, sorts by descending cents, and keeps unverified amounts last',()=>{
   const rows = [
     ['T10',500,'d'],['T2',null,'e'],['T2',200,'b'],['T2',200,'a'],['T10',50,'c'],

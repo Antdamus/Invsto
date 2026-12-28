@@ -1,3 +1,4 @@
+import { orderEstimates } from './shipment-funds-forecast.mjs?v=20261228-carrier-forecast';
 import { ebayShipping, ebayOrderLink } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { funds, known } from './shipment-watch-money.mjs?v=20261128-finance';
 import { deliveryWindow, verifiedTime } from './shipment-delivery-window.mjs?v=20261218-48h';
@@ -163,6 +164,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
       inTransit: stage === 'accepted',
       scanTracking: scanned.map(p => p.tracking_number).filter(Boolean).join(' / '),
       movement, movementChecks,
+      estimates:stage === 'accepted' ? orderEstimates(open,identities.get(key),now) : null,
       queueState: identities.get(key)?.queueState || (stage === 'accepted' ? 'unknown' : null),
       splitDelivery: open.length > 0 && linked.some(delivered),
       ...sale, buyer:followup?.buyer || identities.get(key)?.buyer || '', deliveredAt,
@@ -234,6 +236,8 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     const later = selected.filter(r => r.movement === 'later');
     return {total:group([...pickup,...later]),pickup:group(pickup),
       later:{...group(later),trackingGroups:stalledTrackingGroups(later)},
+      recent:group(selected.filter(r => !r.movement)),
+      outsideStalled:group(selected.filter(r => !r.movement || r.movement === 'verify')),
       verify:group(selected.filter(r => r.movement === 'verify'))};
   }
   const queueGroup = state => {
@@ -289,7 +293,7 @@ export function buildShipmentFundsReport(packages, orderRows, records, now = Dat
     generatedAt: new Date(now).toISOString(), rows, breakdown, carrierBreakdown, packing, packingGroups, handoff,
     shippingReview, deliveredLabels,
     acceptanceUnconfirmed: group(pendingAcceptance, regularPackages.filter(p => !accepted(p,now)).length),
-    inTransit: {...group(transit, regularPackages.filter(p => accepted(p,now)).length), movement:movementTotals(transit)},
+    inTransit: {...group(transit, regularPackages.filter(p => accepted(p,now)).length), movement:movementTotals(transit),rows:transit},
     scanQueue: {open:queueGroup('open'), closed:queueGroup('closed'), unknown:queueGroup('unknown'),
       deliveredOpen:{...group(deliveredOpen), rows:deliveredOpen}},
     undelivered: group(undelivered, regularPackages.length),

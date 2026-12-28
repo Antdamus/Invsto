@@ -1,5 +1,6 @@
 import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
-import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261226-stalled-groups';
+import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261228-carrier-forecast';
+import { transitForecast } from './shipment-funds-forecast.mjs?v=20261228-carrier-forecast';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
@@ -137,7 +138,8 @@ function movementSummary(groups, expanded, now) {
   return `<${tag} class="movement-summary">${line('pickup',movementLabels.pickup)}
     ${combined || line('later',movementLabels.later)}
     ${groups.total.orders ? line('total','Total stalled for 24h+') : ''}
-    ${groups.verify.orders ? line('verify',movementLabels.verify) : ''}</${tag}>`;
+    ${line('recent','Not stalled · scan within 24h')}
+    ${groups.verify.orders ? line('verify',movementLabels.verify) + line('outsideStalled','Total excluding confirmed stalls') : ''}</${tag}>`;
 }
 // Use the same snapshot as the 24-hour test, even on a weekend or a DST change.
 function movementAge(last, now) {
@@ -198,20 +200,87 @@ function scanPart(key, label, group, expanded, highlight, note, renderRow) {
 }
 const orderValue = r => r.sales === null ? 'Unverified' : money(r.sales/100);
 const destinations = {ebay:'eBay',tiktok:'TikTok',whatnot:'Whatnot'};
-function scanRow(r, now) {
+function scanRow(r, now, forecast) {
   const open = r.queueState === 'open';
   const href = open || r.queueState === 'closed' ? orderWorkspaceLink(r,open) : '';
   const id = escape(r.order_number);
   const inHeading = r.movement === 'later' && r.movementChecks.length === 1 && r.movementChecks[0].tracking === r.scanTracking;
   return `<li><div>${href ? `<a href="${escape(href)}" target="_blank" rel="noopener">${id} ↗</a>` : id}
-    <b>${orderValue(r)}</b></div>
+    <b>${forecast && outlook.releases ? money(forecast.cents/100) + ' held' : orderValue(r)}</b></div>
     <small>${escape(destinations[r.platform])}${r.buyer ? ' · '+escape(r.buyer) : ''}${r.sharedLabel ? ' · Shared label' : ''}</small>
     ${inHeading ? '' : `<small>${escape(r.scanTracking || 'Tracking unavailable')}</small>`}
-    ${movementNotes(r, now)}
+    ${forecast ? estimateNote(forecast) : ''}${movementNotes(r, now)}
     ${open && r.marketplaceDelivery ? '<small>Marketplace reports delivery</small>' : ''}
     ${open && (r.labelOnly || r.sharedLabel) ? '<small>Verify contents · no packing scan for this order on this label</small>' : ''}
     ${open && r.packingNote ? '<small class="report-warning">'+escape(r.packingNote)+'</small>' : ''}</li>`;
 }
+const outlook = {releases:false,includeChecks:false,fallback:true};
+const shortDay = new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'short',day:'numeric',weekday:'short'});
+const dayLabel = day => shortDay.format(Date.parse(day));
+const orderCount = n => n.toLocaleString('en-US') + (n === 1 ? ' order' : ' orders');
+const forecastValue = (cents, unknown, n) => unknown === n ? 'Unverified'
+  : money(cents / 100) + (unknown ? ' · partial' : '');
+
+function estimateNote(item) {
+  const {row,arrival,source,date} = item;
+  const {carrierDay,windowStart,windowEnd} = row.estimates;
+  let note = !arrival ? 'No usable delivery estimate' : carrierDay ? 'Carrier ETA · ' + dayLabel(arrival)
+    : 'eBay window · ' + (windowStart && windowStart !== windowEnd ? dayLabel(windowStart) + ' – ' : '') + dayLabel(windowEnd)
+      + (arrival > windowEnd ? ' · Last package ' + dayLabel(arrival) : '');
+  if (outlook.releases) note += '<br>' + (source === 'release' ? 'eBay release estimate · ' + dayLabel(date)
+    : date ? 'Projected release · ' + dayLabel(date) : 'Release timing unavailable');
+  return `<small class="forecast-note">${note}</small>`;
+}
+
+function forecastChart(result, expanded) {
+  const transit = result.inTransit, checks = transit.movement.verify.orders;
+  const snapshot = Date.parse(result.generatedAt);
+  const {releases,includeChecks,fallback} = outlook;
+  const {today,groups,counts,dated,cents,unknown,peak,excluded,missing} = transitForecast(transit,result.generatedAt,outlook);
+  const count = transit.movement.recent.orders + (includeChecks ? checks : 0);
+  const value = releases ? 'Held funds' : 'Net value';
+  const summary = dated ? `${orderCount(dated)} · ${forecastValue(cents,unknown,dated)}`
+    : !count ? 'No orders with a recent scan' : releases ? 'No upcoming releases to project' : 'No upcoming delivery dates';
+  const remaining = groups.reduce((total,g)=>total+(g.upcoming ? 0 : g.items.length),0);
+  let runningOrders = 0;
+  const bars = groups.map(g => {
+    const key = (releases ? 'release-' : 'delivery-') + g.key;
+    const label = g.key === 'unknown' ? 'No date' : g.key === 'past' ? 'Date passed'
+      : g.key === today ? 'Today' : dayLabel(g.key);
+    const count = g.items.length;
+    if (g.upcoming) runningOrders += count;
+    const split = g.upcoming ? `<span class="forecast-bar" aria-hidden="true">
+      <i style="width:${100*g.primary/peak}%"></i><i style="width:${100*(g.size-g.primary)/peak}%"></i></span>` : '<span></span>';
+    const cumulative = g.upcoming ? `<p>Through ${dayLabel(g.key)} · ${orderCount(runningOrders)} · ${forecastValue(g.running,g.partial,runningOrders)}</p>` : '';
+    return `<details class="forecast-day${g.upcoming ? '' : ' undated'}" data-queue="${key}"${expanded?.has(key) ? ' open' : ''}>
+      <summary class="forecast-line"><span>${g.upcoming ? `<time datetime="${g.key}" title="${g.key}">${label}</time>` : label}</span>
+        ${split}<span>${count}<span class="forecast-sr"> ${count === 1 ? 'order' : 'orders'}</span></span>
+        <b>${forecastValue(g.cents,g.unknown,count)}</b></summary>
+      <div class="scan-orders">${cumulative}<ul>${g.items.map(item=>scanRow(item.row,snapshot,item)).join('')}</ul></div>
+    </details>`;
+  }).join('');
+  return `<div class="forecast-switch" role="group" aria-label="Forecast view">
+    <button type="button" data-outlook="delivery" aria-pressed="${!releases}">Deliveries</button>
+    <button type="button" data-outlook="release" aria-pressed="${releases}">Funds release</button>
+  </div>
+  <h3>${releases ? 'Projected releases' : 'Expected deliveries'} · ${checks && includeChecks ? 'Includes tracking checks' : 'Not stalled'}</h3>
+  <p class="forecast-total" aria-live="polite">${summary}</p>
+  ${dated ? `<div class="forecast-key">
+    <span>${releases ? 'eBay estimate' : 'Carrier ETA'} · ${releases ? counts.release : counts.carrier}</span>
+    <span>${releases ? 'Delivery + 2 days' : 'eBay fallback'} · ${releases ? counts.carrier+counts.ebay : counts.ebay}</span>
+  </div>` : ''}
+  ${bars ? `<div class="forecast-line forecast-head"><span>${releases ? 'Release' : 'Delivery'}</span><span></span><span>Orders</span><span>${value}</span></div>
+    <div class="forecast-bars">${bars}</div>` : ''}
+  ${remaining ? `<small>${orderCount(remaining)} outside the upcoming total.</small>` : ''}
+  ${excluded ? `<small>${orderCount(excluded)} excluded without a current verified hold amount.</small>` : ''}
+  <div class="forecast-options">
+    ${checks ? `<label><input type="checkbox" data-option="includeChecks"${includeChecks ? ' checked' : ''}>Include ${orderCount(checks)} needing a tracking check</label>` : ''}
+    ${missing || !fallback ? `<label><input type="checkbox" data-option="fallback"${fallback ? ' checked' : ''}>Use eBay windows for missing carrier dates</label>` : ''}
+  </div>
+  <small>${releases ? 'Bars show held dollars. Without an eBay release estimate, we project two calendar days after delivery. Actual releases can change. Bank deposits follow separately.'
+    : 'Bars show orders by the last expected package. The eBay fallback uses the end of its delivery window.'}${bars ? ' Select a row for orders and running totals.' : ''}</small>`;
+}
+
 function scanSplit(groups, unavailable, expanded, now) {
   if (unavailable) return '<p class="report-warning">Pending Orders could not be checked. Reload the report to see the split and any delivered labels still open.</p>';
   const label = {open:'Still open in Pending Orders',closed:'Not open in Pending Orders',
@@ -329,6 +398,7 @@ function reviewPanel(groups,expanded) {
 function render(result, failed, automatic, queueUnavailable, packingAvailable) {
   const expanded = new Map(automatic ? [...$('report-summary').querySelectorAll('details[data-queue][open]')]
     .map(d => [d.dataset.queue,d.querySelector('.scan-orders').scrollTop]) : []);
+  const forecastScroll = automatic && $('transit-forecast')?.querySelector('.forecast-bars')?.scrollTop;
   const selection = automatic && $('waiting-holds')?.querySelector('.hold-timeline')?.dataset.selectedAt;
   const stageIds = {accepted:'carrier-scans', awaiting:'first-scan', unknown:'tracking-review'};
   const snapshot = Date.parse(result.generatedAt);
@@ -343,14 +413,15 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
     const amount = view ? money(g.heldAmount) + (known < g.orders ? ' · partial' : '') : itemValue(g);
     const id = view ? view+'-holds' : stageIds[g.stage];
     return `<article id="${id}" class="${view ? 'hold-card' : 'shipment-card'}">
-      <h2>${escape(title)}</h2><strong>${g.orders.toLocaleString()} ${g.orders === 1 ? 'order' : 'orders'}</strong>
+      ${g.stage === 'accepted' ? '<div class="scan-volume">' : ''}<h2>${escape(title)}</h2><strong>${g.orders.toLocaleString()} ${g.orders === 1 ? 'order' : 'orders'}</strong>
       <small>${g.packages.toLocaleString()} tracked ${g.packages === 1 ? 'package' : 'packages'}</small>
       <strong class="amount">${amount}</strong>
       <small>${view ? 'Confirmed held dollars' : 'Net item value'}${g.orders && (view || known < g.orders || g.stage === 'accepted') ? ` · ${known} of ${g.orders} ${g.orders === 1 ? 'amount' : 'amounts'} verified` : ''}</small>
       ${view ? `<button type="button" data-held-view="${view}">${action}</button>`
         : `<small>${g.heldOrders} ${g.heldOrders === 1 ? 'order has' : 'orders have'} held funds${g.unknownFunds ? ` · ${g.unknownFunds} with unverified payment status` : ''}</small>
-           ${g.stage === 'accepted' ? movementSummary(result.inTransit.movement, expanded, snapshot) +
-             '<small>“Scanned once” means no movement since carrier acceptance. The 24 hours include weekends. Stalled orders are already in the totals above.</small>' +
+           ${g.stage === 'accepted' ? '</div>' + movementSummary(result.inTransit.movement, expanded, snapshot) +
+             '<small class="movement-help">“Scanned once” means no movement since carrier acceptance. The 24 hours include weekends. Stalled orders are already in the totals above.</small>' +
+             `<section id="transit-forecast" aria-label="Delivery and funds forecast">${forecastChart(result,expanded)}</section>` +
              scanSplit(result.scanQueue, queueUnavailable, expanded, snapshot) : scanReview(g, expanded, snapshot)}`}
     </article>`;
   });
@@ -379,6 +450,8 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
   for (const d of $('report-summary').querySelectorAll('details[data-queue][open]')) {
     d.querySelector('.scan-orders').scrollTop = expanded.get(d.dataset.queue);
   }
+  const bars = $('transit-forecast').querySelector('.forecast-bars');
+  if (bars && forecastScroll) bars.scrollTop = forecastScroll;
   renderWaitingTimeline($('waiting-holds'), result, selection);
   $('report-jumps').hidden = false;
   const card = $('overdue-holds');
@@ -630,13 +703,27 @@ async function start() {
     page = 0;
     renderTable();
   }
+  function changeForecast(control) {
+    if (!report) return;
+    const {outlook:view,option} = control.dataset;
+    if (view) outlook.releases = view === 'release';
+    else outlook[option] = control.checked;
+    const host = $('transit-forecast');
+    host.innerHTML = forecastChart(report);
+    host.querySelector(view ? `[data-outlook="${view}"]` : `[data-option="${option}"]`)?.focus({preventScroll:true});
+  }
+  $('report-summary').addEventListener('change',event=>{
+    if (event.target.matches('#transit-forecast input[data-option]')) changeForecast(event.target);
+  });
   $('report-summary').addEventListener('click',event=>{
+    const forecastButton = event.target.closest('[data-outlook]');
+    if (forecastButton) return changeForecast(forecastButton);
     if (event.target.closest('#export-shipping-issues') && report) {
       downloadRows(report.shippingReview.flatMap(g=>g.rows),'shipment-orders-set-aside');
       return;
     }
     // Recheck on return from an order, even if the regular minute is not up.
-    if (event.target.closest('.scan-part a')) lastCheck = 0;
+    if (event.target.closest('.scan-part a, .forecast-day a')) lastCheck = 0;
     const button = event.target.closest('[data-held-view]');
     if (!button) return;
     selectView(button.dataset.heldView);
