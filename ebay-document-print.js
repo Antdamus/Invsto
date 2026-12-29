@@ -40,13 +40,15 @@
   async function prepare(value, name) {
     if (!value.length || value.length > window.shippingPdf.MAX_BYTES) throw new Error('Choose a complete PDF under 10 MB.');
     await window.shippingLabelPrint.assertComplete(value);
-    const {count} = await window.shippingPdf.inspect(value, {geometryOnly:true, checkAllSizes:true});
+    const prepared = await window.shippingPdf.prepareEbayDocuments(value);
+    const {count, fitted} = prepared;
     title = name;
-    bytes = value;
+    bytes = prepared.bytes;
     previewUrl = URL.createObjectURL(new Blob([bytes], {type:'application/pdf'}));
     preview.href = previewUrl;
     preview.hidden = picker.disabled = false;
-    status.textContent = title + ' · ' + count + (count === 1 ? ' page' : ' pages') + ' ready.';
+    status.textContent = title + ' · ' + count + (count === 1 ? ' page' : ' pages') + ' ready.' +
+      (fitted ? ' Adjusted the eBay layout to 4 × 6 without cropping.' : '');
   }
   picker.addEventListener('click', choose);
   if (!transfer) {

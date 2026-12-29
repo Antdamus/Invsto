@@ -19,7 +19,8 @@ async function fixture(t, withExtension) {
   const ctx = await chromium.launchPersistentContext('', {channel:'chromium',headless:true,
     args:withExtension ? ['--disable-extensions-except='+extension,'--load-extension='+extension] : []});
   t.after(()=>ctx.close());
-  const combined = await documentBytes(2), slip = await documentBytes(1);
+  // The real Print documents widget can export a 4×6 preview at 75% scale.
+  const combined = await documentBytes(2,[216,324]), slip = await documentBytes(1);
   const html = (await readFile(new URL('print-stations.html', root),'utf8'))
     .replace(/<script[^>]*src="(?:https:|initSupabase|task-notifications|admin-nav)[^>]*><\/script>/g,'')
     .replace('</head>', `<script>
@@ -97,7 +98,12 @@ test('real eBay frame sends only the active PDF to Invsto, with explicit station
   await first.locator('[data-send]').click();
   await expect(first.locator('#ebay-documents [data-status]')).toContainText('Queued 4 pages for 5XL Printer');
   assert.deepEqual(await first.evaluate(()=>[jobs.length,jobs[0].name,jobs[0].args._station_id,jobs[0].args._source_pages,jobs[0].args._copies]),[1,'enqueue_shipping_label_print','shipping',[1,2],2]);
-  assert.equal(await first.evaluate(async()=>btoa(String.fromCharCode(...new Uint8Array(await uploads[0].blob.arrayBuffer())))),combined.toString('base64'));
+  const uploaded=await first.evaluate(async()=>btoa(String.fromCharCode(...new Uint8Array(await uploads[0].blob.arrayBuffer()))));
+  assert.notEqual(uploaded,combined.toString('base64'));
+  for (const pdf of [uploaded,await first.evaluate(()=>jobs[0].args._pdf_base64)]) {
+    const doc=await PDFDocument.load(Buffer.from(pdf,'base64'));
+    assert.deepEqual(doc.getPages().map(p=>[p.getWidth(),p.getHeight()]),[[288,432],[288,432]]);
+  }
   await first.reload();
   await expect(first.locator('#ebay-documents [data-status]')).toContainText('Queued 4 pages');
   await expect(first.locator('[data-destination]')).toHaveCount(0);
@@ -127,6 +133,7 @@ test('downloaded documents work without the extension and reject Letter before s
   await expect(page.locator('#ebay-documents [data-status]')).toContainText('not a 4 × 6');
   await expect(page.locator('[data-choose]')).toBeDisabled();
   await upload(combined);
+  await expect(page.locator('#ebay-documents [data-status]')).toContainText('Adjusted the eBay layout to 4 × 6');
   await page.locator('[data-choose]').click();
   await page.locator('[data-destination]').selectOption('shipping');
   await page.locator('[data-pages]').fill('2');

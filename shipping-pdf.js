@@ -34,7 +34,7 @@
     }
     return [...pages].sort((a,b)=>a-b);
   }
-  async function inspect(bytes,{geometryOnly=false,checkAllSizes=false}={}){
+  async function inspect(bytes,{geometryOnly=false}={}){
     if(!bytes?.byteLength||bytes.byteLength>MAX_BYTES)throw new Error('Shipping PDFs must be smaller than 10 MB.');
     if(!PDFLib)PDFLib=await loadPDFLib();
     let doc;
@@ -48,7 +48,6 @@
     }
     const count=doc.getPageCount();
     if(count<1||count>MAX_PAGES)throw new Error('Choose a PDF with 1–100 pages.');
-    if(checkAllSizes)doc.getPages().forEach((page,i)=>validatePage(page,i+1));
     return {doc,count};
   }
   function validatePage(page,number){
@@ -59,6 +58,34 @@
         throw new Error(`Page ${number} is not a 4 × 6 shipping label. Download the 4 × 6 thermal layout from eBay and attach that PDF. Letter/A4 sheets are not resized automatically.`);
     }
     if(page.node.has(PDFLib.PDFName.of('UserUnit')))throw new Error('This PDF uses a custom page scale. Export a standard 4 × 6 label.');
+  }
+  async function prepareEbayDocuments(bytes){
+    // eBay Print documents sometimes emits the 4×6 layout at 75% (216×324 pt).
+    // This exception belongs only to this workflow. The queue and ordinary
+    // label printer still accept only actual 4×6 pages.
+    const {doc,count}=await inspect(bytes,{geometryOnly:true});
+    let fitted=0;
+    for(const [index,page] of doc.getPages().entries()){
+      const media=page.getMediaBox(),crop=page.getCropBox();
+      const [short,long]=[media.width,media.height].sort((a,b)=>a-b);
+      if(Math.abs(short-216)<=0.01 && Math.abs(long-324)<=0.01){
+        if(doc.isEncrypted)throw new Error('This protected PDF cannot be resized. Use eBay Print for this document.');
+        if(media.x!==0 || media.y!==0 || ['x','y','width','height'].some(key=>media[key]!==crop[key])
+          || page.node.has(PDFLib.PDFName.of('UserUnit')) || page.node.Annots()?.size()
+          || ![0,90,180,270].includes(page.getRotation().angle)){
+          throw new Error(`Page ${index+1} has a custom layout. Use eBay Print for this document.`);
+        }
+        // Scale the page boxes and contents together, preserving text, barcodes
+        // and the original image data. No rasterization or cropping.
+        page.scale(4/3,4/3);
+        fitted++;
+      }
+      validatePage(page,index+1);
+    }
+    if(!fitted)return {bytes,count,fitted};
+    const result=await doc.save({useObjectStreams:false});
+    await validate(result,count);
+    return {bytes:result,count,fitted};
   }
   async function prepare(bytes,selection){
     const {doc,count}=await inspect(bytes),pages=parsePages(selection,count);
@@ -97,5 +124,5 @@
     doc.getPages().forEach((page,i)=>validatePage(page,i+1));
     return count;
   }
-  return {MAX_BYTES,MAX_PAGES,parsePages,inspect,prepare,prepareRendered,validate};
+  return {MAX_BYTES,MAX_PAGES,parsePages,inspect,prepareEbayDocuments,prepare,prepareRendered,validate};
 });

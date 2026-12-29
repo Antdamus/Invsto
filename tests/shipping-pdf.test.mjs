@@ -22,6 +22,30 @@ test('normalize only selected 4x6 pages; output deterministic for safe retries',
  assert.equal(first.pageCount,2);assert.deepEqual(first.bytes,second.bytes);await pdf.validate(first.bytes,2);
  await assert.rejects(pdf.prepare(bytes,'all'),/Page 2.*4 × 6/);await assert.rejects(pdf.validate(first.bytes,1),/page count/);
 });
+test('only eBay documents fit 75% layouts and preserve page order, rotation and repeatability',async()=>{
+ const doc=await PDFDocument.create();
+ for(const size of [[216,324],[288,432],[324,216]])doc.addPage(size).drawText('Barcode sample',{x:5,y:5});
+ doc.getPage(2).setRotation(require('../vendor/pdf-lib/pdf-lib.min.js').degrees(90));
+ const source=await doc.save();
+ await assert.rejects(pdf.prepare(source,'all'),/4 × 6/);
+ const result=await pdf.prepareEbayDocuments(source);
+ assert.equal(result.fitted,2);
+ assert.deepEqual(result.bytes,(await pdf.prepareEbayDocuments(source)).bytes);
+ const {doc:out}=await pdf.inspect(result.bytes);
+ assert.deepEqual(out.getPages().map(p=>[p.getWidth(),p.getHeight(),p.getRotation().angle]),[[288,432,0],[288,432,0],[432,288,90]]);
+ assert.equal((await pdf.prepareEbayDocuments(result.bytes)).bytes,result.bytes);
+ await pdf.validate(result.bytes,3);
+});
+test('eBay fitting rejects unrelated sizes, cropped or custom-scaled pages and preserves protected originals',async()=>{
+ const lib=require('../vendor/pdf-lib/pdf-lib.min.js');
+ for(const size of [[215,324],[216,323],[432,648],[612,792]])await assert.rejects(pdf.prepareEbayDocuments(await fixture([size])),/4 × 6/);
+ for(const setup of [p=>p.setCropBox(1,0,215,324),p=>p.node.set(lib.PDFName.of('UserUnit'),lib.PDFNumber.of(2))]){
+   const doc=await PDFDocument.create();setup(doc.addPage([216,324]));
+   await assert.rejects(pdf.prepareEbayDocuments(await doc.save()),/custom layout/);
+ }
+ const protectedFile=readFileSync(new URL('./fixtures/shipping-pdf/printable-restricted.pdf',import.meta.url));
+ assert.equal((await pdf.prepareEbayDocuments(protectedFile)).bytes,protectedFile);
+});
 test('letter-sized sheets cannot sneak through a 4x6 crop',async()=>{
  const doc=await PDFDocument.create(),page=doc.addPage([612,792]);page.setCropBox(0,0,288,432);
  await assert.rejects(pdf.prepare(await doc.save(),'1'),/4 × 6/);
