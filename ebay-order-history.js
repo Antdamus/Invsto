@@ -6641,6 +6641,7 @@ function renderHistoryList(groups = getVisibleHistoryGroups()) {
                   <span>Order number</span>
                   <strong>${escapeHtml(lineOrderNumber || "Not available")}</strong>
                   ${lineOrderNumber ? `<a class="history-direct-order-link" href="${escapeHtml(buildEbayOrderDetailsUrl(lineOrderNumber))}" target="_blank" rel="noopener noreferrer">Open eBay order ↗</a>` : ""}
+                  ${line.line_status === "fulfilled" ? `<a class="secondary-btn history-service-link" href="repairs.html?line=${encodeURIComponent(line.id)}" target="_blank" rel="noopener">Return to store for repair or exchange</a>` : ""}
                 </div>
                 <div class="history-line-title-row">
                   <strong>${escapeHtml(line.item_title || "Untitled eBay item")}</strong>

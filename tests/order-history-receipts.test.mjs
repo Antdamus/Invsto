@@ -74,6 +74,9 @@ async function openHistory(t, {width = 390, saved = receiptUrl, screenshot = tru
 
 for (const width of [320, 390]) test(`employee can open the actual video and saved screenshot at ${width}px`, async t => {
   const page = await openHistory(t, {width});
+  const serviceLink = page.locator('.history-line-order-number').getByRole('link',{name:'Return to store for repair or exchange'});
+  await expect(serviceLink).toHaveAttribute('href','repairs.html?line=receipt-line');
+  await expect(serviceLink).toBeVisible();
   const link = page.getByRole('link', {name: 'Open video receipt', exact: true});
   const [popup] = await Promise.all([page.waitForEvent('popup'), link.click()]);
   await popup.waitForLoadState(); assert.equal(popup.url(), receiptUrl); await popup.close();

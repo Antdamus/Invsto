@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0d0f">
+  <title>Repairs &amp; Exchanges · Invsto</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Manrope:wght@400;500;600;700;800&display=swap">
+  <link rel="stylesheet" href="admin-nav.css">
+  <link rel="stylesheet" href="barcode-scanner.css?v=20260926-closeup">
+  <link rel="stylesheet" href="repairs.css?v=20261228-shipping">
+</head>
+<body>
+  <div class="mobile-header">
+    <button type="button" id="menu-toggle" class="menu-toggle" aria-label="Open menu"><svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <span class="mobile-title">Invsto</span>
+  </div>
+  <main id="repairs">
+    <header class="heading">
+      <div><div class="eyebrow">Customer care</div><h1>Repairs &amp; Exchanges</h1></div>
+      <div class="actions">
+        <button id="refresh" aria-label="Refresh cases" title="Refresh cases"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg>Refresh</button>
+        <a class="btn primary" href="ebay-order-history.html"><span aria-hidden="true">+</span> Start from Order History</a>
+      </div>
+    </header>
+    <p id="message" role="status" aria-live="polite">Loading cases…</p>
+    <section class="intake" aria-labelledby="scan-heading">
+      <div class="scan-heading">
+        <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 10V4h6m14 0h6v6M3 22v6h6m14 0h6v-6M8 10v12m4-12v12m5-12v12m3-12v12m4-12v12"/></svg>
+        <div><h2 id="scan-heading">Check in a package</h2><p>Scan the return label when the package is in hand.</p></div>
+      </div>
+      <form id="quick-scan" class="scan-row">
+        <input id="package-code" aria-label="Package tracking barcode" placeholder="Scan or enter tracking" autocomplete="off" spellcheck="false" maxlength="256" required>
+        <button type="submit" id="find-label">Find case</button>
+        <button type="button" data-scan-target="package-code" data-scan-action="find-label" data-scan-mode="tracking" data-scan-verification="true" aria-label="Scan with camera" title="Scan with camera">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h4l2-3h6l2 3h4v14H3Z"/><circle cx="12" cy="13" r="4"/></svg>
+        </button>
+      </form>
+      <p class="error" id="scan-error" role="alert"></p>
+    </section>
+    <section aria-label="Service cases" class="queue">
+      <div class="toolbar">
+        <div class="tabs" role="group" aria-label="Case status">
+          <button data-stage="awaiting_delivery" aria-pressed="true">Awaiting delivery <span>0</span></button>
+          <button data-stage="in_store" aria-pressed="false">In store <span>0</span></button>
+          <button data-stage="needs_label" aria-pressed="false">Needs label <span>0</span></button>
+          <button data-stage="ready_to_ship" aria-pressed="false">Ready to ship <span>0</span></button>
+          <button data-stage="history" aria-pressed="false">History <span>0</span></button>
+        </div>
+        <div class="filters">
+          <input type="search" aria-label="Search cases" id="search" placeholder="Buyer, order, tracking or item">
+          <select id="type" aria-label="Service type"><option value="">All types</option><option value="repair">Repairs</option><option value="exchange">Exchanges</option></select>
+        </div>
+      </div>
+      <label id="sent-filter" hidden><input type="checkbox" id="sent-only"> Show only packages sent to customers</label>
+      <div id="cases"></div>
+    </section>
+  </main>
+  <dialog id="panel" aria-labelledby="panel-title"></dialog>
+  <dialog id="preview" aria-labelledby="preview-title">
+    <div class="panel-top"><h2 id="preview-title">Order screenshot</h2><button type="button" aria-label="Close preview">×</button></div>
+    <div id="preview-content"></div>
+  </dialog>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
+  <script src="initSupabase.js"></script>
+  <script src="admin-nav.js?v=20261228-repairs"></script>
+  <script src="task-notifications.js?v=20261010-catalogue-requests" defer></script>
+  <script src="barcode-scanner.js?v=20261030-tracking" defer></script>
+  <script src="shipping-label-reader.js?v=20261228"></script>
+  <script src="repairs.js?v=20261228-shipping"></script>
+</body>
+</html>

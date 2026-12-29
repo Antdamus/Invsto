@@ -1392,6 +1392,15 @@ a.history-line-finance-pill:hover {
   border-radius: 3px;
 }
 
+.history-line-order-number .history-service-link {
+  max-width: 15rem;
+  border-radius: 9px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.24);
+}
+
 .history-line-title-row strong {
   flex: 1 1 auto;
 }
