@@ -41,6 +41,15 @@
     ];
     return [...new Set(found.map(trackingFromBarcode).filter(Boolean))];
   }
+  // A bare 12-digit scan could be from several carriers. Require a
+  // recognizable label or a staff selection before sending it to eBay.
+  function carrierFromText(text) {
+    const candidates = [
+      ["FedEx", /\bFed\s*Ex\b/i], ["UPS", /\bUPS\b/i],
+      ["USPS", /\bUSPS\b|United States Postal Service/i], ["DHL", /\bDHL\b/i],
+    ].filter(([, pattern]) => pattern.test(text));
+    return candidates.length === 1 ? candidates[0][0] : "";
+  }
   // Keep photo labels on the same PDF storage/printing path as carrier PDFs.
   // The complete, correctly oriented image is fitted onto a page without cropping.
   async function prepareFile(file, {onProgress = () => {}, signal} = {}) {
@@ -156,7 +165,8 @@
         } finally {canvas.width = canvas.height = 0; page.cleanup();}
         pageTracking.forEach(code => tracking.add(code));
         pageCodes.forEach(code => barcodes.add(code));
-        pageResults.push({page: number, trackingNumbers: [...pageTracking], barcodeValues: [...pageCodes]});
+        pageResults.push({page: number, trackingNumbers: [...pageTracking], barcodeValues: [...pageCodes],
+          carrier: carrierFromText(text)});
       }
       return {trackingNumbers: [...tracking], barcodeValues: [...barcodes], pageCount: pdf.numPages,
         pages: pageResults, previewUrl, allThermal};
@@ -167,5 +177,5 @@
       throw error;
     } finally {await task.destroy();}
   }
-  window.shippingLabelReader = {read, prepareFile, clean, trackingFromText, trackingFromBarcode};
+  window.shippingLabelReader = {read, prepareFile, clean, trackingFromText, trackingFromBarcode, carrierFromText};
 })();

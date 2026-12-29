@@ -14,7 +14,8 @@ before(async () => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1);
     if (!/^[\w./-]+$/.test(name) || name.includes('..')) return res.writeHead(404).end();
     try {
-      let content = await readFile(new URL(name, root));
+      let content = await readFile(name === 'node_modules/jsbarcode/dist/JsBarcode.all.min.js'
+        ? require.resolve('jsbarcode/dist/JsBarcode.all.min.js') : new URL(name, root));
       if (name.endsWith('.html')) content = content.toString().replace(/<script\b[\s\S]*?<\/script>/gi, '');
       res.setHeader('Content-Type', name.endsWith('.wasm') ? 'application/wasm' : name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html');
       res.end(content);
@@ -79,7 +80,8 @@ async function open(t, db, mobile = false, timezoneId = 'America/New_York') {
       db.reads.push(args);
       if (db.failBuyerBatch && args.filters.some(([,key])=>key==='ebay_orders.buyer_username')) return {error:{message:'Could not load full buyer batch'}};
       let rows = structuredClone(args.table === 'ebay_order_lines' ? db.lines.map(line=>({...line,ebay_orders:db.orders.find(order=>order.id===line.order_id)}))
-        : args.table === 'ebay_orders' ? db.orders : args.table === 'ebay_order_label_events' ? db.events : []);
+        : args.table === 'ebay_orders' ? db.orders : args.table === 'ebay_order_label_events' ? db.events
+        : args.table === 'ebay_label_tracking_jobs' ? db.trackingJobs || [] : []);
       for (const [kind,key,values] of args.filters) rows = rows.filter(row => {
         const value=key.split('.').reduce((value,part)=>value?.[part],row);
         return kind==='eq' ? value===values : kind === 'in' ? values.includes(value) : value?.some(v => values.includes(v));
@@ -747,6 +749,8 @@ test('no-inventory checkout directly uploads outside PDFs and camera photos only
   await expect(page.locator('[data-label-tracking]')).toHaveValue('001234567890');
   await expect(page.locator('#order-label-camera')).toHaveAttribute('capture','environment');
   await expect(page.locator('.order-label-upload-card')).toContainText('Photo ready');
+  await expect(page.locator('[data-label-carrier]')).toHaveValue('');
+  await page.locator('[data-label-carrier]').selectOption('FedEx');
   const before=db.calls.length;
   await page.evaluate(()=>confirmWorkerNoInventoryCompletion());
   assert.equal(db.calls.length,before,'a draft label must not close the order');
@@ -777,7 +781,9 @@ test('bundle and regular label steps expose upload, camera and saved-label contr
   await (await picker).setFiles(await labelPhoto(page));
   await expect(page.locator('#save-order-labels')).toBeEnabled();
   await expect(page.locator('[data-label-order]:checked')).toHaveCount(2);
+  await page.locator('[data-label-send]').uncheck();
   await save(page);assert.deepEqual(db.calls.at(-1).args._labels[0].order_ids,['order-a','order-b']);
+  assert.equal(db.calls.at(-1).args._labels[0].ebay_line_ids,undefined);
   assert.equal(await page.evaluate(()=>state.stagedFulfillments.size),2);
   await page.locator('#done-order-labels').click();await expect(page.locator('#bundle-review-modal')).toBeVisible();
   await page.evaluate(()=>{closeModal('bundle-review-modal');openOrderShippingLabels([state.selectedLine]);});
@@ -802,6 +808,44 @@ test('real image-only PDF barcode decoding preserves leading zeros',async t=>{
   assert.deepEqual(result.trackingNumbers,['001234567890']);assert.deepEqual(result.barcodeValues,['001234567890']);assert.equal(result.allThermal,true);
 });
 
+test('shared FedEx PDF sends tracking only for checked lines and shows individual eBay exceptions',async t=>{
+  const db=database(),page=await open(t,db,true);
+  await page.evaluate(()=>{
+    state.workerNoInventoryCandidates=[...lines,{...lines[0],id:'held-line'}];
+    state.workerNoInventoryLineIds=new Set(['line-a','line-b']);
+    openModal('worker-no-inventory-modal');
+  });
+  await page.locator('[data-order-label-source="no-inventory"]:not([data-order-label-picker])').click();
+  await pick(page,[['outside.pdf',await pdf(['FedEx Express TRK# 1234 5678 0001'])]]);
+  await expect(page.locator('[data-label-send]')).toBeChecked();
+  await expect(page.locator('[data-label-carrier]')).toHaveValue('FedEx');
+  await expect(page.locator('#save-order-labels')).toContainText('send tracking to eBay');
+  await expect(page.locator('.order-label-ebay')).toContainText('mark the selected items shipped');
+  await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
+  await page.locator('.order-label-ebay').evaluate(el=>el.scrollIntoView({block:'center'}));
+  await page.screenshot({path:'test-results/ebay-tracking-review.png'});
+  await save(page);
+  const label=labelSaves(db)[0].args._labels[0];
+  assert.deepEqual(label.ebay_line_ids,['line-a','line-b']);
+  assert.deepEqual(label.order_ids,['order-a','order-b']);
+  assert.equal(label.metadata.carrier,'FedEx');assert.equal(label.metadata.trackingNumber,'123456780001');
+  db.trackingJobs=[{event_id:'event-0',carrier:'FedEx',state:'sent'},
+    {event_id:'event-1',carrier:'FedEx',state:'review',detail:'Check tracking.'}];
+  const saved=page.locator('#order-label-saved');
+  await expect(saved).toContainText('1 of 2 confirmed');
+  await expect(saved.locator('.order-label-review')).toContainText(db.orders[1].order_number);
+  await saved.evaluate(el=>el.scrollIntoView({block:'center'}));
+  await page.screenshot({path:'test-results/ebay-tracking-results.png'});
+  page.once('dialog',d=>d.accept());
+  await saved.locator('[data-ebay-retry]').click();
+  await expect.poll(()=>db.calls.find(c=>c.name==='retry_ebay_label_tracking')?.args).toEqual({_event_id:'event-1'});
+  db.trackingJobs[1].state='existing';
+  await expect(saved).toContainText('2 of 2 confirmed');
+  await expect(saved.locator('[data-ebay-retry]')).toHaveCount(0);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.equal(db.uploads.length,1);assert.equal(labelSaves(db).length,1);
+});
+
 test('compact mobile block accepts multiple PDFs, reviewed tracking and explicit per-order scope',async t=>{
   const db=database(),page=await open(t,db,true);
   await page.evaluate(()=>{state.selectedLine=null;renderOrders();});
@@ -821,6 +865,8 @@ test('compact mobile block accepts multiple PDFs, reviewed tracking and explicit
   assert.equal(db.uploads.length,2);assert.equal(db.events.length,2);
   const labels=labelSaves(db)[0].args._labels;
   assert.deepEqual(labels.map(l=>l.order_ids),[['order-a'],['order-b']]);
+  assert.deepEqual(labels.map(l=>l.ebay_line_ids),[['line-a'],['line-b']]);
+  assert.deepEqual(labels.map(l=>l.metadata.carrier),['USPS','UPS']);
   assert.deepEqual(labels[0].metadata.trackingNumbers,['9400111899223856928400']);
   assert.equal(labels[0].metadata.labelRows,undefined);assert.equal(labels[0].metadata.lookupKeys.includes('9400111899223856928499'),false);
   await expect(page.locator('#order-label-saved .order-saved-label')).toHaveCount(2);
@@ -832,6 +878,7 @@ test('camera scanner accepts a photo barcode into the pending PDF and keeps its 
   await page.locator('[data-buyer-shipping-labels]').tap();await pick(page,[['scan-this.pdf',await pdf([''])]]);
   await page.addScriptTag({url:`${origin}/node_modules/jsbarcode/dist/JsBarcode.all.min.js`});
   const image=await page.evaluate(()=>{
+    if (!navigator.mediaDevices) Object.defineProperty(navigator,'mediaDevices',{value:{}});
     navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('Denied','NotAllowedError');};
     const canvas=document.createElement('canvas');JsBarcode(canvas,'001234567890',{format:'CODE128',width:3,height:160,margin:30,displayValue:false});
     return canvas.toDataURL();
@@ -842,6 +889,7 @@ test('camera scanner accepts a photo barcode into the pending PDF and keeps its 
   await page.locator('[data-camera="use"]').tap();
   await expect(page.locator('[data-label-tracking]')).toHaveValue('001234567890');
   await expect(page.locator('#order-shipping-labels-modal')).toBeVisible();
+  await page.locator('[data-label-carrier]').selectOption('FedEx');
   await save(page);assert.equal(labelSaves(db)[0].args._labels[0].metadata.trackingNumber,'001234567890');
 });
 
@@ -853,7 +901,11 @@ test('blank PDF uses scan/manual fallback and requires an order and tracking bef
   const input=page.locator('[data-label-tracking]');await input.fill('000123456789');await input.press('Enter');assert.equal(labelSaves(db).length,0);
   for (const choice of await page.locator('[data-label-order]').all()) await choice.uncheck();
   await page.locator('#save-order-labels').click();assert.equal(labelSaves(db).length,0);
-  await page.locator('[data-label-order]').first().check();await save(page);
+  await page.locator('[data-label-order]').first().check();
+  await page.locator('#save-order-labels').click();
+  await expect(page.locator('#order-label-upload-status')).toContainText('carrier');
+  assert.equal(db.uploads.length,0);
+  await page.locator('[data-label-carrier]').selectOption('FedEx');await save(page);
   assert.equal(labelSaves(db)[0].args._labels[0].metadata.trackingNumber,'000123456789');
 });
 
@@ -861,6 +913,10 @@ test('partial storage failure and lost database response retry safely; existing 
   const db=database();db.orders[0].label_file_path='extension/original.pdf';db.orders[0].label_metadata={trackingNumber:'111111111111'};
   const page=await open(t,db);await page.locator('[data-buyer-shipping-labels]').click();
   await pick(page,[['one.pdf',await pdf()],['two.pdf',await pdf(['1Z999AA10123456784'])]]);
+  await page.locator('#save-order-labels').click();
+  await expect(page.locator('#order-label-upload-status')).toContainText('one label per order');
+  assert.equal(db.uploads.length,0);
+  await page.locator('[data-label-send]').nth(1).uncheck();
   db.failUpload=2;await page.locator('#save-order-labels').click();await expect(page.locator('#order-label-upload-status')).toContainText('Upload interrupted');
   assert.equal(db.uploads.length,1);assert.equal(db.events.length,0);
   db.loseResponse=true;await page.locator('#save-order-labels').click();await expect(page.locator('#order-label-upload-status')).toContainText('Save response lost');

@@ -5422,6 +5422,24 @@ a.buyer-line-finance-pill:hover {
 .order-label-upload-card fieldset { border: 1px solid rgba(255,255,255,.18); border-radius: 12px; margin: 14px 0 0; min-width: 0; }
 .order-label-order-choice { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .order-label-order-choice input { width: auto; flex: 0 0 auto; }
+.order-label-ebay, .order-label-sync-status {
+  display: grid; gap: 6px; margin-top: 12px; padding: 12px;
+  border: 1px solid rgba(87, 207, 155, .35); background: rgba(87, 207, 155, .05);
+  border-radius: 12px; font-size: 14px; color: #eeeae2;
+}
+.order-label-ebay .order-label-order-choice { font-weight: 700; cursor: pointer; }
+.order-label-ebay select[data-label-carrier] {
+  display: block; width: 100%; margin-top: 6px; min-height: 44px;
+  appearance: none; -webkit-appearance: none; color-scheme: dark;
+  color: #fff8eb; border: 1px solid #565e59; border-radius: 12px; padding: 12px 40px 12px 14px;
+  background: linear-gradient(45deg, transparent 50%, #ebd9b7 50%) right 21px center / 6px 6px no-repeat,
+    linear-gradient(135deg, #ebd9b7 50%, transparent 50%) right 15px center / 6px 6px no-repeat, #1c201f;
+}
+.order-label-ebay select[data-label-carrier]:focus-visible { outline: 2px solid #f3cf90; outline-offset: 2px; }
+.order-label-ebay p { margin: 8px 0 0; line-height: 1.4; color: #c6c3bc; }
+.order-label-sync-status strong { color: #8de6b9; }
+.order-label-review { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 6px; color: #ffbf9c; }
+.order-label-review button { white-space: normal; }
 .order-saved-label { margin-top: 12px; }
 .order-saved-label > div:first-child { display: grid; gap: 5px; min-width: 0; flex: 1 1 230px; }
 .order-saved-label small, .order-label-upload-card legend { color: #bdb8b0; }

@@ -4,6 +4,18 @@
     const $ = id => document.getElementById(id), esc = config.escapeHtml;
     let scope = [], pending = [], busy = false, batch = null, stopModalWatch = null, focusBack;
     const watchers = new Set();
+    const carriers = {
+      FedEx: /^(?:\d{12}|\d{15}|\d{20}|\d{22})$/, UPS: /^1Z[A-Z0-9]{16}$/,
+      USPS: /^(?:9\d{19,21}|[A-Z]{2}\d{9}US)$/, DHL: /^\d{10}$/,
+    };
+    function suggestedCarrier(entry) {
+      const codes = numbers(entry);
+      if (codes.length !== 1) return "";
+      const [code] = codes, hints = new Set((entry.result?.pages || []).map(page => page.carrier).filter(Boolean));
+      const [hint] = hints;
+      if (hints.size) return hints.size === 1 && carriers[hint]?.test(code) ? hint : "";
+      return carriers.UPS.test(code) ? "UPS" : carriers.USPS.test(code) ? "USPS" : "";
+    }
     function orderOptions(lines = scope) {
       return [...new Map(lines.filter(l => l?.order_id).map(line => [line.order_id,
         {id: line.order_id, number: (line.order || line.ebay_orders || {}).order_number || line.order_id,
@@ -31,16 +43,28 @@
         events.push(...(data || []));
         if ((data || []).length < 500) break;
       }
+      const jobs = new Map();
+      const manual = events.filter(e => e.source === "manual-label-upload").map(e => e.id);
+      for (let i = 0; i < manual.length; i += 100) {
+        const ids = manual.slice(i, i + 100);
+        const {data, error} = await client.from("ebay_label_tracking_jobs")
+          .select("event_id,state,detail,carrier").in("event_id", ids);
+        if (error) ids.forEach(id => jobs.set(id, {state: "unavailable"}));
+        else for (const job of data || []) jobs.set(job.event_id, job);
+      }
       const labels = new Map();
       function add(label) {
         if (!label.path) return;
         const key = `${label.bucket}:${label.path}`, old = labels.get(key);
         labels.set(key, old ? {...old, ...label,
+          jobs: [...(old.jobs || []), ...(label.jobs || [])],
           orderNumbers: [...new Set([...old.orderNumbers, ...label.orderNumbers])].sort(),
         } : label);
       }
       for (const event of events) {
+        const job = jobs.get(event.id);
         add({bucket: event.label_storage_bucket || "ebay-labels", path: event.label_file_path,
+          jobs: job ? [{...job, number: event.order_numbers[0]}] : [],
           metadata: event.label_metadata || {}, orderNumbers: (orders || []).filter(o => event.order_ids.includes(o.id)).map(o => o.order_number),
           createdAt: event.created_at, author: event.signed_by_email});
       }
@@ -51,6 +75,25 @@
       config.onOrdersLoaded?.(orders || []);
       return [...labels.values()];
     }
+    function trackingStatus(jobs = []) {
+      if (!jobs.length) return "";
+      const confirmed = jobs.filter(j => j.state === "sent" || j.state === "existing").length;
+      const waiting = jobs.filter(j => j.state === "queued").length;
+      const messages = [`${confirmed} of ${jobs.length} confirmed`];
+      if (waiting) messages.push(`${waiting} pending`);
+      if (jobs.some(j => j.state === "unavailable")) messages.push("Status unavailable");
+      const present = jobs.filter(j => j.state === "existing").length;
+      if (present) messages.push(`${present} already on eBay`);
+      return `<div class="order-label-sync-status" role="status">
+        <strong>eBay tracking${jobs[0].carrier ? " · " + esc(jobs[0].carrier) : ""}</strong>
+        <span>${messages.join(" · ")}</span>
+        ${jobs.filter(j => j.state === "review").map(j => `
+          <div class="order-label-review">
+            <span>${esc(j.number)} · ${esc(j.detail || "Review this order on eBay.")}</span>
+            <button type="button" class="secondary-btn" data-ebay-retry="${esc(j.event_id)}">Retry eBay update</button>
+          </div>`).join("")}
+      </div>`;
+    }
     function renderSaved(container, labels) {
       if (!container) return;
       const signature = JSON.stringify(labels);
@@ -60,12 +103,23 @@
         <article class="order-saved-label">
           <div><strong>${esc(label.metadata.fileName || `Shipping label ${index + 1}`)}</strong>
           <span>${esc(config.trackingDisplay(label.metadata) || "No tracking number saved")}</span>
-          <small>Order ${esc(label.orderNumbers.join(", "))}${label.author ? ` · ${esc(label.author)}` : ""}</small></div>
+          <small>Order ${esc(label.orderNumbers.join(", "))}${label.author ? ` · ${esc(label.author)}` : ""}</small>
+          ${trackingStatus(label.jobs)}</div>
           <div class="completion-photo-actions">
             <button type="button" class="secondary-btn" data-open-saved-label="${index}">Open PDF</button>
             <button type="button" class="secondary-btn" data-print-saved-label="${index}">Print shipping label</button>
           </div>
         </article>`).join("") : '<p class="completion-photo-help">No shipping labels saved for these orders yet.</p>';
+      container.querySelectorAll("[data-ebay-retry]").forEach(button => button.addEventListener("click", async () => {
+        if (!window.confirm("Recheck this order and send the saved tracking if missing? eBay may mark it shipped and notify the buyer.")) return;
+        button.disabled = true;
+        try {
+          const {error} = await config.getClient().rpc("retry_ebay_label_tracking", {_event_id: button.dataset.ebayRetry});
+          if (error) throw error;
+          watchers.forEach(refresh => refresh());
+        } catch (error) {config.reportError(error.message || "Could not retry eBay tracking.");}
+        finally {button.disabled = false;}
+      }));
       container.querySelectorAll("[data-open-saved-label]").forEach(button => button.addEventListener("click", async () => {
         const label = labels[Number(button.dataset.openSavedLabel)];
         const tab = window.open("about:blank", "_blank");
@@ -126,6 +180,11 @@
     function numbers(entry) {
       return [...new Set(entry.tracking.split(/[,;\n]+/).map(window.shippingLabelReader.clean).filter(Boolean))];
     }
+    function updateSaveButton() {
+      const send = pending.some(p => p.send);
+      $("save-order-labels").textContent = busy ? "Saving labels…" : batch ? "Retry save" :
+        send ? "Save labels & send tracking to eBay" : "Save labels to orders";
+    }
     function renderPending() {
       $("order-label-pending").innerHTML = pending.map(entry => `
         <article class="order-label-upload-card" data-label-entry="${entry.id}">
@@ -143,6 +202,19 @@
           <fieldset ${busy || batch ? "disabled" : ""}><legend>This label covers</legend>
             ${orderOptions().map(order => `<label class="order-label-order-choice"><input type="checkbox" data-label-order="${entry.id}" value="${esc(order.id)}" ${entry.orders.has(order.id) ? "checked" : ""} /> ${esc(order.buyer)} · ${esc(order.number)}</label>`).join("")}
           </fieldset>
+          ${entry.ebay && entry.result ? `<div class="order-label-ebay">
+            <label class="order-label-order-choice"><input type="checkbox" data-label-send="${entry.id}" ${entry.send ? "checked" : ""} ${busy || batch ? "disabled" : ""}/>
+              Send tracking to eBay on save</label>
+            <div data-ebay-options ${entry.send ? "" : "hidden"}>
+              <label>Shipping carrier
+                <select data-label-carrier="${entry.id}" ${busy || batch ? "disabled" : ""}>
+                  <option value="">Choose carrier</option>
+                  ${Object.keys(carriers).map(c => `<option value="${c}" ${entry.carrier === c ? "selected" : ""}>${c === "DHL" ? "DHL Express" : c}</option>`).join("")}
+                </select>
+              </label>
+              <p>Check the carrier, tracking number and orders above. eBay can mark the selected items shipped and notify the buyer.</p>
+            </div>
+          </div>` : ""}
         </article>`).join("");
       $("order-label-pending").querySelectorAll("[data-remove-label]").forEach(button => button.addEventListener("click", () => {
         const entry = pending.find(p => p.id === button.dataset.removeLabel);
@@ -150,16 +222,33 @@
         pending = pending.filter(p => p !== entry); renderPending();
       }));
       $("order-label-pending").querySelectorAll("[data-label-tracking]").forEach(input => {
-        input.addEventListener("input", () => {pending.find(p => p.id === input.dataset.labelTracking).tracking = input.value;});
-        input.addEventListener("change", () => {pending.find(p => p.id === input.dataset.labelTracking).tracking = input.value;});
+        const change = () => {
+          const entry = pending.find(p => p.id === input.dataset.labelTracking);
+          entry.tracking = input.value;
+          if (!entry.carrierEdited && entry.ebay && entry.result) {
+            entry.carrier = suggestedCarrier(entry);
+            $("order-label-pending").querySelector(`[data-label-carrier="${entry.id}"]`).value = entry.carrier;
+          }
+        };
+        input.addEventListener("input", change);
+        input.addEventListener("change", change);
         input.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); event.stopPropagation();}});
       });
       $("order-label-pending").querySelectorAll("[data-label-order]").forEach(input => input.addEventListener("change", () => {
         const entry = pending.find(p => p.id === input.dataset.labelOrder);
         if (input.checked) entry.orders.add(input.value); else entry.orders.delete(input.value);
       }));
+      $("order-label-pending").querySelectorAll("[data-label-send]").forEach(input => input.addEventListener("change", () => {
+        pending.find(p => p.id === input.dataset.labelSend).send = input.checked;
+        input.closest(".order-label-ebay").querySelector("[data-ebay-options]").hidden = !input.checked;
+        updateSaveButton();
+      }));
+      $("order-label-pending").querySelectorAll("[data-label-carrier]").forEach(input => input.addEventListener("change", () => {
+        const entry = pending.find(p => p.id === input.dataset.labelCarrier);
+        entry.carrier = input.value; entry.carrierEdited = true;
+      }));
       $("save-order-labels").disabled = busy || !pending.length || pending.some(p => !p.result || p.error);
-      $("save-order-labels").textContent = busy ? "Saving labels…" : batch ? "Retry save" : "Save labels to orders";
+      updateSaveButton();
       $("order-label-files").disabled = busy || Boolean(batch);
       if ($("order-label-camera")) $("order-label-camera").disabled = busy || Boolean(batch);
       $("clear-order-label-selection").disabled = busy || !pending.length;
@@ -172,8 +261,10 @@
       if (files.length + pending.length > 20) return status("Choose up to 20 label PDFs or photos at a time.", true);
       status("");
       const added = [];
+      const ebay = orderOptions().every(o => /^\d{2}-\d{5}-\d{5}$/.test(o.number));
       for (const file of files) {
         const entry = {id: crypto.randomUUID(), file, url: URL.createObjectURL(file), abort: new AbortController(),
+          ebay, send: ebay, carrier: "",
           originalFileName: file.name, originalMimeType: file.type,
           inputSource: event.target.id === "order-label-camera" ? "camera" : "file",
           orders: new Set(orderOptions().map(o => o.id)), tracking: "", progress: "Waiting to read label…", result: null};
@@ -193,6 +284,7 @@
             onProgress});
           if (entry.abort.signal.aborted) continue;
           entry.tracking = entry.result.trackingNumbers.join(", ");
+          entry.carrier = suggestedCarrier(entry);
           entry.progress = `${entry.isPhoto ? "Photo ready. Check that the entire label and barcode are clear in the preview. " : `${entry.result.pageCount} page(s). `}${entry.tracking ? "Check the detected numbers below." : "No tracking number was read automatically. Scan or enter it below."}${entry.result.allThermal ? "" : " For Letter/A4 pages, use Open PDF and your document printer."}`;
         } catch (error) {if (!entry.abort.signal.aborted) entry.error = error.message || "Could not read this label.";}
         if (!entry.abort.signal.aborted) renderPending();
@@ -206,12 +298,25 @@
     async function save() {
       if (busy || !pending.length || pending.some(p => !p.result || p.error)) return;
       if (!batch) {
+        const linked = new Set();
         for (const entry of pending) {
           const codes = numbers(entry);
           if (!entry.orders.size || !codes.length || codes.some(code => !/^[A-Z0-9]{6,80}$/.test(code))) {
             status(`Check ${entry.file.name}: select its orders and enter tracking/barcode numbers (6–80 letters or digits each).`, true);
             return;
           }
+          if (!entry.send) continue;
+          if (codes.length !== 1 || !carriers[entry.carrier]?.test(codes[0])) {
+            status(`${entry.file.name} needs one matching tracking number and carrier for eBay. Check both or turn off eBay sending to save the label only.`, true);
+            return;
+          }
+          if ([...entry.orders].some(id => linked.has(id))) {
+            status("Choose one label per order for eBay. Uncheck overlapping orders or turn off eBay sending for the extra labels.", true);
+            return;
+          }
+          entry.orders.forEach(id => linked.add(id));
+          const buyers = new Set(orderOptions().filter(o => entry.orders.has(o.id)).map(o => o.buyer.trim().toLowerCase()));
+          if (buyers.size > 1) return status("Only orders from the same buyer can share tracking on eBay.", true);
         }
       }
       busy = true; renderPending(); status("Uploading and attaching shipping labels…");
@@ -229,7 +334,10 @@
             const tracking = numbers(entry);
             const approvedBarcodes = entry.result.barcodeValues.filter(code =>
               tracking.includes(code) || tracking.includes(window.shippingLabelReader.trackingFromBarcode(code)));
-            labels.push({path: entry.path, order_ids: [...entry.orders].sort(), metadata: {
+            const lineIds = [...new Set(scope.filter(l => entry.orders.has(l.order_id)).map(l => l.id))].sort();
+            labels.push({path: entry.path, order_ids: [...entry.orders].sort(),
+              ...(entry.send ? {ebay_line_ids: lineIds} : {}), metadata: {
+              ...(entry.carrier && tracking.length === 1 && carriers[entry.carrier].test(tracking[0]) ? {carrier: entry.carrier} : {}),
               fileName: entry.file.name, mimeType: "application/pdf", size: entry.file.size,
               originalFileName: entry.originalFileName, originalMimeType: entry.originalMimeType,
               labelInputType: entry.isPhoto ? "photo" : "pdf", labelInputSource: entry.inputSource,
@@ -245,8 +353,10 @@
         }
         const {error} = await config.getClient().rpc("attach_manual_shipping_labels", {_request_id: batch.id, _labels: batch.labels});
         if (error) throw error;
+        const sending = batch.labels.filter(label => label.ebay_line_ids).reduce((n, label) => n + label.order_ids.length, 0);
         busy = false; clear();
-        status("Labels saved to the selected orders and available during checkout and in Order History.");
+        status(sending ? `Labels saved. eBay tracking requested for ${sending} order${sending === 1 ? "" : "s"}. See the results below.` :
+          "Labels saved in Invsto only. No tracking sent to eBay.");
       } catch (error) {status(`${error.message || "Could not save labels."} Your selection is still here; retry saving.`, true);}
       finally {busy = false; renderPending(); watchers.forEach(refresh => refresh());}
     }

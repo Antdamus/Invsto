@@ -515,6 +515,12 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/ebay-order-sync/index.ts"
 
+[functions.ebay-label-tracking]
+enabled = true
+# Accepted only with a single-use database ticket for queued label events.
+verify_jwt = false
+entrypoint = "./functions/ebay-label-tracking/index.ts"
+
 [functions.ebay-pending-payment]
 enabled = true
 # The handler verifies staff membership before accessing eBay or the shared result.
