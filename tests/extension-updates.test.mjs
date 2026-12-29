@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {test, before, after} from 'node:test';
 import {chromium, expect} from '@playwright/test';
 import vm from 'node:vm';
+import {execFileSync} from 'node:child_process';
 
 const root = new URL('../', import.meta.url);
 const bridge = await readFile(new URL('tools/ebay-og-order-link-extension/app-bridge.js', root), 'utf8');
@@ -82,10 +83,13 @@ test('current bridge and published version agree; popup/download metadata use th
 
 test('Firefox receives the signed package and persistent-install instructions on both order pages', async t => {
   const release = JSON.parse(await readFile(new URL('downloads/og-firefox-order-link-release.json', root)));
-  assert.equal(release.version, manifest.version);
+  // Signed Firefox builds can lag independently released Edge / Chrome ZIPs.
+  const xpi = fileURLToPath(new URL('downloads/OG-Order-Link-Firefox.xpi', root));
+  const signedVersion = execFileSync('python', ['-c', "import json,sys,zipfile; print(json.loads(zipfile.ZipFile(sys.argv[1]).read('manifest.json'))['version'])", xpi], {encoding:'utf8'}).trim();
+  assert.equal(release.version, signedVersion);
   assert.equal(release.sha256, createHash('sha256').update(await readFile(new URL('downloads/OG-Order-Link-Firefox.xpi', root))).digest('hex'));
   for (const pageName of ['pending-orders.html', 'pending-tiktok-orders.html']) {
-    const {page, fixture} = await open(t, {firefox: true, release, pageName});
+    const {page, fixture} = await open(t, {firefox: true, version: signedVersion, release, pageName});
     await expect(page.locator('#extension-update-badge')).toHaveText('Up to date');
     await expect(page.locator('#extension-download')).toHaveText(`Download v${release.version} signed Firefox extension`);
     assert.equal(new URL(await page.locator('#extension-download').getAttribute('href')).pathname, '/downloads/OG-Order-Link-Firefox.xpi');

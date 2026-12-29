@@ -23,7 +23,7 @@ function worker(fetchPdf = async () => new Response(Buffer.from(pdf, 'base64'), 
     tabs: {create: async value => { tabs.push(value); return {id: 1}; }, sendMessage: async (id, value) => notifications.push({id, ...value}), onCreated: {addListener: fn => tabEvents.created = fn}, onUpdated: {addListener: fn => tabEvents.updated = fn}},
     runtime: {onMessage: {addListener: listener => listeners.push(listener)}},
   }});
-  const call = (message, url, frameId = 0) => new Promise(resolve => listeners[0](message, {url, tab: {url, id: 1}, frameId}, resolve));
+  const call = (message, url, frameId = 0, tabUrl = url) => new Promise(resolve => listeners[0](message, {url, tab: {url: tabUrl, id: 1}, frameId}, resolve));
   return {data, session, tabs, call, tabEvents, notifications, fetches};
 }
 test('private handoff enforces sender, configured receiver, size and complete PDF; duplicates do not open twice', async () => {
@@ -44,6 +44,29 @@ test('private handoff enforces sender, configured receiver, size and complete PD
   w.data['ogOnlinePrint:' + id].createdAt = Date.now() - 3600001;
   assert.equal((await w.call(get, app + '?onlinePrintTransfer=' + id)).ok, false);
   assert.equal(w.data['ogOnlinePrint:' + id], undefined);
+});
+
+test('eBay print-only transfers require the eBay frame, top-level site, matching receiver and complete preview',async()=>{
+  const w=worker(), frame='https://www.ebay.com/sh/ord/prt/widget?labelId=fixture', top='https://www.ebay.com/ship/single/print/fixture';
+  const send={type:'OG_EBAY_PRINT_DOCUMENTS',payload:{transferId:id,base64:pdf,documents:['packingSlip'],tiktokOrders:true}};
+  assert.equal((await w.call(send,frame,2,'https://unrelated.example/ship/')).ok,false);
+  assert.equal((await w.call(send,'https://www.ebay.com/sh/ord/prt-unrelated',2,top)).ok,false);
+  assert.equal((await w.call(send,'https://seller-us.tiktok.com/')).ok,false);
+  assert.equal((await w.call({...send,payload:{...send.payload,base64:btoa('%PDF- partial')}},frame,2,top)).ok,false);
+  assert.equal(w.tabs.length,0);
+  await Promise.all([w.call(send,frame,2,top),w.call(send,frame,2,top)]);
+  assert.equal(w.tabs.length,1);
+  const receiver=app+'?onlinePrintTransfer='+id+'&ebayDocuments=1';
+  assert.equal(w.tabs[0].url,receiver);
+  const get={type:'OG_ONLINE_PRINT_GET',transferId:id};
+  assert.equal((await w.call(get,receiver,1)).ok,false);
+  assert.equal((await w.call(get,app+'?onlinePrintTransfer='+id)).ok,false);
+  const record=(await w.call(get,receiver)).payload;
+  assert.equal(record.title,'eBay · Packing slip');
+  assert.equal(record.base64,pdf);
+  assert.equal(record.orderNumbers,undefined);
+  await w.call({type:'OG_ONLINE_PRINT_DONE',transferId:id},receiver);
+  assert.equal((await w.call(get,receiver)).payload.base64,undefined);
 });
 
 test('signed PDF popup fallback follows only an armed TikTok opener and deduplicates tab events', async () => {
@@ -285,6 +308,7 @@ for (const mode of ['blob', 'signed-popup']) test(`real extension carries a TikT
     if (url.origin !== ogOrigin) return route.abort();
     if (url.pathname === '/Invsto/pending-tiktok-orders.html') return route.fulfill({contentType: 'text/html; charset=utf-8', body: `<!doctype html><meta charset="utf-8"><main><h1>TikTok orders</h1><p id="tk-status"></p><div id="tk-label-batch"></div></main><script>
       window.jobs=[];window.attachments=[];window.savedFiles={};window.supabase={auth:{getSession:async()=>({data:{session:{user:{id:'staff'}}}})},storage:{from:()=>({upload:async(path,blob)=>{savedFiles[path]=blob;return {};},createSignedUrl:async path=>({data:{signedUrl:URL.createObjectURL(savedFiles[path])}})})},rpc:async(name,args)=>name==='list_print_stations'?{data:[{id:'shipping',name:'Online shipping printer',paired:true,online:true,printer_connected:true,printer_name:'DYMO 5XL',pdf_print_ready:true}]}:name==='attach_tiktok_label_batch'?(attachments.push(args),{data:{}}):(jobs.push({name,args}),{data:{id:'job'}})};
+      window.TikTokFulfillment={openLabels:orders=>orders.length===1 && orders[0].id==='order'};
       </script><script src="vendor/pdf-lib/pdf-lib.min.js"></script><script src="shipping-pdf.js"></script><script src="shipping-label-print.js"></script><script src="print-stations.js"></script><script src="tiktok-labels.js"></script><script>TikTokLabels.start({db:supabase,user:{id:'staff'},refresh:async()=>{},getOrders:()=>[{id:'order',order_number:'577620684385522369',buyer_username:'fixture',lines:[]}]});</script>`});
     const path = url.pathname.slice('/Invsto/'.length);
     if (!/^[\w./-]+$/.test(path) || path.includes('..')) return route.abort();
@@ -306,8 +330,10 @@ for (const mode of ['blob', 'signed-popup']) test(`real extension carries a TikT
   await source.getByRole('button', {name: 'Print through OG', exact: true}).click();
   const receiver = await opened;
   await expect(receiver.locator('[data-label-save]')).toBeEnabled({timeout:15000});
-  await receiver.locator('[data-page-orders]').fill('577620684385522369');await receiver.locator('[data-label-confirm]').check();await receiver.locator('[data-label-save]').click();await expect(receiver.locator('[data-label-print]')).toBeEnabled();assert.equal(await receiver.evaluate(()=>attachments.length),1);await receiver.locator('[data-label-print]').click();
+  await receiver.locator('[data-page-orders]').fill('577620684385522369');await receiver.locator('[data-label-confirm]').check();await receiver.locator('[data-label-save]').click();
+  // The completion review opens the printer picker automatically after saving.
   await expect(receiver.locator('[data-destination]')).toBeEnabled({timeout: 15000});
+  assert.equal(await receiver.evaluate(()=>attachments.length),1);
   await receiver.locator('[data-destination]').selectOption('shipping');
   assert.equal(await receiver.evaluate(() => jobs.length), 0);
   await receiver.screenshot({path: fileURLToPath(new URL('test-results/tiktok-online-printer.png', root))});

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "OG eBay Order Link",
   "description": "Connects eBay, TikTok and Whatnot orders, receipts and shipping evidence to Invsto.",
-  "version": "1.0.36",
+  "version": "1.0.37",
   "permissions": [
     "alarms",
     "storage",
@@ -44,6 +44,12 @@
     }
   ],
   "content_scripts": [
+    {
+      "matches": ["https://www.ebay.com/sh/ord/prt*"],
+      "js": ["ebay-print-documents.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    },
     {
       "matches": ["https://www.ebay.com/sh/ord/*","https://www.ebay.com/mes/transactionlist*","https://www.ebay.com/Cancel/Details*"],
       "js": ["performance-reader.js"], "run_at": "document_idle"

@@ -1,11 +1,21 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Print stations · Invsto</title>
-<link rel="stylesheet" href="add-item.css"><link rel="stylesheet" href="print-stations.css?v=20261105-dymo-recovery">
+<link rel="stylesheet" href="add-item.css"><link rel="stylesheet" href="print-stations.css?v=20261228-ebay-docs">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head><body class="add-body"><header class="header"><h1>Invsto</h1></header>
 <main id="print-stations-page" class="print-stations-page">
 <h1>Print stations</h1><p>Send your labels to a named computer, even when you are in another location.</p>
 <p id="print-page-status" role="status">Loading your print stations…</p><button id="print-refresh" type="button">Refresh status</button>
+<section id="ebay-documents">
+  <details>
+    <summary>Print an eBay PDF</summary>
+    <p>In eBay, choose <strong>Print documents</strong>, select <strong>4 × 6</strong> and check the pages you need. Use <strong>Print through Invsto</strong> or download the PDF and choose it here.</p>
+    <label data-file-label>Choose a 4 × 6 PDF <input type="file" accept=".pdf,application/pdf"></label>
+    <p data-status role="status"></p>
+    <p><a data-preview target="_blank" rel="noopener" hidden>Preview PDF</a></p>
+    <button type="button" data-choose disabled>Choose computer and printer</button>
+  </details>
+</section>
 <section><h2>Your printers</h2><div id="print-station-list"></div></section>
 <section id="print-setup" hidden><h2>Add a printer</h2>
 <ol><li>Name this printer below, for example “Sandra — shipping 5XL.”</li><li>On that Windows computer, download the helper, extract the ZIP, and double-click <strong>Install-Print-Station.cmd</strong>.</li><li>Choose its DYMO printer and enter the pairing code shown here. Leave the computer awake and the printer connected.</li></ol>
@@ -20,4 +30,7 @@
 <section id="print-quality-help"><h2>Blank labels even though DYMO prints normally?</h2><p>Update the Windows helper to <strong>1.2.1</strong> on the printing computer. It uses DYMO’s barcode-and-graphics setting for item, bag and location labels.</p><p><a class="print-download-link" href="downloads/Invsto-Print-Station-Windows.zip?v=1.2.1" download>Download helper 1.2.1</a></p><p>Extract all files, then run <strong>Install-Print-Station.cmd</strong>. Your existing printer pairings are kept. After updating, send one test label and check the text and QR codes before printing a batch.</p></section>
 <section><h2>Recent print jobs</h2><p>“Sent to printer” means the printer software accepted the request. Check the printer for the physical labels. An interrupted job is never automatically reprinted.</p><div id="print-job-list"></div></section>
 </main><script src="initSupabase.js"></script>
-  <script src="task-notifications.js?v=20261010-catalogue-requests" defer></script><script src="admin-nav.js?v=packaging-20261008"></script><script src="print-stations.js?v=20261105-dymo-recovery"></script></body></html>
+  <script src="task-notifications.js?v=20261010-catalogue-requests" defer></script><script src="admin-nav.js?v=packaging-20261008"></script><script src="print-stations.js?v=20261228-ebay-docs"></script>
+<script src="shipping-pdf.js?v=20261228-ebay-docs"></script>
+<script src="shipping-label-print.js?v=20261228-ebay-docs"></script>
+<script src="ebay-document-print.js?v=20261228"></script></body></html>

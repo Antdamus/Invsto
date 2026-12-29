@@ -34,7 +34,7 @@
     }
     return [...pages].sort((a,b)=>a-b);
   }
-  async function inspect(bytes,{geometryOnly=false}={}){
+  async function inspect(bytes,{geometryOnly=false,checkAllSizes=false}={}){
     if(!bytes?.byteLength||bytes.byteLength>MAX_BYTES)throw new Error('Shipping PDFs must be smaller than 10 MB.');
     if(!PDFLib)PDFLib=await loadPDFLib();
     let doc;
@@ -48,6 +48,7 @@
     }
     const count=doc.getPageCount();
     if(count<1||count>MAX_PAGES)throw new Error('Choose a PDF with 1–100 pages.');
+    if(checkAllSizes)doc.getPages().forEach((page,i)=>validatePage(page,i+1));
     return {doc,count};
   }
   function validatePage(page,number){

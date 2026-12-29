@@ -12,6 +12,7 @@ files+=('claim-export.js','report-csv-probe.js')
 files+=('performance-background.js','performance-reader.js')
 files+=('tiktok-receipt-launch-background.js','tiktok-receipt-launch-bridge.js')
 files+=('tiktok-receipt-image.js','tiktok-receipt-window.js')
+files+=('ebay-print-documents.js',)
 (folder/'claim-export.js').write_bytes((root/'weekly-ebay-claims.js').read_bytes())
 with zipfile.ZipFile(root/'downloads/OG-eBay-Order-Link.zip','w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
  for name in files:
@@ -24,6 +25,6 @@ release = {
  'sha256': hashlib.sha256((root/'downloads/OG-eBay-Order-Link.zip').read_bytes()).hexdigest(),
 }
 (root/'downloads/og-ebay-order-link-release.json').write_text(
- json.dumps(release, indent=2) + '\n', encoding='utf-8'
+ json.dumps(release, indent=2) + '\n', encoding='utf-8', newline='\n'
 )
 print(f"Built OG-eBay-Order-Link.zip and release metadata ({manifest['version']})")

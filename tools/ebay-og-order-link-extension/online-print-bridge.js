@@ -13,13 +13,19 @@
       if (!transferId) { post({manual: true}); return; }
       try {
         const response = await chrome.runtime.sendMessage({type: 'OG_ONLINE_PRINT_GET', transferId});
-        post(response?.ok ? response.payload : {error: response?.error || 'Could not receive the PDF. Send it from TikTok again.'});
+        post(response?.ok ? response.payload : {error: response?.error || 'Could not receive the PDF. Send it again from the original page.'});
       } catch (_) { post({error: 'Reload the updated extension and this page, then try again.'}); }
     }
     if (event.data?.type === 'OG_ONLINE_PRINT_COMPLETE' && transferId) {
       await chrome.runtime.sendMessage({type: 'OG_ONLINE_PRINT_DONE', transferId, result: event.data.result}).catch(() => {});
     }
   });
+  // Invsto's eBay document picker also supports manually downloaded files.
+  // Signal readiness in case the site requested its PDF before document_idle.
+  if (transferId && params.get('ebayDocuments') === '1') {
+    window.postMessage({type: 'OG_EBAY_PRINT_BRIDGE_READY'}, location.origin);
+    return;
+  }
   const script = document.createElement('script');
   script.src = chrome.runtime.getURL('online-print-page.js');
   script.onerror = () => {

@@ -12,18 +12,19 @@
     const tail=new TextDecoder('latin1').decode(bytes.subarray(Math.max(0,bytes.length-4096)));
     if(!head.includes('%PDF-')||!tail.includes('%%EOF'))throw new Error('This saved PDF is incomplete. Download the full shipping label from eBay and use Replace Label / Send Label to OG to attach it again. No print request was sent.');
   }
-  async function printSaved({bucket='ebay-labels',path,title='Shipping label'}){
+  function printSaved({bucket='ebay-labels',path,title='Shipping label'}){
+    return printPdf({bucket,path,title});
+  }
+  function printEbayDocuments({bytes,title}){
+    return printPdf({bucket:'ebay-labels',title,documents:bytes});
+  }
+  async function printPdf({bucket,path,title,documents}){
     if(busy)throw new Error('Finish the open shipping print request first.');
-    if(bucket!=='ebay-labels'||!path)throw new Error('Attach an eBay shipping PDF before printing.');
+    if(bucket!=='ebay-labels'||(!path && !documents))throw new Error('Attach an eBay shipping PDF before printing.');
     busy=true;
     try {
-      const {data,error}=await window.supabase.storage.from(bucket).createSignedUrl(path,120);
-      if(error||!data?.signedUrl)throw new Error(error?.message||'Could not open the saved shipping PDF.');
-      const response=await fetch(data.signedUrl,{cache:'no-store',signal:AbortSignal.timeout(30000)});
-      if(!response.ok)throw new Error('Could not download the saved shipping PDF. Try again.');
-      if(Number(response.headers.get('content-length'))>window.shippingPdf.MAX_BYTES)throw new Error('Shipping PDFs must be smaller than 10 MB.');
-      const bytes=new Uint8Array(await response.arrayBuffer());
-      await assertComplete(bytes);
+      const bytes=documents || await downloadForLocalPrint(bucket,path);
+      if(documents)await assertComplete(bytes);
       let info,renderRequired=false;
       try{info=await window.shippingPdf.inspect(bytes);}
       catch(error){
@@ -32,7 +33,7 @@
         try{info={count:opened.pdf.numPages};renderRequired=true;}
         finally{await opened.task.destroy();}
       }
-      const destination=await window.printStations.chooseDestination({documentType:'pdf',pageCount:info.count,allowBrowserPrint:true,documentTitle:title});
+      const destination=await window.printStations.chooseDestination({documentType:'pdf',pageCount:info.count,allowBrowserPrint:!documents,documentTitle:title,ebayDocuments:!!documents});
       if(destination.browserPrint){
         await printLocal({bucket,path,title},bytes);
         return {mode:'browser'};
@@ -40,6 +41,15 @@
       const prepared=renderRequired
         ? await prepareProtectedLabel(bytes,destination.pages.join(','))
         : await window.shippingPdf.prepare(bytes,destination.pages.join(','));
+      // A print-only document has no order attachment. Retain it privately only
+      // after explicit Send and validation of the pages for the 5XL.
+      if(documents){
+        const {data:{session}={}}=await window.supabase.auth.getSession();
+        if(!session)throw new Error('Sign in to Invsto before sending documents.');
+        path=`online-print/${session.user.id}/${hex(await crypto.subtle.digest('SHA-256',bytes))}.pdf`;
+        const {error}=await window.supabase.storage.from(bucket).upload(path,new Blob([bytes],{type:'application/pdf'}),{contentType:'application/pdf',upsert:false});
+        if(error && !['409','Duplicate'].includes(String(error.statusCode||error.code)) && !/already exists/i.test(error.message||''))throw error;
+      }
       let binary='';for(let offset=0;offset<prepared.bytes.length;offset+=32768)binary+=String.fromCharCode(...prepared.bytes.subarray(offset,offset+32768));
       const pdfBase64=btoa(binary), hash=hex(await crypto.subtle.digest('SHA-256',prepared.bytes));
       const key='invsto.print.shipping.pending.'+hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${path}\n${hash}\n${destination.pages.join(',')}\n${destination.copies}`)));
@@ -50,7 +60,9 @@
       try {job=await window.printStations.rpc('enqueue_shipping_label_print',{_station_id:destination.stationId,_request_id:pending.requestId,_pdf_base64:pdfBase64,_copies:destination.copies,_source_path:path,_source_pages:destination.pages,_title:title});}
       catch(error){if(/^(P0001|22023|42501|23514|23503)$/.test(error.code||''))localStorage.removeItem(key);throw error;}
       localStorage.removeItem(key);
-      return {jobId:job.id,message:`Queued ${prepared.pageCount*destination.copies} shipping label(s) for ${destination.name}. View Print stations for status.`};
+      const count=prepared.pageCount*destination.copies;
+      const unit=documents?(count===1?'page':'pages'):'shipping label(s)';
+      return {jobId:job.id,message:`Queued ${count} ${unit} for ${destination.name}. View Print stations for status.`};
     } finally {busy=false;}
   }
   async function run(button,options){
@@ -181,5 +193,5 @@
     catch(error){window.alert(error.message||'Could not print the shipping label. Try Open PDF.');}
     finally{if(button){button.disabled=false;button.textContent=original;}}
   }
-  window.shippingLabelPrint={printSaved,run,assertComplete,printLocal,runLocal};
+  window.shippingLabelPrint={printSaved,printEbayDocuments,run,assertComplete,printLocal,runLocal};
 })();

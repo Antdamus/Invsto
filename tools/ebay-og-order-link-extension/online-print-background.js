@@ -4,6 +4,18 @@
   const PREFIX = 'ogOnlinePrint:', MAX = 10 * 1024 * 1024, TTL = 60 * 60 * 1000;
   const CAPTURE = 'ogTikTokPrintCapture:', transfers = new Map(), fetching = new Set();
   function isTikTok(source, sender) { return source.origin === 'https://seller-us.tiktok.com' && !(sender.frameId > 0); }
+  function isEbayPrint(source, sender) {
+    if (source.origin !== 'https://www.ebay.com' || !/^\/sh\/ord\/prt(?:\/widget)?\/?$/.test(source.pathname)) return false;
+    if (!Number.isInteger(sender.tab?.id) || !sender.tab.url) return false;
+    const top = new URL(sender.tab.url);
+    return top.origin === source.origin && /^\/(?:ship|sh\/ord)(?:\/|$)/.test(top.pathname);
+  }
+  function ebayTitle(documents) {
+    const names = new Map([['shippingLabel','Shipping label'], ['packingSlip','Packing slip'],
+      ['orderReceipt','Order receipt'], ['addressLabel','Address label'], ['pickList','Pick list']]);
+    if (!Array.isArray(documents) || !documents.length || documents.some(key => !names.has(key))) throw new Error('Check the selected eBay documents.');
+    return 'eBay · ' + [...new Set(documents)].map(key => names.get(key)).join(' + ');
+  }
   function isLabelUrl(value) {
     try { const url = new URL(value); return url.origin === 'https://seller-us.tiktok.com' && /^\/easesafe\/oec_fulfillment_doc_na\/object\/[a-zA-Z0-9_-]+$/.test(url.pathname); }
     catch (_) { return false; }
@@ -24,7 +36,7 @@
   function validatePdf(base64) {
     if (typeof base64 !== 'string' || !base64 || base64.length > Math.ceil(MAX / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new Error('Choose a PDF smaller than 10 MB.');
     const binary = atob(base64);
-    if (binary.length > MAX || !binary.slice(0, 1024).includes('%PDF-') || !binary.slice(-4096).includes('%%EOF')) throw new Error('TikTok returned an incomplete PDF. Download the full PDF and try again.');
+    if (binary.length > MAX || !binary.slice(0, 1024).includes('%PDF-') || !binary.slice(-4096).includes('%%EOF')) throw new Error('Incomplete PDF. Download the full PDF and try again.');
   }
   async function handle(message, sender) {
     const source = senderUrl(sender), tiktokOrders = message.type==='OG_ONLINE_PRINT_SEND' ? message.payload?.tiktokOrders===true : source.pathname.endsWith('/pending-tiktok-orders.html') && source.searchParams.has('tiktokLabels');
@@ -36,8 +48,10 @@
       else if ((await chrome.storage.session.get(key))[key]?.id === message.transferId) await chrome.storage.session.remove(key);
       return {ok: true};
     }
-    if (message.type === 'OG_ONLINE_PRINT_SEND') {
-      if (!isTikTok(source, sender)) throw new Error('Open TikTok Seller Center to send a label.');
+    const ebay = message.type === 'OG_EBAY_PRINT_DOCUMENTS';
+    if (ebay || message.type === 'OG_ONLINE_PRINT_SEND') {
+      if (ebay ? !isEbayPrint(source, sender) : !isTikTok(source, sender)) throw new Error('Open the marketplace print page to send a PDF.');
+      const title = ebay ? ebayTitle(message.payload?.documents) : 'TikTok shipping label';
       validatePdf(message.payload?.base64);
       if (!validId(message.payload?.transferId)) throw new Error('Invalid print transfer.');
       const transferId = message.payload.transferId, key = PREFIX + transferId;
@@ -46,8 +60,10 @@
       if (expired.length) await chrome.storage.local.remove(expired);
       const existing = stored[key];
       if (existing && Date.now() - existing.createdAt <= TTL) return {ok: true, transferId};
-      await chrome.storage.local.set({[key]: {transferId, base64: message.payload.base64, title: 'TikTok shipping label', target: target.href, createdAt: Date.now(),orderNumbers:validOrders(message.payload.orderNumbers)}});
+      await chrome.storage.local.set({[key]: {transferId, base64: message.payload.base64, title, target: target.href, createdAt: Date.now(),
+        ...(ebay ? {marketplace:'ebay'} : {orderNumbers:validOrders(message.payload.orderNumbers)})}});
       target.searchParams.set(tiktokOrders?'tiktokLabels':'onlinePrintTransfer', transferId);
+      if (ebay) target.searchParams.set('ebayDocuments', '1');
       try { await chrome.tabs.create({url: target.href, active: true}); }
       catch (error) { await chrome.storage.local.remove(key); throw error; }
       return {ok: true, transferId};
@@ -58,19 +74,20 @@
     const key = PREFIX + id, record = (await chrome.storage.local.get(key))[key];
     if (!record || record.target !== target.href || Date.now() - record.createdAt > TTL) {
       if (record && Date.now() - record.createdAt > TTL) await chrome.storage.local.remove(key);
-      throw new Error('This label handoff expired. Send the PDF from TikTok again.');
+      throw new Error('This print request expired. Send the PDF again from the original page.');
     }
+    if ((record.marketplace === 'ebay') !== (source.searchParams.get('ebayDocuments') === '1')) throw new Error('Open the original print request.');
     if (message.type === 'OG_ONLINE_PRINT_GET') return {ok: true, payload: record};
     if (message.type === 'OG_ONLINE_PRINT_DONE') {
-      await chrome.storage.local.set({[key]: {transferId: id, target: record.target, createdAt: record.createdAt, completed: true, result: String(message.result || 'Print request completed.').slice(0, 400)}});
+      await chrome.storage.local.set({[key]: {transferId: id, target: record.target, createdAt: record.createdAt, marketplace: record.marketplace, completed: true, result: String(message.result || 'Print request completed.').slice(0, 400)}});
       return {ok: true};
     }
     return {ok: false};
   }
   function dispatch(message, sender) {
-    if (message.type !== 'OG_ONLINE_PRINT_SEND') return handle(message, sender);
+    if (!['OG_ONLINE_PRINT_SEND','OG_EBAY_PRINT_DOCUMENTS'].includes(message.type)) return handle(message, sender);
     // The MAIN-world probe and tab fallback may both finish for the same PDF.
-    const key = `${sender.tab?.id}:${message.payload?.transferId}`;
+    const key = `${message.type}:${sender.tab?.id}:${sender.frameId || 0}:${message.payload?.transferId}`;
     if (!transfers.has(key)) transfers.set(key, handle(message, sender).finally(() => transfers.delete(key)));
     return transfers.get(key);
   }
@@ -110,7 +127,7 @@
   chrome.tabs.onCreated?.addListener(tab => { void capturePdfTab(tab).catch(() => {}); });
   chrome.tabs.onUpdated?.addListener((_id, change, tab) => { if (change.url || change.status === 'complete') void capturePdfTab(tab).catch(() => {}); });
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!['OG_ONLINE_PRINT_SEND', 'OG_ONLINE_PRINT_GET', 'OG_ONLINE_PRINT_DONE', 'OG_TIKTOK_PRINT_BEGIN', 'OG_TIKTOK_PRINT_CANCEL'].includes(message?.type)) return false;
+    if (!['OG_ONLINE_PRINT_SEND', 'OG_EBAY_PRINT_DOCUMENTS', 'OG_ONLINE_PRINT_GET', 'OG_ONLINE_PRINT_DONE', 'OG_TIKTOK_PRINT_BEGIN', 'OG_TIKTOK_PRINT_CANCEL'].includes(message?.type)) return false;
     dispatch(message, sender).then(sendResponse).catch(error => sendResponse({ok: false, error: error.message}));
     return true;
   });

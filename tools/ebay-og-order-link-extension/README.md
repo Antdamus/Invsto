@@ -14,6 +14,21 @@ This unpacked Chrome/Edge extension adds OG shortcuts to eBay pages that show bu
 
 ## Check and distribute updates
 
+### Edge and Chrome 1.0.37
+
+On the eBay label page, open **Print documents**, choose **4 × 6**, and select
+the documents you want. For a packing slip alone, uncheck **Shipping label**.
+Once the preview updates, choose **Print through Invsto**, select the computer
+and 5XL, check pages and copies, and press **Send**. The default is the entire
+preview. Cancel before sending to leave the queue unchanged. The ordinary
+eBay **Print** button is still available for local or letter-size printing.
+
+If the preview is unavailable, download the 4 × 6 PDF and choose **Print an
+eBay PDF** in Invsto Print stations. This also works without the extension.
+Neither option attaches documents to orders, changes tracking or buys postage.
+Update the unpacked extension on the sending computer, reload it and refresh
+eBay. Existing PDF-ready stations need no helper update.
+
 Version 1.0.36 also rejects black frames containing a large centered play icon.
 
 Version 1.0.35 rejects blank TikTok video captures and adds **Capture from window**
