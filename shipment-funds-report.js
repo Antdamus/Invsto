@@ -2,6 +2,7 @@ import { ebayCell } from './shipment-ebay-status.mjs?v=20261214-ebay-status';
 import { buildShipmentFundsReport, heldOrderGroups, reportCsv } from './shipment-funds-report.mjs?v=20261228-carrier-forecast';
 import { transitForecast } from './shipment-funds-forecast.mjs?v=20261228-carrier-forecast';
 import { renderWaitingTimeline } from './shipment-funds-timeline.mjs?v=20261223-timeline';
+import { carrierDayPanel } from './shipment-carrier-day.mjs?v=20261229-carrier-scans';
 import { money } from './shipment-watch-money.mjs?v=20261206-reconcile';
 import { accountGroupLabels, buildAccountFunds, reconcileShipmentPayments } from './shipment-funds-account.mjs?v=20261224-pickup';
 import { renderAccountFunds } from './shipment-funds-account-view.mjs?v=20261224-handoff-total';
@@ -12,6 +13,7 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp
 const date = value => value ? new Date(value).toLocaleString('en-US', {timeZone:'America/New_York',dateStyle:'medium',timeStyle:'short'}) : 'Not verified';
 let db, report, page = 0, generation = 0, busy = false, timer;
 const holdControls = $('hold-controls');
+const carrierDay = carrierDayPanel($('carrier-day'),rpc);
 let cancelCheck, baseline, verifiedAt, recalculate, cutoffTimer, lastCheck;
 const DELIVERY_CHECK = 60000, FINANCIAL_CHECK = 15 * DELIVERY_CHECK;
 function holdMessage(text, warning = false) {
@@ -474,6 +476,7 @@ function render(result, failed, automatic, queueUnavailable, packingAvailable) {
   renderTable();
 }
 function clearReport() {
+  carrierDay.clear();
   $('report-jumps').hidden = true;
   clearTimeout(cutoffTimer);
   recalculate = null;
@@ -656,6 +659,7 @@ async function refresh(checkHolds = false, automatic = false, historyExport = fa
     $('report-scope').hidden = false;
     $('report-scope').textContent = `${orders.length.toLocaleString()} orders in the current financial check · ${source.historyOrders.toLocaleString()} earlier deliveries in full history only. Current checks include active shipments, holds, open issues and orders needing verification.`;
     recalculate(automatic);
+    carrierDay.show(market,source.records);
     $('report-export').disabled = false;
     $('report-status').textContent = source.queueUnavailable || report.scanQueue.unknown.orders
       ? 'Report ready with unverified Pending Orders status. Reload to retry.'
@@ -664,7 +668,7 @@ async function refresh(checkHolds = false, automatic = false, historyExport = fa
       holdMessage(overdueChange(oldTotal, report.overdueHeld));
       $('report-status').textContent = 'eBay holds refreshed. Delivery dates use saved tracking.';
       button.scrollIntoView({block:'nearest'});
-    } else if (!oldTotal && ['#shipping-handoff','#shipping-issues','#carrier-scans','#first-scan','#tracking-review','#waiting-holds','#held-orders','#overdue-holds'].includes(location.hash)) {
+    } else if (!oldTotal && ['#carrier-day','#shipping-handoff','#shipping-issues','#carrier-scans','#first-scan','#tracking-review','#waiting-holds','#held-orders','#overdue-holds'].includes(location.hash)) {
       $(location.hash.slice(1)).scrollIntoView({block:location.hash === '#overdue-holds' ? 'center' : 'start'});
     }
   } catch (error) {
