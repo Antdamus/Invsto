@@ -43,6 +43,11 @@ async function checkPackage(key:string,p:any){
       ?await shippo(key,'/tracks/',{carrier:p.carrier,tracking_number:p.tracking_number,metadata:p.id})
       :await shippo(key,'/tracks/'+encodeURIComponent(p.carrier)+'/'+encodeURIComponent(p.tracking_number));
     const event=trackingEvent(data,p,{source:'poll'});
+    if(p.mode==='delivery_history'){
+      if(!event.delivered_at)return false;
+      await rpc('shipment_watch_apply',{_id:p.id,_event:{...event,movement_check_source:'delivery_history'}});
+      return true;
+    }
     await rpc('shipment_watch_apply',{_id:p.id,_event:event});
     if(p.mode==='register'){
       const {error}=await service.from('shipment_watch_packages').update({registered_at:new Date().toISOString()}).eq('id',p.id);
@@ -50,6 +55,8 @@ async function checkPackage(key:string,p:any){
     }
     return true;
   }catch(error){
+    // A missing history is retried separately. Never set an active tracking error on a closed delivery.
+    if(p.mode==='delivery_history')return false;
     const known=error instanceof Error && /^(Shippo |The carrier |The tracking |Tracking identity|Registration saved)/.test(error.message);
     await service.from('shipment_watch_packages').update({last_error:known?(error as Error).message:'Tracking check interrupted. A later check is scheduled.',next_check_at:new Date(Date.now()+60*60*1000).toISOString()}).eq('id',p.id);
     return false;
@@ -84,6 +91,11 @@ Deno.serve(async request=>{
         if(secrets?.key&&secrets.enabled){
           await repairUnconfirmedCarrier();
           const jobs=await rpc('shipment_watch_jobs');
+          if(jobs.length<15){
+            // Keep primary tracking independent if optional delivery history is unavailable.
+            const history=await rpc('shipment_delivery_history_jobs',{_slots:15-jobs.length}).catch(()=>[]);
+            jobs.push(...history);
+          }
           let successes=0;
           for(let i=0;i<jobs.length;i+=3){const results=await Promise.all(jobs.slice(i,i+3).map((p:any)=>checkPackage(secrets.key,p)));successes+=results.filter(Boolean).length;}
           continueQueue=jobs.length===15&&successes===jobs.length;

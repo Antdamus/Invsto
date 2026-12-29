@@ -52,6 +52,7 @@ before(async()=>{
  await db.exec(await readFile(new URL('../supabase/migrations/20261228184000_shipment_carrier_eta.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261229024500_shipment_scan_log.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261229025000_shipment_daily_scans.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261229030000_shipment_delivery_scan_history.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -105,6 +106,34 @@ test('carrier scan log captures intermediate stops once, survives replay and exc
  assert.equal(all.flatMap(p=>p.scans).length,4);
  assert.equal(all[0].orders[0].order_id,oid);
  assert.equal(Date.parse(all[0].first_scan),Date.parse(history[1].status_date));
+});
+
+test('history-only checks fill a recent delivery once without changing its status or timing',async()=>{
+ const id=await pack();
+ const when=new Date(Date.now()-80000).toISOString(), arrived=new Date(Date.now()-360000).toISOString();
+ const jobs=()=>val('select shipment_delivery_history_jobs(1) value');
+ await apply(id,{status:'DELIVERED',delivered_at:when,status_at:when,accepted_at:arrived});
+ assert.deepEqual(await jobs(),[]);
+ await db.exec("update shipment_watch_settings set enabled=true,secret_id=gen_random_uuid()");
+ assert.deepEqual(await jobs(),[],'never register a delivery');
+ await db.exec("update shipment_watch_packages set registered_at=now(),registration_attempt_at=now()");
+ assert.deepEqual(await val('select shipment_delivery_history_jobs(0) value'),[]);
+ assert.equal((await jobs())[0].mode,'delivery_history');
+ assert.deepEqual(await jobs(),[]);
+ const snapshot=()=>val('select to_jsonb(p) value from shipment_watch_packages p');
+ const before=await snapshot();
+ const event={status:'RETURNED',movement_check_source:'delivery_history',delivered_at:when,
+   scans:[{at:arrived,kind:'package_arrived'},{at:when,kind:'delivered'}]};
+ await apply(id,{...event,carrier:'fedex'});
+ await apply(id,{...event,delivered_at:arrived});
+ assert.equal(await val('select count(*)::int value from shipment_carrier_scans'),0);
+ await apply(id,event);
+ assert.deepEqual(await snapshot(),before);
+ assert.equal(await val('select count(*)::int value from shipment_carrier_scans'),2);
+ await db.exec("update shipment_watch_packages set delivery_history_attempt_at=now()-interval '2 hours'");
+ assert.deepEqual(await jobs(),[]);
+ await db.exec('set role authenticated');
+ await assert.rejects(jobs(),/denied/);
 });
 
 test('carrier days use Eastern midnight, include older deliveries and exclude staff-only and stopped packages',async()=>{
