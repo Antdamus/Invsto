@@ -50,6 +50,8 @@ before(async()=>{
  await db.exec(financeIndex.slice(0,financeIndex.indexOf('create function public.shipment_watch_page')));
  await db.exec(await readFile(new URL('../supabase/migrations/20261204010000_shipment_tracking_identity.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261228184000_shipment_carrier_eta.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261229024500_shipment_scan_log.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261229025000_shipment_daily_scans.sql',import.meta.url),'utf8'));
 });
 after(()=>db?.close());
 beforeEach(async()=>{
@@ -66,6 +68,58 @@ const pack=async()=>{
  return await val('select id value from shipment_watch_packages limit 1');
 };
 const apply=(id,event)=>db.query('select shipment_watch_apply($1,$2)',[id,{tracking_number:track,carrier:'usps',status:'PRE_TRANSIT',status_at:new Date().toISOString(),movement_checked:true,movement_check_source:'carrier_poll',last_movement_at:event.accepted_at||null,...event}]);
+
+test('carrier scan log captures intermediate stops once, survives replay and excludes label and scheduling events',async()=>{
+ const id=await pack();
+ await db.exec("update shipment_watch_packages set registration_attempt_at=now()");
+ const at=n=>new Date(Date.now()-n*60000).toISOString();
+ const expected={carrier:'usps',tracking_number:track};
+ const event=(n,code,status='TRANSIT')=>({status,status_date:at(n),substatus:{code}});
+ const history=[event(50,'label_created','PRE_TRANSIT'),event(45,'package_accepted'),event(40,'package_arrived'),
+   event(20,'delivery_rescheduled'),event(10,'package_departed')];
+ const data=trackingEvent({...expected,tracking_status:history.at(-1),tracking_history:history},expected,{source:'poll'});
+ assert.deepEqual(data.scans.map(s=>s.kind),['package_accepted','package_arrived','package_departed']);
+ await apply(id,data);
+ await apply(id,data);
+ assert.equal(await val("select next_check_at between now()+interval '14 minutes' and now()+interval '15 minutes' value from shipment_watch_packages"),true);
+ const notice=trackingEvent({...expected,tracking_status:history[3]},expected);
+ assert.equal(notice.accepted_at,null);
+ assert.deepEqual(notice.scans,[]);
+ const late=event(30,'package_processed');
+ await apply(id,trackingEvent({...expected,tracking_status:late},expected));
+ assert.equal(await val('select count(*)::int value from shipment_carrier_scans'),4);
+ assert.equal(await val('select status_at=$1 value from shipment_watch_packages',[history.at(-1).status_date]),true);
+ await assert.rejects(apply(id,{...data,carrier:'ups'}),/identity/);
+ await apply(id,{...data,scans:[{kind:'transit',at:at(-30)},{kind:'transit',at:at(60*24*34)},{kind:'label_created',at:at(15)}]});
+ assert.equal(await val('select count(*)::int value from shipment_carrier_scans'),4);
+ await assert.rejects(db.exec('select shipment_carrier_day()'),/Active admin/);
+ await db.exec(`set test.actor='${other}';set role authenticated`);
+ await assert.rejects(db.exec('select * from shipment_carrier_scans'),/denied/);
+ await assert.rejects(db.exec("select shipment_carrier_day('bad')"),/Unknown marketplace/);
+ await assert.rejects(db.exec("select shipment_carrier_day('all','2099-01-01')"),/earlier date/);
+ assert.deepEqual((await val("select shipment_carrier_day('tiktok') value")).packages,[]);
+ const day=await val('select shipment_carrier_day() value');
+ assert.equal(day.active,1);
+ const prior=await val("select shipment_carrier_day('ebay',$1::date-1) value",[day.today]);
+ const all=[...day.packages,...prior.packages];
+ assert.equal(all.flatMap(p=>p.scans).length,4);
+ assert.equal(all[0].orders[0].order_id,oid);
+ assert.equal(Date.parse(all[0].first_scan),Date.parse(history[1].status_date));
+});
+
+test('carrier days use Eastern midnight, include older deliveries and exclude staff-only and stopped packages',async()=>{
+ const id=await pack();
+ await db.exec(`set test.actor='${other}'`);
+ const read=day=>val("select shipment_carrier_day('all',$1) value",[day]);
+ assert.equal((await read('2024-03-10')).packages.length,0);
+ await db.exec(`update shipment_watch_packages set accepted_at='2024-03-10T04:59:59Z',
+   last_movement_at='2024-03-10T05:00Z',delivered_at='2024-03-11T04:00Z' where id='${id}'`);
+ assert.deepEqual((await read('2024-03-09')).packages[0].scans.map(s=>s.kind),['first']);
+ assert.deepEqual((await read('2024-03-10')).packages[0].scans.map(s=>s.kind),['transit']);
+ assert.deepEqual((await read('2024-03-11')).packages[0].scans.map(s=>s.kind),['delivered']);
+ await db.exec("update shipment_watch_packages set stopped_at=now()");
+ assert.equal((await read('2024-03-11')).packages.length,0);
+});
 
 test('carrier ETA changes without a scan, rejects replay, and can be withdrawn independently of movement',async()=>{
  const id=await pack();

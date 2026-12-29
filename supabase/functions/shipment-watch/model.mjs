@@ -1,6 +1,8 @@
 const states = new Set(['PRE_TRANSIT','TRANSIT','DELIVERED','RETURNED','FAILURE','UNKNOWN']);
 const acceptance = new Set(['package_accepted','package_arrived','package_departed','package_processed','out_for_delivery','package_delivered','package_forwarded']);
 const movement = new Set([...acceptance,'package_processing','delivery_attempted','notice_left','delivered']);
+// Holds and pickup notices show carrier handling but do not restart the movement clock.
+const handling = new Set([...movement,'package_held','pickup_available','package_damaged','location_inaccessible']);
 const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const tracking = value => String(value || '').replace(/[\s-]/g,'').toUpperCase();
 
@@ -21,13 +23,24 @@ export function trackingEvent(data, expected, {source = 'webhook'} = {}) {
   const status = states.has(current.status) && (date(current.status_date) || ['PRE_TRANSIT','UNKNOWN'].includes(current.status)) ? current.status : 'UNKNOWN';
   const events = [...(Array.isArray(data.tracking_history) ? data.tracking_history : []),current];
   const valid = events.filter(e => date(e?.status_date));
-  const possession = valid.filter(e => ['TRANSIT','DELIVERED','RETURNED'].includes(e.status) || acceptance.has(e.substatus?.code));
-  const accepted = possession.map(e => date(e.status_date)).sort()[0] || null;
+  // Keep only physical scans. Label creation, scheduling and delay notices are
+  // not handoffs, even if a carrier calls a delay TRANSIT. The current event
+  // often repeats the last history row.
+  const byScan = new Map();
+  for (const e of valid) {
+    const code = e.substatus?.code;
+    const kind = e.status === 'DELIVERED' ? 'delivered' : e.status === 'RETURNED' ? 'returned'
+      : handling.has(code) ? code : !code && e.status === 'TRANSIT' ? 'transit' : null;
+    if (!kind) continue;
+    const at = date(e.status_date);
+    const key = at + '/' + kind;
+    const details = String(e.status_details || e.substatus?.text || '').trim().slice(0,240);
+    if (!byScan.has(key) || details) byScan.set(key,{at,kind,details});
+  }
+  const scans = [...byScan.values()].sort((a,b) => a.at.localeCompare(b.at));
+  const accepted = scans[0]?.at || null;
   const delivered = valid.filter(e => e.status === 'DELIVERED').map(e => date(e.status_date)).sort()[0] || null;
-  // Carrier event times, never object_updated/check time. Delay/scheduling notices do not restart the clock.
-  // Shippo also documents TRANSIT events without a substatus as carrier scans.
-  const lastMovement = valid.filter(e => movement.has(e.substatus?.code) || (!e.substatus?.code && ['TRANSIT','DELIVERED'].includes(e.status)))
-    .map(e => date(e.status_date)).sort().at(-1) || null;
+  const lastMovement = scans.filter(s => s.kind === 'transit' || movement.has(s.kind)).at(-1)?.at || null;
   // A replayed webhook (or a response without history) cannot prove that no newer scan exists.
   // Webhooks still advance movement/delivery immediately; only a fresh API lookup certifies absence.
   const historyChecked = source === 'poll' && Array.isArray(data.tracking_history) && data.tracking_history.length > 0
@@ -37,7 +50,7 @@ export function trackingEvent(data, expected, {source = 'webhook'} = {}) {
   return {tracking_number:expected.tracking_number,carrier:expected.carrier,status,
     status_at:date(current.status_date),details:String(current.status_details || current.substatus?.text ||
       (status === 'UNKNOWN' ? (Array.isArray(data.messages) ? data.messages.map(m => m.text || m.message || m.code || '').filter(Boolean).join('; ') : '') || 'The carrier returned no usable tracking status. Delivery and acceptance remain unconfirmed.' : '')).slice(0,500),
-    accepted_at:accepted,delivered_at:delivered,last_movement_at:lastMovement,
+    accepted_at:accepted,delivered_at:delivered,last_movement_at:lastMovement,scans,
     // original_eta can survive a withdrawal and is not the current ETA.
     estimated_delivery_date:status === 'TRANSIT' || status === 'PRE_TRANSIT' ? deliveryDay(data.eta) : null,
     movement_checked:historyChecked,movement_check_source:source === 'poll' ? 'carrier_poll' : 'webhook'};
