@@ -5029,7 +5029,7 @@ function getRelatedEventsForLineIds(lineIds = []) {
 
 function getEventLabel(event) {
   if (event.category === "revert") return "Reverted";
-  if (event.category === "label") return event.action === "cleared" ? "Shipping label cleared from pending orders" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached";
+  if (event.category === "label") return event.action === "cleared" ? "Shipping label removed" : event.source === "label-restore" ? "Shipping label restored" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached";
   if (event.category === "task") {
     if (isHistoryExtraPhotoTaskEvent(event)) return "Order history evidence";
     if (isPendingOrderLineNoteTaskEvent(event)) return "Order line note";
@@ -5407,12 +5407,12 @@ function getExtraLabelEventsForOrderNumbers(orderNumbers = []) {
     if (!events.has(key)) events.set(key, event);
   });
   return [...events.values()]
-    .filter((event) => event.action === "extra_label")
+    .filter((event) => ["extra_label", "restored_proof"].includes(event.action))
     .filter((event) => (event.order_numbers || []).some((orderNumber) => wanted.has(normalizeEbayOrderNumber(orderNumber))))
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 }
 
-function renderExtraLabelEvents(orderNumbers = []) {
+function renderExtraLabelEvents(orderNumbers = [], showDeletion = false) {
   const events = getExtraLabelEventsForOrderNumbers(orderNumbers);
   if (!events.length) return "";
 
@@ -5424,7 +5424,7 @@ function renderExtraLabelEvents(orderNumbers = []) {
         return `
           <article>
             <div>
-              <strong>Extra label ${events.length - index}</strong>
+              <strong>${event.action === "restored_proof" ? "Restored shipping proof" : `Extra label ${events.length - index}`}</strong>
               <span>${escapeHtml(formatDateTime(event.created_at))} - ${escapeHtml(event.signed_by_email || "Unknown user")}</span>
               <span>Tracker: ${escapeHtml(trackingText || "Not captured yet")}</span>
               ${["manual-label-upload", "extension-append"].includes(event.source)
@@ -5432,6 +5432,7 @@ function renderExtraLabelEvents(orderNumbers = []) {
                 : `<span>${evidenceCount} forgotten-item photo${evidenceCount === 1 ? "" : "s"}</span>`}
             </div>
             <button type="button" class="secondary-btn history-label-open-btn" data-history-extra-label-open="${escapeHtml(event.id)}">Open Extra Label</button> <button type="button" class="secondary-btn history-label-open-btn" data-history-extra-label-print="${escapeHtml(event.id)}">Print extra label</button>
+            ${showDeletion ? `<button type="button" class="secondary-btn" data-delete-history-orders="${escapeHtml(orderNumbers.join(","))}" data-delete-history-path="${escapeHtml(event.label_file_path)}" data-delete-history-extra="${escapeHtml(event.id)}">Delete label</button>` : ""}
           </article>
         `;
       }).join("")}
@@ -5507,6 +5508,7 @@ function renderGroupLabelControl(group, orders = []) {
     ? `Attached ${formatDateTime(attachedOrder.label_uploaded_at)} - ${attachedCount >= orderCount ? `covers ${orderCount} ${orderWord}` : `${attachedCount} of ${orderCount} ${orderWord}`}`
     : `No label attached - ${orderCount} ${orderWord}`;
   const extraLabelEvents = getExtraLabelEventsForOrderNumbers(orderNumbers);
+  const allowDeletion = state.employee?.active === true && !isReturnsWorkbenchPage();
   const encodedOrderNumbers = escapeHtml(orderNumbers.join(","));
 
   return `
@@ -5522,9 +5524,10 @@ function renderGroupLabelControl(group, orders = []) {
           ${labelPath ? `<button type="button" class="secondary-btn history-label-open-btn" data-history-label-open-group="${encodedOrderNumbers}">Open Label</button> <button type="button" class="secondary-btn history-label-open-btn" data-history-label-print-group="${encodedOrderNumbers}">Print shipping label</button>` : ""}
           <button type="button" class="secondary-btn history-label-btn" data-history-label-group="${encodedOrderNumbers}">${labelPath ? "Replace Label" : "Add Label"}</button>
           ${labelPath ? `<button type="button" class="secondary-btn history-label-btn" data-history-label-extra-group="${encodedOrderNumbers}">Add Extra Label</button>` : ""}
+          ${allowDeletion && labelPath ? `<button type="button" class="secondary-btn" data-delete-history-orders="${encodedOrderNumbers}" data-delete-history-path="${escapeHtml(labelPath)}">Delete label</button>` : ""}
         </div>
       </div>
-      ${extraLabelEvents.length ? renderExtraLabelEvents(orderNumbers) : ""}
+      ${extraLabelEvents.length ? renderExtraLabelEvents(orderNumbers, allowDeletion) : ""}
     </div>
   `;
 }
@@ -7073,7 +7076,7 @@ function renderEventList() {
     const label = event.category === "revert"
       ? "Order reverted"
       : event.category === "label"
-        ? event.action === "cleared" ? "Shipping label cleared from pending orders" : event.action === "extra_label" ? "Extra shipping label added" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached"
+        ? event.action === "cleared" ? "Shipping label removed" : event.source === "label-restore" ? "Shipping label restored" : event.action === "extra_label" ? "Extra shipping label added" : event.action === "replaced" ? "Shipping label replaced" : "Shipping label attached"
         : event.category === "return"
           ? getEventLabel(event)
           : event.category === "task"
@@ -7092,13 +7095,14 @@ function renderEventList() {
       : event.category === "revert" || event.category === "label" || event.category === "task"
       ? "is-admin"
       : event.action === "cancelled" ? "is-cancelled" : "";
+    const removal = event.category === "label" && event.action === "cleared" ? event.label_metadata : null;
     const eventDetail = getDisplayHistoryNote(event.notes) || event.task_question || event.label_metadata?.notes || event.label_file_path || event.payload?.disposition || "No note recorded.";
     return `
       <article class="event-card">
         <span class="history-status ${eventStatusClass}">${escapeHtml(label)}</span>
-        <h3>${escapeHtml(event.signed_by_email || "Unknown user")}</h3>
+        <h3>${escapeHtml(removal ? removal.clearedByName || "Recorded in Deleted labels" : event.signed_by_email || "Unknown user")}</h3>
         <div class="event-meta">
-          <span>${escapeHtml(formatDateTime(event.created_at))}</span>
+          <span>${escapeHtml(formatDateTime(removal?.clearedAt || event.created_at))}</span>
           <span>${Number(event.order_line_ids?.length || event.payload?.reverted_lines || event.order_numbers?.length || 0).toLocaleString()} line(s)${escapeHtml(units)}</span>
           ${gps ? `<span>${escapeHtml(gps)}</span>` : ""}
           ${store ? `<span>${escapeHtml(store)}</span>` : ""}
@@ -10099,18 +10103,18 @@ async function attachHistoryLabelToOrder(transferPayload) {
   const destinationPath = awaiting.orderNumbers.length > 1
     ? [
       "bulk-labels",
-      `${safeStorageSegment(metadata.labelId || metadata.shipmentId || transferPayload.transferId || crypto.randomUUID(), "bulk-label")}.pdf`,
+      `${safeStorageSegment(metadata.labelId || metadata.shipmentId || transferPayload.transferId || crypto.randomUUID(), "bulk-label")}-${crypto.randomUUID()}.pdf`,
     ].join("/")
     : [
       safeStorageSegment(awaiting.orderNumbers[0], "order"),
-      `${shipmentSegment}.pdf`,
+      `${shipmentSegment}-${crypto.randomUUID()}.pdf`,
     ].join("/");
 
   const { error: uploadError } = await supabase.storage
     .from(EBAY_LABEL_BUCKET)
     .upload(destinationPath, blob, {
       contentType: "application/pdf",
-      upsert: true,
+      upsert: false,
     });
   if (uploadError) throw new Error(uploadError.message || "Could not upload the eBay label PDF.");
 
@@ -10212,14 +10216,14 @@ async function attachHistoryExtraLabelToOrder(transferPayload) {
   await window.shippingLabelPrint.assertComplete(blob);
   const destinationPath = [
     "extra-labels",
-    `${safeStorageSegment(metadata.labelId || metadata.shipmentId || transferPayload.transferId || crypto.randomUUID(), "extra-label")}.pdf`,
+    `${safeStorageSegment(metadata.labelId || metadata.shipmentId || transferPayload.transferId || crypto.randomUUID(), "extra-label")}-${crypto.randomUUID()}.pdf`,
   ].join("/");
 
   const { error: uploadError } = await supabase.storage
     .from(EBAY_LABEL_BUCKET)
     .upload(destinationPath, blob, {
       contentType: "application/pdf",
-      upsert: true,
+      upsert: false,
     });
   if (uploadError) throw new Error(uploadError.message || "Could not upload the extra eBay label PDF.");
 
@@ -11955,7 +11959,7 @@ function mergeBackfilledTrackingIntoLoadedState(group, patch) {
 }
 
 function handleOpenHistoryExtraLabelButtonClick(eventId) {
-  const event = state.labelEvents.find((entry) => entry.id === eventId);
+  const event = [...state.labelEvents,...state.relatedLabelEvents].find((entry) => entry.id === eventId);
   if (!event?.label_file_path) {
     window.alert("Could not find that extra label file.");
     return;
@@ -12053,6 +12057,10 @@ async function startLabelTrackingBackfill() {
 }
 
 function setupListeners() {
+  if (state.employee?.active === true && !isReturnsWorkbenchPage()) {
+    window.OGHistoryLabelArchive?.start({client: supabase, admin: isAdminUser(), esc: escapeHtml,
+      tracking: getLabelTrackingDisplay, refresh: loadOrderHistory});
+  }
   setupHistorySearchAutofillGuard();
   $("refresh-history")?.addEventListener("click", refreshHistoryAndReturns);
   $("refresh-return-queue")?.addEventListener("click", loadReturnQueue);
@@ -12166,7 +12174,7 @@ function setupListeners() {
     const button=event.target.closest('[data-history-label-print-group],[data-history-extra-label-print],#print-history-label');
     if(!button)return;
     let order;
-    if(button.dataset.historyExtraLabelPrint)order=state.labelEvents.find(row=>row.id===button.dataset.historyExtraLabelPrint);
+    if(button.dataset.historyExtraLabelPrint)order=[...state.labelEvents,...state.relatedLabelEvents].find(row=>row.id===button.dataset.historyExtraLabelPrint);
     else if(button.id==='print-history-label')order=getAwaitingHistoryLabelOrder(state.awaitingLabelGroup);
     else order=getAttachedHistoryOrder(getHistoryLabelTarget(button.dataset.historyLabelPrintGroup)?.orders||[]);
     if(!order?.label_file_path){window.alert('No saved shipping PDF is attached.');return;}

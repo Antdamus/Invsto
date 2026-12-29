@@ -16,6 +16,14 @@ Removal cancels unsent Invsto updates for those orders. A request already submit
 
 Completed orders and labels already used for a completed scan are protected. A change to the available barcodes requires a new scan before checkout. The private PDF and an administrative record of the prior associations are retained.
 
+## Order History and recovery
+
+Staff can choose **Delete label** on a main or extra label in **Order History**. Confirm the file, tracking and affected orders. A shared main label can be removed from individual orders. The archive retains the original private PDF, its association with each order, the staff member’s name and account ID, and the server time. This also covers new removals in Pending Orders. The action does not cancel postage or change eBay tracking, stock, payment or completed scans.
+
+Admins open **Order History → Deleted labels** to search by order, tracking, file or employee, preview the PDF and restore it to the original order. A newer main label stays in place. If shipping is blocked on a closed order, the PDF returns as historical proof only. A pending order with a payment hold must be reviewed before a label can be restored. Restoration does not submit any tracking to eBay.
+
+Choose **Restoration history** to see both actions and who performed them. There is no permanent-delete action. Storage policies prevent Invsto users, including admins, from overwriting or deleting retained PDFs even after restoration.
+
 ## Operations
 
 Apply `20261229060500_ebay_label_tracking.sql` and deploy `ebay-label-tracking` with its database ticket configuration before updating the web assets. The existing seller connection needs the `sell.fulfillment` scope. Only the attachment procedure can queue new sends for inventory staff. It records the original attachment ID and the exact line selection inside the label transaction.
@@ -24,6 +32,8 @@ After commit, pg_net invokes the worker. The `invsto-ebay-label-tracking` cron j
 
 Apply `20261229063500_remove_pending_shipping_label.sql` after the tracking migration and before publishing removal controls. The inventory staff procedure validates the exact file and label events for each selected order. The existing scan triggers refresh the barcode index. Administrators can inspect `ebay_order_label_clear_events` for the previous associations.
 
-Run `node --test tests/ebay-label-tracking.test.mjs tests/order-shipping-labels.test.mjs tests/shipping-label-scan-database.test.mjs` with Playwright Chromium installed. Set `INVSTO_LABEL_BROWSER=webkit` for phone WebKit checks. Tests use fake orders, local PostgreSQL and simulated eBay responses.
+Apply `20261229065500_history_label_archive.sql` before the Order History frontend. It shares the label removal transaction across the two screens. Only active inventory staff can remove a link. Recovery and archive listing validate active admin membership on the server. The archive stores a snapshot, and the original PDF stays in the private `ebay-labels` bucket. Keep both the database records and the private objects in backups.
+
+Run `node --test tests/ebay-label-tracking.test.mjs tests/order-shipping-labels.test.mjs tests/shipping-label-scan-database.test.mjs tests/history-label-archive.test.mjs` with Playwright Chromium installed. Set `INVSTO_LABEL_BROWSER=webkit` for phone WebKit checks. Tests use fake orders, local PostgreSQL and simulated eBay responses.
 
 See [eBay order management](https://www.developer.ebay.com/develop/guides/sell/order-management-guide) and [tracking items you’ve sold](https://www.ebay.com/help/selling/shipping-items/tracking-items-youve-sold?id=4088).

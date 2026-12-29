@@ -106,12 +106,21 @@ async function trackingDatabase(t) {
   await db.exec(`
     create role anon; create role authenticated; create role service_role;
     create schema auth; create schema storage; create schema net; create schema cron;
-    create function auth.uid() returns uuid language sql as $$select '${id(99)}'::uuid$$;
+    set test.actor='${id(99)}';
+    create function auth.uid() returns uuid language sql as $$select current_setting('test.actor')::uuid$$;
+    create table employees(user_id uuid,display_name text,email text,role text,active boolean);
+    insert into employees values ('${id(99)}','Sales Staff','staff@example.org','employee',true),
+      ('${id(98)}','Store Owner','owner@example.org','admin',true),
+      ('${id(97)}','Former Admin','ex@example.org','admin',false);
     create function auth.email() returns text language sql as $$select 'staff@example.org'$$;
     create function public.can_manage_inventory() returns boolean language sql as $$select true$$;
     create function public.ebay_fulfillment_block(o jsonb,l jsonb) returns text language sql as $$
-      select case when o->>'status'='blocked' then 'blocked' end $$;
+      select case when o->>'status' in ('blocked','cancelled') then 'blocked' end $$;
     create table storage.objects(bucket_id text,name text);
+    grant usage on schema storage to authenticated;
+    grant select,delete,update on storage.objects to authenticated;
+    alter table storage.objects enable row level security;
+    create policy existing_access on storage.objects to authenticated using(true) with check(true);
     insert into storage.objects values('ebay-labels','manual-labels/test.pdf');
     create table calls(ticket uuid);
     create function net.http_post(url text,headers jsonb,body jsonb,timeout_milliseconds int) returns void
@@ -125,7 +134,8 @@ async function trackingDatabase(t) {
     create table shipping_label_scan_checks(line_id text, consumed_at timestamptz, context jsonb, matched_tracking text);
     create table ebay_order_label_clear_events(id uuid primary key,order_ids uuid[],reason text,
       requested_via text,previous_order_labels jsonb,previous_label_events jsonb);
-    create table ebay_order_label_events(id uuid primary key default gen_random_uuid(), action text, order_ids uuid[],
+    create table ebay_order_label_events(id uuid primary key default gen_random_uuid(),
+      action text check(action in ('attached','replaced','extra_label','tracking_backfilled','cleared')), order_ids uuid[],
       order_line_ids uuid[],order_numbers text[],label_storage_bucket text,label_file_path text,label_metadata jsonb,
       signed_by uuid,signed_by_email text,source text,created_at timestamptz default now(),shipment_id text);
     insert into ebay_orders(id,order_number,buyer_username,status) values
@@ -136,7 +146,7 @@ async function trackingDatabase(t) {
       ('${id(21)}','${id(2)}','66','93',1),('${id(31)}','${id(3)}','77','94',1);
   `);
   for(const filename of ['20261003200000_manual_shipping_label_uploads.sql','20261229060500_ebay_label_tracking.sql',
-    '20261229063500_remove_pending_shipping_label.sql']){
+    '20261229063500_remove_pending_shipping_label.sql','20261229065500_history_label_archive.sql']){
     await db.exec(await readFile(new URL('../supabase/migrations/'+filename,import.meta.url),'utf8'));
   }
   const label={path:'manual-labels/test.pdf',order_ids:[id(1),id(2)],ebay_line_ids:[id(11),id(21)],
@@ -214,4 +224,74 @@ test('removal is scoped, atomic, reversible in the audit, and prevents late eBay
   assert.equal((await sql(`select state from ebay_label_tracking_jobs where order_id='${id(2)}'`))[0].state,'sent');
   await db.exec('set role anon');
   await assert.rejects(remove(extra,newA),/permission denied/);
+});
+
+test('employee deletions retain immutable PDFs, record staff and time and allow admin-only recovery',async t=>{
+  const {db,sql,id,label,attach}=await trackingDatabase(t);
+  await attach(1,label);
+  const doc=label.path;
+  const targets=await sql(`select o.id order_id,array[e.id] event_ids,true is_primary,
+    o.label_uploaded_at::text uploaded_at from ebay_orders o join ebay_order_label_events e
+    on o.id=any(e.order_ids) order by o.id`);
+  const remove=(path,...links)=>db.query('select delete_history_shipping_label($1,$2)',[path,JSON.stringify(links)]);
+  const list=(q='')=>db.query('select * from deleted_shipping_labels($1,0)',[q]).then(r=>r.rows);
+  const restore=async key=>(await db.query('select restore_history_shipping_label($1) kind',[key])).rows[0].kind;
+  await assert.rejects(remove(doc,...targets),/not in Order History/);
+  await db.exec(`update ebay_orders set status='fulfilled';update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=quantity;
+    update ebay_label_tracking_jobs set state='sent',run_id=null;set role authenticated;set test.actor='${id(97)}'`);
+  await assert.rejects(remove(doc,...targets),/Inventory access/);
+  await assert.rejects(list(),/admins/);
+  await db.exec(`set test.actor='${id(99)}'`);
+  await remove(doc,targets[0]);
+  await assert.rejects(list(),/admins/);
+  await assert.rejects(sql('select * from ebay_label_archive'),/permission denied/);
+  await assert.rejects(sql('delete from ebay_label_archive'),/permission denied/);
+  assert.deepEqual(await sql('delete from storage.objects returning name'),[]);
+  assert.deepEqual(await sql("update storage.objects set name='changed.pdf' returning name"),[]);
+  await db.exec('reset role');
+  const [a]=await sql('select * from ebay_label_archive');
+  assert.equal(a.deleted_by,id(99));assert.equal(a.deleted_by_name,'Sales Staff');assert.ok(a.deleted_at);
+  assert.equal(a.order_id,id(1));
+  assert.deepEqual((await sql('select label_file_path from ebay_orders order by id')).map(o=>o.label_file_path),[null,doc,null]);
+  await db.exec('set role authenticated');
+  await assert.rejects(restore(a.id),/admins/);
+  await db.exec(`set test.actor='${id(98)}'`);
+  const [deleted]=await list('STAFF');
+  assert.equal(deleted.id,a.id);assert.equal(deleted.tracking,job.tracking);
+  assert.equal((await list(deleted.order_number)).length,1);
+  assert.equal((await list('unrelated')).length,0);
+  assert.deepEqual(await sql('delete from storage.objects returning name'),[]);
+  assert.equal(await restore(a.id),'attached');
+  assert.equal(await restore(a.id),'attached');
+  assert.equal((await list()).length,0);
+  const [log]=await sql("select * from deleted_shipping_labels('',0,true)");
+  assert.equal(log.deleted_by_name,'Sales Staff');assert.equal(log.restored_by_name,'Store Owner');assert.ok(log.restored_at);
+  assert.deepEqual(await sql('delete from storage.objects returning name'),[]);
+  await db.exec('reset role');
+  assert.equal((await sql('select restored_by from ebay_label_archive'))[0].restored_by,id(98));
+  assert.equal((await sql("select * from ebay_order_label_events where source='label-restore'")).length,1);
+  assert.equal((await sql("select * from ebay_label_tracking_jobs where state='sent'")).length,2);
+  assert.equal((await sql("select * from ebay_orders where status='fulfilled' and label_file_path is not null")).length,2);
+  assert.equal((await sql("select * from ebay_order_lines where line_status='fulfilled'")).length,4);
+  await remove(doc,targets[1]);
+  const [second]=await list();
+  await db.exec(`update ebay_orders set status='cancelled' where id='${id(2)}'`);
+  assert.equal(await restore(second.id),'restored_proof');
+  assert.equal((await sql(`select label_file_path from ebay_orders where id='${id(2)}'`))[0].label_file_path,null);
+});
+
+test('restoring an old label preserves a newer primary and never queues tracking',async t=>{
+  const {db,sql,id,label,attach}=await trackingDatabase(t);
+  const first={...label,order_ids:[id(1)],ebay_line_ids:undefined};
+  await attach(1,first);
+  await db.exec(`insert into storage.objects values('ebay-labels','manual-labels/second.pdf')`);
+  await attach(2,{...first,path:'manual-labels/second.pdf'});
+  await db.exec(`update ebay_orders set status='fulfilled'`);
+  const [link]=await sql(`select o.id order_id,array[e.id] event_ids,true is_primary,o.label_uploaded_at::text uploaded_at
+    from ebay_orders o join ebay_order_label_events e on o.id=any(e.order_ids) and o.label_file_path=e.label_file_path`);
+  await db.query('select delete_history_shipping_label($1,$2)',[label.path,JSON.stringify([link])]);
+  await db.exec(`set test.actor='${id(98)}'`);
+  assert.equal((await sql('select restore_history_shipping_label(id) kind from ebay_label_archive'))[0].kind,'extra_label');
+  assert.equal((await sql(`select label_file_path from ebay_orders where id='${id(1)}'`))[0].label_file_path,'manual-labels/second.pdf');
+  assert.equal((await sql('select * from ebay_label_tracking_jobs')).length,0);
 });
