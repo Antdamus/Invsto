@@ -57,9 +57,10 @@
         if (!label.path) return;
         const key = `${label.bucket}:${label.path}`, old = labels.get(key);
         labels.set(key, old ? {...old, ...label,
+          targets: old.targets,
           jobs: [...(old.jobs || []), ...(label.jobs || [])],
           orderNumbers: [...new Set([...old.orderNumbers, ...label.orderNumbers])].sort(),
-        } : label);
+        } : {...label, targets: []});
       }
       for (const event of events) {
         const job = jobs.get(event.id);
@@ -72,6 +73,18 @@
       for (const order of orders || []) add({bucket: order.label_storage_bucket || "ebay-labels",
         path: order.label_file_path, metadata: order.label_metadata || {}, orderNumbers: [order.order_number],
         createdAt: order.label_uploaded_at});
+      // A shared PDF is one card, but it may have different audit events
+      // and a different primary/extra role on each visible order.
+      for (const label of labels.values()) {
+        const source = events.filter(e => e.label_file_path === label.path && e.label_storage_bucket === label.bucket);
+        for (const o of orders || []) {
+          const primary = o.label_file_path === label.path && (o.label_storage_bucket || "ebay-labels") === label.bucket;
+          const eventIds = source.filter(e => e.order_ids.includes(o.id)).map(e => e.id);
+          if (!primary && !eventIds.length) continue;
+          label.targets.push({number: o.order_number, order_id: o.id, event_ids: eventIds,
+            is_primary: primary, uploaded_at: primary ? o.label_uploaded_at || null : null});
+        }
+      }
       config.onOrdersLoaded?.(orders || []);
       return [...labels.values()];
     }
@@ -94,6 +107,84 @@
           </div>`).join("")}
       </div>`;
     }
+    function confirmRemoval(container, label) {
+      const dialog = document.createElement("dialog");
+      dialog.className = "order-label-remove-dialog";
+      dialog.setAttribute("aria-labelledby", "remove-shipping-label-title");
+      const shared = label.targets.length > 1;
+      const tracking = config.trackingDisplay(label.metadata);
+      dialog.innerHTML = `
+        <h2 id="remove-shipping-label-title">Remove shipping label?</h2>
+        <div class="label-remove-file"><strong>${esc(label.metadata.fileName || "Shipping label")}</strong>
+          ${tracking ? `<span>${esc(tracking)}</span>` : ""}</div>
+        <fieldset><legend>${shared ? "Choose orders to remove it from" : "Remove from this order"}</legend>
+          ${shared ? '<label><input type="checkbox" data-remove-all /> Select all listed orders</label>' : ""}
+          ${label.targets.map((target,i) => `<label>
+            ${shared ? `<input type="checkbox" data-remove-order value="${i}" />` : ""}
+            ${esc(target.number)}${target.is_primary ? " · Main label" : ""}</label>`).join("")}
+        </fieldset>
+        <p>Other labels stay attached. If you remove the main label, the next saved label takes its place.</p>
+        <p>Removing a label in Invsto won’t void postage or undo tracking already sent to eBay. A submission in progress may still finish.</p>
+        <div role="alert"></div>
+        <div class="label-remove-actions">
+          <button type="button" class="secondary-btn" data-cancel-removal autofocus>Cancel</button>
+          <button type="button" class="secondary-btn" data-confirm-removal>Remove label</button>
+        </div>`;
+      const choices = [...dialog.querySelectorAll("[data-remove-order]")];
+      const all = dialog.querySelector("[data-remove-all]"), submit = dialog.querySelector("[data-confirm-removal]");
+      const cancel = dialog.querySelector("[data-cancel-removal]");
+      const selected = () => shared ? choices.filter(c => c.checked).map(c => label.targets[Number(c.value)]) : label.targets;
+      let saving = false;
+      function update() {
+        if (!shared) return;
+        const n = selected().length;
+        all.checked = n === choices.length;
+        all.indeterminate = n > 0 && !all.checked;
+        submit.disabled = n === 0;
+        submit.textContent = n ? `Remove from ${n} order${n === 1 ? "" : "s"}` : "Remove label";
+      }
+      all?.addEventListener("change", () => choices.forEach(c => {c.checked = all.checked;}));
+      dialog.addEventListener("change", update);
+      dialog.addEventListener("keydown", e => e.stopPropagation());
+      dialog.addEventListener("cancel", e => {if (saving) e.preventDefault();});
+      dialog.addEventListener("close", () => dialog.remove());
+      cancel.addEventListener("click", () => dialog.close());
+      submit.addEventListener("click", async () => {
+        const targets = selected().map(({number, ...target}) => target);
+        if (saving || !targets.length) return;
+        saving = true; submit.disabled = cancel.disabled = true;
+        dialog.querySelector("fieldset").disabled = true;
+        submit.textContent = "Removing…";
+        const alert = dialog.querySelector('[role="alert"]');
+        alert.textContent = "";
+        try {
+          const {data, error} = await config.getClient().rpc("remove_pending_shipping_label",
+            {_path: label.path, _targets: targets});
+          if (error) throw error;
+          if (data?.removed !== targets.length) throw Error("Could not confirm removal. Refresh the saved labels.");
+          dialog.close();
+          const message = `Label removed from ${targets.length} order${targets.length === 1 ? "" : "s"}.`;
+          if (container === $("order-label-saved")) status(message);
+          else {
+            const notice = document.createElement("p");
+            notice.setAttribute("role", "status"); notice.textContent = message;
+            container.before(notice); setTimeout(() => notice.remove(), 6000);
+          }
+        } catch (error) {
+          alert.textContent = error.message || "Could not remove the label. Refresh and try again.";
+          cancel.disabled = false;
+          submit.hidden = true;
+          cancel.textContent = "Close";
+          cancel.focus();
+        } finally {
+          saving = false;
+          watchers.forEach(refresh => refresh());
+        }
+      });
+      update();
+      document.body.append(dialog);
+      dialog.showModal();
+    }
     function renderSaved(container, labels) {
       if (!container) return;
       const signature = JSON.stringify(labels);
@@ -108,8 +199,12 @@
           <div class="completion-photo-actions">
             <button type="button" class="secondary-btn" data-open-saved-label="${index}">Open PDF</button>
             <button type="button" class="secondary-btn" data-print-saved-label="${index}">Print shipping label</button>
+            ${label.bucket === "ebay-labels" && label.targets.length ? `<button type="button" class="secondary-btn" data-remove-saved-label="${index}">Remove label</button>` : ""}
           </div>
         </article>`).join("") : '<p class="completion-photo-help">No shipping labels saved for these orders yet.</p>';
+      container.querySelectorAll("[data-remove-saved-label]").forEach(button => button.addEventListener("click", () => {
+        confirmRemoval(container, labels[Number(button.dataset.removeSavedLabel)]);
+      }));
       container.querySelectorAll("[data-ebay-retry]").forEach(button => button.addEventListener("click", async () => {
         if (!window.confirm("Recheck this order and send the saved tracking if missing? eBay may mark it shipped and notify the buyer.")) return;
         button.disabled = true;

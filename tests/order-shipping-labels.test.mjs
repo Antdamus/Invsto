@@ -96,6 +96,15 @@ async function open(t, db, mobile = false, timezoneId = 'America/New_York') {
     }
     if (op === 'rpc') {
       db.calls.push(args);
+      if (args.name === 'remove_pending_shipping_label') {
+        if (db.removalError) return {error:{message:db.removalError}};
+        for (const link of args.args._targets) {
+          for (const row of db.events.filter(e=>link.event_ids.includes(e.id))) row.action='cleared';
+          const order=db.orders.find(o=>o.id===link.order_id);
+          if (link.is_primary) Object.assign(order,{label_file_path:null,label_status:'awaiting_label',label_metadata:{}});
+        }
+        return {data:{removed:args.args._targets.length}};
+      }
       if (args.name === 'list_pending_ebay_order_matches') {
         const a=args.args;
         if (db.failBuyerBatch && a._buyer_usernames.length) return {error:{message:'Could not load full buyer batch'}};
@@ -556,7 +565,7 @@ test('extension imports append multiple PDFs in checkout, preserve old labels, a
   assert.equal(await page.evaluate(()=>lines[0].order.label_file_path),'old/current.pdf');
   for (const tracking of ['000000000000','111111111111','222222222222','333333333333']) await expect(page.locator('#no-inventory-shipping-labels')).toContainText(tracking);
   assert.deepEqual(await page.locator('#no-inventory-shipping-labels button').allTextContents(),
-    Array.from({length:4},()=>['Open PDF','Print shipping label']).flat());
+    Array.from({length:4},()=>['Open PDF','Print shipping label','Remove label']).flat());
   for (const button of await saved.locator('[data-print-saved-label]').all()) await button.click();
   assert.equal(new Set(await page.evaluate(()=>prints.map(item=>item.path))).size,4);
   await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
@@ -808,6 +817,72 @@ test('real image-only PDF barcode decoding preserves leading zeros',async t=>{
   assert.deepEqual(result.trackingNumbers,['001234567890']);assert.deepEqual(result.barcodeValues,['001234567890']);assert.equal(result.allThermal,true);
 });
 
+test('remove shared saved label on phone confirms only checked orders and keeps the other PDF',async t=>{
+  const db=database(),page=await open(t,db,true);
+  await page.locator('[data-buyer-shipping-labels]').tap();
+  await pick(page,[['good.pdf',await pdf()]]);
+  await save(page);
+  await pick(page,[['mistake.pdf',await pdf(['1Z999AA10123456784'])]]);
+  await save(page);
+  const saved=page.locator('#order-label-saved');
+  const wrong=saved.locator('.order-saved-label').filter({hasText:'mistake.pdf'});
+  const remove=wrong.locator('[data-remove-saved-label]');
+  const dialog=page.locator('dialog.order-label-remove-dialog');
+  const calls=()=>db.calls.filter(c=>c.name==='remove_pending_shipping_label');
+  await remove.tap();
+  await expect(dialog).toContainText('1Z999AA10123456784');
+  await expect(dialog).toContainText('won’t void postage');
+  await expect(dialog.locator('[data-confirm-removal]')).toBeDisabled();
+  await dialog.locator('[data-remove-all]').check();
+  await expect(dialog.locator('[data-confirm-removal]')).toHaveText('Remove from 2 orders');
+  await dialog.locator('[data-cancel-removal]').tap();
+  await expect(dialog).toHaveCount(0);assert.equal(calls().length,0);
+  await remove.tap();
+  await dialog.getByText(db.orders[0].order_number).tap();
+  await expect(dialog.locator('[data-confirm-removal]')).toHaveText('Remove from 1 order');
+  await mkdir(new URL('../test-results',import.meta.url),{recursive:true});
+  await page.screenshot({path:'test-results/label-removal-mobile.png'});
+  assert.ok(await dialog.evaluate(d=>d.getBoundingClientRect().right<=innerWidth && d.scrollWidth<=d.clientWidth));
+  await dialog.locator('[data-confirm-removal]').tap();
+  await expect(wrong).not.toContainText(db.orders[0].order_number);
+  await expect(wrong).toContainText(db.orders[1].order_number);
+  assert.deepEqual(calls()[0].args,{_path:db.uploads[1].path,
+    _targets:[{order_id:'order-a',event_ids:['event-2'],is_primary:false,uploaded_at:null}]});
+  await remove.tap();
+  await expect(dialog.locator('[data-remove-order]')).toHaveCount(0);
+  await dialog.locator('[data-confirm-removal]').tap();
+  await expect(wrong).toHaveCount(0);
+  await expect(saved).toContainText('good.pdf');
+  assert.equal(db.orders[0].label_file_path,db.uploads[0].path);
+  assert.equal(calls().length,2);
+});
+
+test('remove label in checkout keeps a stale label on error and refreshes the main label after success',async t=>{
+  const db=database();
+  Object.assign(db.orders[0],{label_file_path:'outside/test.pdf',label_uploaded_at:'2026-12-20T10:00:00Z',
+    label_status:'label_uploaded',label_metadata:{fileName:'legacy.pdf',trackingNumber:'123456789012'}});
+  const page=await open(t,db);
+  await page.evaluate(async()=>openWorkerNoInventoryModal({lineIds:['line-a']}));
+  const saved=page.locator('#no-inventory-shipping-labels');
+  const remove=saved.locator('[data-remove-saved-label]');
+  const dialog=page.locator('dialog.order-label-remove-dialog');
+  await remove.click();
+  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#worker-no-inventory-modal')).toBeVisible();
+  db.removalError='The label changed. Refresh before removing it.';
+  await remove.click();
+  await dialog.locator('[data-confirm-removal]').click();
+  await expect(dialog.getByRole('alert')).toContainText('label changed');
+  await dialog.locator('[data-cancel-removal]').click();
+  await expect(saved).toContainText('legacy.pdf');
+  db.removalError=null;
+  await remove.click();
+  await dialog.locator('[data-confirm-removal]').click();
+  await expect(saved).toContainText('No shipping labels');
+  assert.equal(await page.evaluate(()=>state.selectedLine.label_file_path),null);
+  assert.equal(db.calls.filter(c=>c.name==='remove_pending_shipping_label').length,2);
+});
+
 test('shared FedEx PDF sends tracking only for checked lines and shows individual eBay exceptions',async t=>{
   const db=database(),page=await open(t,db,true);
   await page.evaluate(()=>{
@@ -946,7 +1021,7 @@ test('phone label uploads appear in both open checkout modes and pending PDFs pr
   await expect(desktop.locator('#no-inventory-shipping-labels')).toContainText('phone-label.pdf');
   await expect(mixed.locator('#bundle-shipping-labels')).toContainText('phone-label.pdf');
   assert.equal(await desktop.evaluate(()=>state.selectedLine.label_file_path),db.orders[0].label_file_path);
-  assert.deepEqual(await mixed.locator('#bundle-shipping-labels button').allTextContents(),['Open PDF','Print shipping label']);
+  assert.deepEqual(await mixed.locator('#bundle-shipping-labels button').allTextContents(),['Open PDF','Print shipping label','Remove label']);
   // Pending-upload safety remains enforced even when checkout is opened from another entry point.
   await mixed.evaluate(()=>openOrderShippingLabels(getCompletionPhotoLines('bundle')));await pick(mixed,[['not-saved.pdf',await pdf()]]);
   const count=db.calls.length;

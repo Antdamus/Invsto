@@ -36,6 +36,44 @@ const begin=(platform='ebay',ids=[lid])=>scalar('select begin_shipping_label_sca
 const scan=(sid,code)=>scalar('select verify_shipping_label_scan($1,$2) value',[sid,code]);
 const read=sid=>scalar('select read_shipping_label_scan($1) value',[sid]);
 const close=(id=lid)=>db.query("update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=quantity where id=$1",[id]);
+test('removal invalidates old scans and promotes the remaining barcode only on the selected order',async()=>{
+ const fresh='9400100000000123999',path='shared.pdf';
+ await db.exec('begin');
+ try {
+  await db.exec(`alter table ebay_orders add status text default 'pending', add label_status text default 'label_uploaded',
+    add label_storage_bucket text default 'ebay-labels',add label_uploaded_at timestamptz,add label_uploaded_by uuid,
+    add ebay_shipment_id text,add updated_at timestamptz;
+   alter table ebay_order_label_events add label_storage_bucket text default 'ebay-labels',
+    add order_line_ids uuid[], add order_numbers text[],add shipment_id text,add signed_by uuid;
+   create table ebay_order_label_clear_events(id uuid,order_ids uuid[],reason text,requested_via text,
+    previous_order_labels jsonb, previous_label_events jsonb);
+   create table ebay_label_tracking_jobs(event_id uuid,order_id uuid,state text check(state in ('queued','review')),
+    ticket uuid,run_id uuid,lease_until timestamptz,updated_at timestamptz,detail text);
+   update ebay_orders set label_file_path='${path}',buyer_username='buyer-a',label_metadata='{"trackingNumber":"${track}"}';
+   insert into ebay_order_label_events(id,order_ids,order_line_ids,order_numbers,action,label_file_path,label_metadata)
+    values('${worker}',array['${oid}','${oid2}']::uuid[],array['${lid}','${lid2}']::uuid[],
+      array['11-11111-11111','22-22222-22222'],'attached','${path}','{"trackingNumber":"${track}"}'),
+    ('${other}',array['${oid}']::uuid[],array['${lid}']::uuid[],array['11-11111-11111'],
+      'extra_label','new.pdf','{"trackingNumber":"${fresh}"}');`);
+  const migration=await readFile(new URL('../supabase/migrations/20261229063500_remove_pending_shipping_label.sql',import.meta.url),'utf8');
+  await db.exec(migration.replace(/^begin;/i,'').replace(/commit;\s*$/i,''));
+  assert.equal((await scan(await begin(),track)).ready,true);
+  const result=await scalar('select remove_pending_shipping_label($1,$2) value',
+    [path,JSON.stringify([{order_id:oid,event_ids:[worker],is_primary:true,uploaded_at:null}])]);
+  assert.equal(result.promoted,1);
+  assert.deepEqual((await db.query("select line_id,tracking from shipping_label_scan_index where platform='ebay' order by line_id")).rows,
+    [{line_id:lid,tracking:fresh},{line_id:lid2,tracking:track}]);
+  assert.deepEqual((await db.query('select order_ids,order_line_ids from ebay_order_label_events where id=$1',[worker])).rows,
+    [{order_ids:[oid2],order_line_ids:[lid2]}]);
+  await db.exec('savepoint before_stale_close');
+  await assert.rejects(close(),/Scan and match/);
+  await db.exec('rollback to savepoint before_stale_close');
+  const sid=await begin();
+  assert.equal((await scan(sid,track)).ready,false);
+  assert.equal((await scan(sid,fresh)).ready,true);
+  await close();
+ } finally {await db.exec('rollback');}
+});
 test('old clients and direct normal completions are blocked until an actual match',async()=>{
  await assert.rejects(close(),/Scan and match/);
  const sid=await begin();await assert.rejects(close(),/Scan and match/);

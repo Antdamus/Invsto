@@ -98,7 +98,7 @@ test('a separate package on other items is preserved and the new shipment must r
     : Response.json(path.endsWith('/shipping_fulfillment')?empty:order),async()=>true),/Waiting for eBay/);
 });
 
-test('real attachment + outbox: signed saves, replay, multiple lines, buyer boundaries, lease, retry and local holds', async t=>{
+async function trackingDatabase(t) {
   const db=new PGlite();
   t.after(()=>db.close());
   const sql=async s=>(await db.query(s)).rows;
@@ -121,9 +121,13 @@ test('real attachment + outbox: signed saves, replay, multiple lines, buyer boun
       label_storage_bucket text,label_metadata jsonb,label_status text,label_uploaded_at timestamptz,label_uploaded_by uuid,updated_at timestamptz);
     create table ebay_order_lines(id uuid primary key,order_id uuid,item_number text,transaction_id text,quantity int,
       line_status text default 'pending',fulfilled_quantity int default 0);
+    alter table ebay_orders add column ebay_shipment_id text;
+    create table shipping_label_scan_checks(line_id text, consumed_at timestamptz, context jsonb, matched_tracking text);
+    create table ebay_order_label_clear_events(id uuid primary key,order_ids uuid[],reason text,
+      requested_via text,previous_order_labels jsonb,previous_label_events jsonb);
     create table ebay_order_label_events(id uuid primary key default gen_random_uuid(), action text, order_ids uuid[],
       order_line_ids uuid[],order_numbers text[],label_storage_bucket text,label_file_path text,label_metadata jsonb,
-      signed_by uuid,signed_by_email text,source text);
+      signed_by uuid,signed_by_email text,source text,created_at timestamptz default now(),shipment_id text);
     insert into ebay_orders(id,order_number,buyer_username,status) values
       ('${id(1)}','11-12345-12341','user','pending'),('${id(2)}','11-12345-12342','user','pending'),
       ('${id(3)}','11-12345-12343','other','pending');
@@ -131,12 +135,18 @@ test('real attachment + outbox: signed saves, replay, multiple lines, buyer boun
       ('${id(11)}','${id(1)}','55','91',2),('${id(12)}','${id(1)}','55','92',1),
       ('${id(21)}','${id(2)}','66','93',1),('${id(31)}','${id(3)}','77','94',1);
   `);
-  for(const filename of ['20261003200000_manual_shipping_label_uploads.sql','20261229060500_ebay_label_tracking.sql']){
+  for(const filename of ['20261003200000_manual_shipping_label_uploads.sql','20261229060500_ebay_label_tracking.sql',
+    '20261229063500_remove_pending_shipping_label.sql']){
     await db.exec(await readFile(new URL('../supabase/migrations/'+filename,import.meta.url),'utf8'));
   }
   const label={path:'manual-labels/test.pdf',order_ids:[id(1),id(2)],ebay_line_ids:[id(11),id(21)],
     metadata:{carrier:'FedEx',trackingNumber:job.tracking,trackingNumbers:[job.tracking]}};
   const attach=(n,...labels)=>db.query('select attach_manual_shipping_labels($1,$2)',[id(n),JSON.stringify(labels)]);
+  return {db,sql,id,label,attach};
+}
+
+test('real attachment + outbox: signed saves, replay, multiple lines, buyer boundaries, lease, retry and local holds', async t=>{
+  const {db,sql,id,label,attach}=await trackingDatabase(t);
   await assert.rejects(attach(40,{...label,order_ids:[id(1),id(3)],ebay_line_ids:[id(11),id(31)]}),/single buyer/);
   await assert.rejects(attach(41,{...label,ebay_line_ids:[id(11),id(31)]}),/one eBay label/);
   await assert.rejects(attach(42,{...label,ebay_line_ids:[id(11)]}),/Review the selected/);
@@ -164,4 +174,44 @@ test('real attachment + outbox: signed saves, replay, multiple lines, buyer boun
   await assert.rejects(sql('select ticket from ebay_label_tracking_jobs'),/permission denied/);
   await assert.rejects(sql("select * from claim_ebay_label_tracking(gen_random_uuid())"),/permission denied/);
   assert.equal((await sql('select event_id,state,detail,carrier from ebay_label_tracking_jobs')).length,2);
+});
+
+test('removal is scoped, atomic, reversible in the audit, and prevents late eBay writes', async t=>{
+  const {db,sql,id,label,attach}=await trackingDatabase(t);
+  const extra='manual-labels/extra.pdf';
+  await db.exec(`insert into storage.objects values('ebay-labels','${extra}')`);
+  await attach(1,label);
+  await attach(2,{...label,path:extra,ebay_line_ids:undefined,metadata:{trackingNumber:'123456780003',trackingNumbers:['123456780003']}});
+  const targets=async path=>(await db.query(`select o.id order_id,array[e.id] event_ids,o.label_file_path=$1 is_primary,
+    case when o.label_file_path=$1 then o.label_uploaded_at::text end uploaded_at
+    from ebay_orders o join ebay_order_label_events e on o.id=any(e.order_ids)
+    where e.label_file_path=$1 and e.action<>'cleared' order by o.id`,[path])).rows;
+  const remove=async(path,...links)=>(await db.query('select remove_pending_shipping_label($1,$2) as result',[path,JSON.stringify(links)])).rows[0].result;
+  const [a,b]=await targets(label.path);
+  const [ea,eb]=await targets(extra);
+  const [worker]=await sql('select * from claim_ebay_label_tracking((select ticket from calls limit 1)) order by order_number');
+  await assert.rejects(remove(label.path,a,{...b,event_ids:[]}),/label changed/);
+  assert.equal((await targets(label.path)).length,2);
+  await db.exec(`update ebay_label_tracking_jobs set state='sent',run_id=null where order_id='${id(2)}'`);
+  assert.deepEqual(await remove(label.path,a),{removed:1,promoted:1,awaiting_label:0,stopped:1});
+  assert.equal((await sql(`select reserve_ebay_label_post('${worker.event_id}','${worker.run_id}') ok`))[0].ok,false);
+  await db.exec(`select retry_ebay_label_tracking('${worker.event_id}')`);
+  assert.deepEqual((await sql('select state from ebay_label_tracking_jobs order by order_id')).map(r=>r.state),['removed','sent']);
+  assert.deepEqual((await sql(`select label_file_path path from ebay_orders where id<>'${id(3)}' order by id`)).map(r=>r.path),[extra,label.path]);
+  await assert.rejects(remove(label.path,a),/label changed/);
+  await assert.rejects(remove(extra,ea),/label changed/);
+  assert.equal((await remove(extra,eb)).promoted,0);
+  assert.deepEqual(await targets(label.path),[b]);
+  const [newA]=await targets(extra);
+  await db.exec(`insert into shipping_label_scan_checks values('${id(11)}',now(),
+    jsonb_build_object('labels',jsonb_build_array(jsonb_build_object('ref','${extra}','tracking','123456780003'))),'123456780003')`);
+  await assert.rejects(remove(extra,newA),/used to close items/);
+  assert.equal((await remove(label.path,b)).awaiting_label,1);
+  assert.deepEqual(await sql(`select label_file_path,label_status,label_metadata from ebay_orders where id='${id(2)}'`),
+    [{label_file_path:null,label_status:'awaiting_label',label_metadata:{}}]);
+  assert.equal((await sql('select * from ebay_order_label_clear_events')).length,3);
+  assert.equal((await sql('select * from storage.objects')).length,2);
+  assert.equal((await sql(`select state from ebay_label_tracking_jobs where order_id='${id(2)}'`))[0].state,'sent');
+  await db.exec('set role anon');
+  await assert.rejects(remove(extra,newA),/permission denied/);
 });
