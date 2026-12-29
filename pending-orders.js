@@ -10684,6 +10684,7 @@ function setAllWorkerNoInventoryLines(checked) {
 function isWorkerNoInventoryDefaultSelectedLine(line) {
   return !window.OGPendingWork?.missingWatch?.(line.id)
     && !window.OGPendingWork?.missingBox?.(line.id)
+    && !window.OGPendingWork?.missingCgl?.(line.id)
     && !window.OGPendingWork?.cglRemake?.(line.id)
     && (state.workerNoInventoryVerifiedOnly
       ? Boolean(window.OGPendingShipments?.isVerified(line))
@@ -10734,6 +10735,7 @@ function renderWorkerNoInventoryList() {
           ${window.OGPendingShipments?.lineMarkup(line) || ""}
           ${window.OGPendingWork?.missingWatch?.(line.id) ? '<p class="missing-watch-badge">Watch missing · leave unchecked to ship the other items</p>' : ''}
           ${window.OGPendingWork?.missingBox?.(line.id) ? '<p class="missing-watch-badge">Missing box · leave unchecked to ship the other items</p>' : ''}
+          ${window.OGPendingWork?.missingCgl?.(line.id) ? '<p class="missing-watch-badge">Pending CGL · leave unchecked to ship the other items</p>' : ''}
           ${window.OGPendingWork?.cglRemake?.(line.id) ? '<p class="missing-watch-badge">CGL remake needed · leave unchecked to ship the other items</p>' : ''}
           <small>Qty ${Number(getRemainingLineQuantity(line) || line?.quantity || 1).toLocaleString()} - ${escapeHtml(storeName)} - ${escapeHtml(window.PendingInventory?.summary(line.id) || "No saved inventory attachment")}</small>
           ${replayHint(receiptLink)}
@@ -10890,7 +10892,7 @@ async function openWorkerNoInventoryModal(options = {}) {
   $("worker-no-inventory-error").textContent = "";
   setNoInventoryPhotoStatus("");
   $("worker-no-inventory-subtitle").textContent =
-    `Complete only the checked items for ${getBuyerLabel(line)}. Unchecked items stay pending. Leave items awaiting a watch, box or CGL remake unchecked to ship the rest. Selected items move to Packaging. Saved inventory attachments are deducted automatically; items without an attachment do not remove stock. ${state.workerNoInventoryVerifiedOnly ? "Verified shipment lines start selected even without a receipt screenshot." : "Items without a saved receipt screenshot start unchecked."} Signed by your account at ${getCheckoutStoreName() || "the selected store"}.`;
+    `Complete only the checked items for ${getBuyerLabel(line)}. Unchecked items stay pending. Leave items awaiting a watch, box, CGL certificate or remake unchecked to ship the rest. Selected items move to Packaging. Saved inventory attachments are deducted automatically. Items without an attachment do not remove stock. ${state.workerNoInventoryVerifiedOnly ? "Verified shipment lines start selected even without a receipt screenshot." : "Items without a saved receipt screenshot start unchecked."} Signed by your account at ${getCheckoutStoreName() || "the selected store"}.`;
   renderWorkerNoInventoryList();
   renderEbayLabelPanel();
   renderNoInventoryEvidencePhotos();

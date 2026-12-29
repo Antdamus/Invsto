@@ -324,14 +324,15 @@ test('verified shipment defaults override stale admin checks, retain missing-wat
   await p.evaluate(async()=>{
     state.adminSelectedLineIds=new Set(['verified-10']);
     selectOrderLine('verified-10');
-    window.OGPendingWork={missingWatch:id=>id==='verified-0',missingBox:id=>id==='verified-1',cglRemake:id=>id==='verified-2'};
+    window.OGPendingWork={missingWatch:id=>id==='verified-0',missingBox:id=>id==='verified-1',cglRemake:id=>id==='verified-2',missingCgl:id=>id==='verified-3'};
     await openWorkerNoInventoryModal();
   });
-  assert.deepEqual(await p.evaluate(()=>[...state.workerNoInventoryLineIds]),Array.from({length:7},(_,i)=>`verified-${i+3}`));
+  assert.deepEqual(await p.evaluate(()=>[...state.workerNoInventoryLineIds]),Array.from({length:6},(_,i)=>`verified-${i+4}`));
   await p.locator('#select-all-worker-no-inventory').click();
   assert.equal(await p.locator('[data-no-inventory-line="verified-0"]').isChecked(),false);
   assert.equal(await p.locator('[data-no-inventory-line="verified-1"]').isChecked(),false);
   assert.equal(await p.locator('[data-no-inventory-line="verified-2"]').isChecked(),false);
+  assert.equal(await p.locator('[data-no-inventory-line="verified-3"]').isChecked(),false);
   await p.evaluate(async()=>{
     closeWorkerNoInventoryModal();
     await openWorkerNoInventoryModal({lineIds:['verified-10'],batchCandidateIds:['verified-10']});
@@ -386,11 +387,12 @@ test('a noninventory timeout keeps the reviewed selection available and explains
   assert.equal(await p.locator('#confirm-worker-no-inventory').isEnabled(), true);
 });
 
-for(const width of [390,1366])test(`partial completion at ${width}px saves only checked available items and leaves the missing watch pending`,async t=>{
+for(const [kind,reason] of [['watch_missing','Watch missing'],['cgl','Pending CGL']])
+for(const width of [390,1366])test(`partial completion at ${width}px saves only checked available items and leaves the ${kind} line pending`,async t=>{
  const p=await open(t,{width});await prepareNoInventoryReview(p);
- await p.evaluate(()=>{
+ await p.evaluate(({kind,reason})=>{
   const baseRpc=supabase.rpc;
-  window.fixtureMissingHold={id:'missing',buyer_key:getBuyerKey(state.orders[0]),kind:'watch_missing',line_ids:['line-b'],active:true,reason:'Watch missing'};
+  window.fixtureMissingHold={id:'missing',buyer_key:getBuyerKey(state.orders[0]),kind,line_ids:['line-b'],active:true,reason};
   state.orders[1].video_receipt_photo_count=1;
   supabase.rpc=(name,args)=>{
    if(name==='list_pending_order_work')return{range:async()=>({data:[fixtureMissingHold]})};
@@ -400,20 +402,20 @@ for(const width of [390,1366])test(`partial completion at ${width}px saves only 
    }
    return baseRpc(name,args);
   };
- });
+ },{kind,reason});
  await p.addScriptTag({url:origin+'/pending-work-queue.js'});
  await p.evaluate(async()=>{await OGPendingWork.load(state.orders,{paint:false});await openWorkerNoInventoryModal();});
  assert.match(await p.locator('#worker-no-inventory-subtitle').innerText(),/Unchecked items stay pending/);
  assert.match(await p.locator('#worker-no-inventory-count').innerText(),/2 of 3 selected.*1 remain pending/);
- assert.match(await p.locator('[data-no-inventory-card="line-b"]').innerText(),/Watch missing.*leave unchecked/);
+ assert.match(await p.locator('[data-no-inventory-card="line-b"]').innerText(),new RegExp(reason+'.*leave unchecked'));
  await p.locator('#select-all-worker-no-inventory').click();assert.equal(await p.locator('[data-no-inventory-line="line-b"]').isChecked(),false);
  await p.locator('[data-no-inventory-line="line-b"]').check();
  await p.locator('#confirm-worker-no-inventory').click();
  await p.waitForFunction(()=>!state.busy);
- assert.match(await p.locator('#worker-no-inventory-error').innerText(),/Watch missing.*unselected/);
+ assert.match(await p.locator('#worker-no-inventory-error').innerText(),kind==='cgl'?/Pending CGL.*unchecked/:/Watch missing.*unselected/);
  assert.equal(await p.evaluate(()=>calls.filter(c=>c.name==='complete_ebay_order_lines_without_inventory_evidence').length),0);
  await p.locator('[data-no-inventory-line="line-b"]').uncheck();
- await p.screenshot({path:`test-results/partial-order-${width}.png`});
+ await p.screenshot({path:`test-results/partial-order-${kind==='cgl'?'cgl-':''}${width}.png`});
  await p.locator('#confirm-worker-no-inventory').click();await p.waitForFunction(()=>!state.busy);
  const writes=await p.evaluate(()=>calls.filter(c=>c.name==='complete_ebay_order_lines_without_inventory_evidence'));
  assert.equal(writes.length,1);assert.deepEqual(writes[0].args._order_line_ids,['line-a','line-c']);

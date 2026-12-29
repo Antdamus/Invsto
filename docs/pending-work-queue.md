@@ -108,18 +108,18 @@ does not create tasks, holds, or new item statuses.
 Blockers are audited in `pending_order_work_events` and scoped to saved line IDs
 in `pending_order_work_blocker_lines`, with normalized buyer grouping. They do not
 follow later purchases after their original lines leave the pending queue.
-Missing-watch holds reject completion only for the marked lines. Staff can leave
-those lines unchecked and complete the available lines together, including lines
-from the same order. The missing watches and their holds remain pending; the buyer
-stays in Waiting until its requirements are cleared. Selecting a missing watch
-still rejects the save. Manual, task, CGL and pending-cancellation holds retain
-their existing buyer-wide completion checks, including for older clients.
+Missing watches, missing boxes, pending CGLs and CGL remakes hold only the marked
+lines. Leave those lines unchecked and complete the available lines together,
+even within the same order. The buyer stays in Waiting while any requirement
+remains open. Selecting a held item still rejects the entire save. Manual, task
+and pending-cancellation holds retain their buyer-wide completion checks.
 
 Completed lines enter Packaging even when other lines of the order are pending.
-Only completed lines can be added to the box; the package shows a partial-shipment
-notice. Missing-watch dispatch checks use the confirmed box contents. Shipping
-tasks stay open until every remaining item is completed and dispatched. Packaging
-also checks its order IDs for invalidated CGL requirements before ready/dispatch. Service
+Only completed lines can be added to the box. The package shows a partial-shipment
+notice. Before marking a package ready or dispatched, Invsto checks its contents
+for item holds, including voided CGLs. If no contents are recorded, it checks
+all lines on the included orders. Shipping tasks stay open until every remaining
+item is completed and dispatched. Service
 imports can preserve fulfillment facts reported by eBay. No inventory, payment,
 task, or existing order data is backfilled or reclassified by this migration.
 
@@ -138,7 +138,9 @@ page renderer with isolated fixture data, plus a read-only check of the live UI.
 
 Partial shipments require `20261013201000_partial_pending_watch_fulfillment.sql`
 and `20261013202000_partial_order_packaging.sql` before publishing the pending
-and packaging pages. No existing order, hold or package is completed by deployment.
+and packaging pages. Apply `20261229031530_pending_cgl_partial_fulfillment.sql`
+after the CGL remake migration and publish the updated Pending Orders page and
+scripts together. No existing order, hold or package is completed by deployment.
 # Partial refunds and completion
 
 An eBay finance refund remains blocked until reviewed, including when eBay still reports PAID. The finance feed does not supply a reliable full-versus-partial classification in every imported record; do not compare a seller payout or hold amount to the order total to make that decision.

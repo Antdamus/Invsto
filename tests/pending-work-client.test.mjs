@@ -311,7 +311,7 @@ test('CGL remake filters count and isolate only open remake lines, independently
   assert.equal(f.elements['summary-pending-cgl'].textContent,'1');assert.match(f.api.emptyMessage(),/No items need a CGL remake/);
  }
 });
-test('only selected missing-watch lines block partial completion; other holds and failed reads still block',async()=>{
+test('item holds block only selected lines while buyer holds and failed reads still block',async()=>{
  const f=fixture(),missing=blocker({kind:'watch_missing',line_ids:['a'],task_id:null});
  const check=async(rows,data,error)=>{const attempt=f.api.assertReady(rows);f.reads.at(-1)({data,error});return attempt;};
  await check([f.rows[1]],[missing]);
@@ -321,7 +321,13 @@ test('only selected missing-watch lines block partial completion; other holds an
  await assert.rejects(check([f.rows[0]],[{...missing,kind:'box_missing'}]),/Missing box/);
  await assert.rejects(check([f.rows[0],f.rows[1]],[missing]),/Watch missing.*unselected/);
  assert.deepEqual(Array.from(f.api.filter(f.rows),r=>r.id),['c'],'buyer stays in Waiting');
- for(const kind of ['manual','task','cgl','pending_cancel'])
+ const cgl={...missing,kind:'cgl',reason:'Pending CGL'};
+ await check([f.rows[1]],[cgl]);
+ assert.equal(f.api.missingCgl('a'),true);assert.equal(f.api.missingCgl('b'),false);
+ await assert.rejects(check([f.rows[1],f.rows[0]],[cgl]),/Pending CGL.*unchecked/);
+ await check([f.rows[0]],[{...cgl,active:false}]);
+ assert.equal(f.api.missingCgl('a'),false);
+ for(const kind of ['manual','task','pending_cancel'])
   await assert.rejects(check([f.rows[1]],[blocker({kind,line_ids:['a']})]),/Package is waiting/);
  await assert.rejects(check([f.rows[1]],null,Error('Offline')),/could not be checked/);
 });

@@ -37,6 +37,7 @@ before(async()=>{
  await db.exec(await readFile(new URL('../supabase/migrations/20261103170000_pending_watch_brands.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261228003500_pending_missing_boxes_omega.sql',import.meta.url),'utf8'));
  await db.exec(await readFile(new URL('../supabase/migrations/20261228023500_pending_cgl_remake.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../supabase/migrations/20261229031530_pending_cgl_partial_fulfillment.sql',import.meta.url),'utf8'));
  await db.exec(`insert into ebay_orders values('${id(10)}','01-10000-10000','Buyer','pending'),('${id(11)}','02-10000-10000','BUYER','pending'),('${id(12)}','03-10000-10000','Someone','pending');
  insert into ebay_order_lines(id,order_id,line_status) values('${id(20)}','${id(10)}','pending'),('${id(21)}','${id(11)}','pending'),('${id(22)}','${id(12)}','pending');
  insert into ebay_order_tasks(id,order_id,status,assigned_to_email,created_by) values('${id(30)}','${id(10)}','assigned','staff@example.test','${id(1)}');
@@ -81,14 +82,19 @@ test('CGL requires Watch, a saved matching copy, explicit confirmation; voiding 
  await db.query('insert into ebay_order_line_certificates values($1,$2,null)',[id(50),id(22)]);
  await assert.rejects(db.query('select confirm_pending_cgl($1,1,$2)',[id(43),id(50)]),/valid certificate/);
  await db.query('insert into ebay_order_line_certificates values($1,$2,null)',[id(51),id(20)]);
- await assert.rejects(complete(21),/Package is waiting/); // Upload alone is insufficient.
+ await assert.rejects(complete(20),/Pending CGL/); // Upload alone is insufficient for the marked line.
+ await db.exec('begin');
+ await complete(21);
+ await db.query("update ebay_orders set status='fulfilled' where id=$1",[id(11)]);
+ assert.equal((await list([20]))[0].active,true);
+ await db.exec('rollback');
  await db.query('select confirm_pending_cgl($1,1,$2)',[id(43),id(51)]);
  assert.equal((await list())[0].active,false);
  await db.query("insert into packaging_shipments values($1,$2,'packing')",[id(70),[id(10)]]);
  await db.query("update packaging_shipments set status='ready' where id=$1",[id(70)]);
  await db.query('update ebay_order_line_certificates set voided_at=now() where id=$1',[id(51)]);
  assert.equal((await list())[0].reason,reference);
- assert.equal((await list())[0].active,true);await assert.rejects(complete(21),/Package is waiting/);
+ assert.equal((await list())[0].active,true);await assert.rejects(complete(20),/Pending CGL/);
  await assert.rejects(db.query("update packaging_shipments set status='dispatched' where id=$1",[id(70)]),/Pending CGL/);
  await assert.rejects(release(43,2),/Attach and confirm/);
  await db.query('select confirm_pending_cgl($1,2,null,$2)',[id(43),'This watch does not need CGL']);
@@ -115,7 +121,8 @@ test('missing watches require a Watch line, block their own line, and keep other
  await db.query('select release_pending_order_work($1,1,$2)',[id(80),'Watch found and checked']);
  assert.equal((await list()).filter(b=>b.kind==='watch_missing').length,0);
  assert.equal((await list()).filter(b=>b.kind==='cgl'&&b.active).length,1);
- await assert.rejects(complete(21),/Package is waiting/);
+ await assert.rejects(complete(20),/Pending CGL/);
+ await db.query('select assert_pending_work_clear($1)',[[id(11)]]);
  assert.equal((await db.query("select details->>'reason' reason from pending_order_work_events where blocker_id=$1 and action='released'",[id(80)])).rows[0].reason,'Watch found and checked');
  await db.query('select confirm_pending_cgl($1,1,null,$2)',[id(82),'Certificate requirement marked by mistake']);
  await db.query('select assert_pending_work_clear($1)',[[id(10)]]);
@@ -199,6 +206,33 @@ test('a partial order excludes its missing watch, rejects mixed batches atomical
  assert.equal((await list([1001])).filter(b=>b.active).length,1);
  await assert.rejects(db.query('select assert_pending_work_clear($1)',[[id(1000)]]),/Watch missing/);
  assert.equal((await db.query("select has_function_privilege('authenticated','assert_pending_work_scope_clear(uuid[],uuid[])','execute') allowed")).rows[0].allowed,false);
+});
+
+test('a missing CGL holds its own line through partial checkout and dispatch, including after a certificate is voided',async()=>{
+ await db.exec(`insert into ebay_orders values('${id(1600)}','08-10000-10000','cgl-buyer','pending');
+ insert into ebay_order_lines(id,order_id,line_status) values('${id(1601)}','${id(1600)}','pending'),('${id(1602)}','${id(1600)}','pending');`);
+ await db.query('select set_order_line_watch($1,true,0)',[id(1601)]);
+ await create(1603,'cgl',[1601]);
+ await assert.rejects(db.query("update ebay_order_lines set line_status='fulfilled',fulfilled_quantity=1 where id=any($1)",[[id(1602),id(1601)]]),/Pending CGL/);
+ assert.deepEqual((await db.query('select line_status from ebay_order_lines where order_id=$1 order by id',[id(1600)])).rows.map(r=>r.line_status),['pending','pending']);
+ await complete(1602);
+ await db.query("update ebay_orders set status='partially_fulfilled' where id=$1",[id(1600)]);
+ await assert.rejects(db.query("update ebay_orders set status='fulfilled' where id=$1",[id(1600)]),/Pending CGL/);
+ await db.query("insert into packaging_shipments values($1,$2,'packing')",[id(1604),[id(1600)]]);
+ const transition=status=>db.query('update packaging_shipments set status=$1 where id=$2',[status,id(1604)]);
+ await assert.rejects(transition('ready'),/Pending CGL/); // No contents to narrow the check.
+ await db.query('insert into packaging_items values($1,$2,1)',[id(1604),id(1602)]);
+ await transition('ready');await transition('dispatched');
+ assert.equal((await list([1601]))[0].active,true);
+ await assert.rejects(complete(1601),/Pending CGL/);
+ await db.query('insert into ebay_order_line_certificates values($1,$2,null)',[id(1605),id(1601)]);
+ await db.query('select confirm_pending_cgl($1,1,$2)',[id(1603),id(1605)]);
+ await complete(1601);
+ await db.query("insert into packaging_shipments values($1,$2,'packing')",[id(1606),[id(1600)]]);
+ await db.query('insert into packaging_items values($1,$2,1)',[id(1606),id(1601)]);
+ await db.query("update packaging_shipments set status='ready' where id=$1",[id(1606)]);
+ await db.query('update ebay_order_line_certificates set voided_at=now() where id=$1',[id(1605)]);
+ await assert.rejects(db.query("update packaging_shipments set status='dispatched' where id=$1",[id(1606)]),/Pending CGL/);
 });
 
 test('Omega and a missing box are shared, line-specific and independent of a missing watch',async()=>{

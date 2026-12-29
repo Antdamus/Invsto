@@ -539,7 +539,8 @@
     for(const row of rows){
       const key=getBuyerKey(row);
       if(!isKnown(key))throw Error('Waiting status has not loaded. Refresh Pending Orders.');
-      const b=active(key).find(b=>!['watch_missing','box_missing','cgl_remake'].includes(b.kind)||b.line_ids.includes(row.id));
+      const b=active(key).find(b=>!['watch_missing','box_missing','cgl_remake','cgl'].includes(b.kind)||b.line_ids.includes(row.id));
+      if(b?.kind==='cgl')throw Error('Pending CGL. Leave this item unchecked or confirm its certificate before completing it.');
       if(b?.kind==='watch_missing')throw Error('Watch missing: leave this item unselected to ship the available items, or mark the watch found after checking it.');
       if(b?.kind==='box_missing')throw Error('Missing box. Leave this item unselected to ship the others, or select Box found once you have the box.');
       if(b?.kind==='cgl_remake')throw Error('CGL remake needed. Leave this item unchecked or complete the remake first.');
@@ -625,5 +626,5 @@
     window.setInterval(schedule,60000);
   }
   const emptyMessage=()=>watchFilter==='not-found'&&!isSearch()?'No pending items are marked not found in this view.':failure?'Waiting status is unavailable. Use Retry above.':!known.size&&state.orders.some(isOpenOrderLine)?'Checking order work status…':['photo','cgl-photo'].includes(watchFilter)&&!isSearch()?'No watches identified by photo in this view.':cglMatches?'No pending CGLs match that model or serial number in this view.':view==='waiting'&&!isSearch()?watchFilter==='cancel'?'No order lines are pending to cancel in this view.':watchFilter==='remake'?'No items need a CGL remake in this view.':watchFilter==='boxes'?'No boxes are marked missing in this view.':watchFilter==='missing'?'No watches are marked missing in this view.':watchFilter==='cgl'?'No watches are waiting for CGL in this view.':'No orders are waiting in this view. Choose Ready to work to continue.':'No orders match this view.';
-  window.OGPendingWork={reset,load,filter,matchingCglLines,summaryCounts,control,summary,line,start,watchDetailsChanged,assertReady,emptyMessage,itemSearchChanged,missingWatch:id=>Boolean(missingFor(id)),missingBox:id=>Boolean(boxFor(id)),cglRemake:id=>Boolean(remakeFor(id))};
+  window.OGPendingWork={reset,load,filter,matchingCglLines,summaryCounts,control,summary,line,start,watchDetailsChanged,assertReady,emptyMessage,itemSearchChanged,missingWatch:id=>Boolean(missingFor(id)),missingBox:id=>Boolean(boxFor(id)),missingCgl:id=>Boolean(cglFor(id)?.active),cglRemake:id=>Boolean(remakeFor(id))};
 })();
