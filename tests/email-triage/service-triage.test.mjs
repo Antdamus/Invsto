@@ -118,6 +118,35 @@ test('Eastern boundaries and one continuous weekend in both daylight-saving tran
   }
 });
 
+test('sender scope uses the eBay thread type before calculating read and Important counts across pages',async()=>{
+  await message('eBay sent me this. Can you help?');
+  await message('Thanks for reaching out',{direction:'outbound',from:'seller'});
+  for(const n of [4,5,6]){
+    await db.query(`insert into ebay_conversations(id,seller_account_id,ebay_conversation_id,conversation_type,other_party_username)
+      values($1,$2,$3,'FROM_EBAY','eBay')`,[id(n),seller,'notice'+n]);
+    await db.query(`insert into ebay_conversation_messages(id,conversation_id,seller_account_id,conversation_type,ebay_message_id,
+      ebay_conversation_id,direction,sender_username,message_body_preview,created_at_ebay)
+      values($1,$2,$3,'FROM_EBAY',$4,$5,'platform','eBay','Customer order update',fixture_now())`,
+      [id(n+10),id(n),seller,'p'+n,'notice'+n]);
+    await db.query('select set_ebay_triage_importance($1,true)',[id(n)]);
+  }
+  await db.query('insert into ebay_message_team_reads(message_id,is_read) values($1,true)',[id(14)]);
+  const list=async(source,teamReadState,importantOnly=false,offset=0)=>
+    (await first("select get_ebay_canonical_mailbox_v2(1,$1,'all','{}',$2,$3) inbox",
+      [offset,{teamReadState,importantOnly,activityDate:'2026-03-06'},{sourceTypes:[source]}])).inbox;
+  const notices=await list('platform_notification','unread');
+  assert.deepEqual(notices.read_counts,{all:3,unread:2,read:1,important:2});
+  assert.equal(notices.matching_total,2);
+  const next=await list('platform_notification','unread',false,notices.next_offset);
+  assert.deepEqual([notices.conversations[0].id,next.conversations[0].id].sort(),[id(5),id(6)]);
+  assert.equal((await list('platform_notification','read')).conversations[0].id,id(4));
+  assert.equal((await list('platform_notification','all',true)).matching_total,3);
+  const customers=await list('member_message','unread');
+  assert.deepEqual(customers.read_counts,{all:1,unread:1,read:0,important:0});
+  assert.equal(customers.conversations[0].id,chat);
+  assert.equal((await list('member_message','read')).matching_total,0);
+});
+
 test('a verified buyer gets only the fixed receipt, preserving unread state, the task and inbox preview across sync',async()=>{
   const inbound=await message('Can you check my tracking?');
   await db.query("insert into team_tasks(metadata,status,priority,title) values($1,'assigned','normal','Check shipment')",[{source:'ebay_conversation_message',conversation_id:chat}]);

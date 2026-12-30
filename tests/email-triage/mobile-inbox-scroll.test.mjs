@@ -28,7 +28,8 @@ test("returning to mobile inbox restores the previous scroll anchor", () => {
 
 test("mobile inbox switcher uses restore mode and ships with a fresh cache key", () => {
   assert.match(js, /restoreInboxScroll: button\.getAttribute\("data-ebay-mobile-view"\) === "inbox"/);
-  assert.match(html, /email-triage\.js\?v=service-20261221/);
+  assert.match(html, /email-triage\.js\?v=sender-20261230/);
+  assert.match(html, /email-triage\.workspace\.css\?v=sender-20261230/);
 });
 
 test("mobile eBay workspace stays compact and touch-friendly on phones", () => {
@@ -64,7 +65,7 @@ test("mobile message detail panels use compact controls instead of stacked block
 });
 
 test("mobile task composer renders as a compact phone sheet", () => {
-  assert.match(html, /email-triage-asset-version" content="service-20261221"/);
+  assert.match(html, /email-triage-asset-version" content="sender-20261230"/);
   assert.match(js, /<h3 id="ebay-task-modal-title">Create task<\/h3>/);
   assert.match(js, /<legend>Target<\/legend>/);
   assert.match(js, /<span>Instructions<\/span>/);

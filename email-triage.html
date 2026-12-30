@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#070708" />
-  <meta name="email-triage-asset-version" content="service-20261221" />
+  <meta name="email-triage-asset-version" content="sender-20261230" />
   <title>OG Jewelry - eBay Messaging</title>
 
   <link href="https://unpkg.com/@tabler/core@latest/dist/css/tabler.min.css" rel="stylesheet" />
@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="buyer-tasks.css?v=20261013-photos" />
   <script src="https://unpkg.com/lucide@latest"></script>
   <link rel="stylesheet" href="task-request.css?v=20261007-intent-2" />
-  <link rel="stylesheet" href="email-triage.workspace.css?v=note-files-20261222" />
+  <link rel="stylesheet" href="email-triage.workspace.css?v=sender-20261230" />
   <link rel="stylesheet" href="email-triage.order-chat.css?v=order-chat-20261009" />
 <link rel="stylesheet" href="customer-followups.css?v=20261108-history">
 </head>
@@ -198,20 +198,26 @@
             </button>
           </nav>
 
-          <section id="triage-read-tracking" class="triage-read-tracking" aria-label="Message date and read filters">
+          <section id="triage-read-tracking" class="triage-read-tracking" aria-label="Message date, read status and sender">
             <div class="triage-read-filter-head"><label for="triage-message-date">Message date <span>New York</span></label><div><button type="button" data-read-today>Today</button><button type="button" data-read-all-dates>All dates</button></div></div>
             <div class="triage-read-date-controls">
               <button type="button" class="secondary-btn" data-read-day="-1" aria-label="Previous date">←</button>
-              <input id="triage-message-date" type="date" data-read-date aria-describedby="triage-read-date-help" />
+              <input id="triage-message-date" type="date" data-read-date />
               <button type="button" class="secondary-btn" data-read-day="1" aria-label="Next date">→</button>
             </div>
-            <div class="triage-read-counts" aria-label="Inbox filters">
+            <div class="triage-read-counts" role="group" aria-label="Inbox filters">
               <button type="button" data-read-filter="all" aria-pressed="true">All <b>—</b></button>
               <button type="button" data-read-filter="unread" aria-pressed="false">Unread <b>—</b></button>
-              <button type="button" data-read-filter="important" aria-pressed="false" title="All important conversations, including read ones. The count shows unread messages.">Important <b>—</b></button>
+              <button type="button" data-read-filter="important" aria-pressed="false" aria-describedby="triage-read-date-help" title="All important conversations, including read ones. The count shows unread messages.">Important <b>—</b></button>
               <button type="button" data-read-filter="read" aria-pressed="false">Read <b>—</b></button>
             </div>
-            <p id="triage-read-date-help">Important counts unread messages.</p>
+            <div id="triage-sender-filter" class="triage-sender-filter" role="group" aria-label="Message sender">
+              <button type="button" data-triage-sender="all" aria-pressed="true">All senders</button>
+              <button type="button" data-triage-sender="member_message" aria-pressed="false" title="Conversations with eBay members">Customers</button>
+              <button type="button" data-triage-sender="platform_notification" aria-pressed="false" title="Notices sent directly by eBay">eBay</button>
+            </div>
+            <p id="triage-read-date-help"><span class="triage-filter-title" aria-hidden="true">Status</span>Important counts unread messages.</p>
+            <span class="triage-filter-title triage-sender-title" aria-hidden="true">Sender</span>
             <p data-read-results role="status" hidden></p>
           </section>
           <label class="triage-phone-folders"><span>Folder</span><select id="triage-folder-select" aria-label="Message folder"></select></label>
@@ -327,6 +333,6 @@
   <script src="email-triage.order-chat.js?v=issue-chat-20261010"></script>
   <script src="buyer-tasks.js?v=20261013-photos"></script>
   <script src="customer-followups.js?v=20261108-history"></script>
-<script src="email-triage.js?v=service-20261221"></script>
+<script src="email-triage.js?v=sender-20261230"></script>
 </body>
 </html>

@@ -4,6 +4,8 @@
 
 Email Triage receives eBay member conversations. Staff handle replies Monday through Friday from 10 AM until 7 PM in New York. Important classification also runs during the day. The service worker can only send the fixed OG Jewelers receipt when both arrival and dispatch fall in the same closed period. Friday at 7 PM through Monday before 10 AM is one period, even when the clocks change.
 
+- Choose **Customers** for conversations with eBay members or **eBay** for notices sent directly by the platform. **All senders** shows both. Use these with **All**, **Unread**, **Important** or **Read**. Switching sender keeps your date, read tab, search terms and unrelated filters. It replaces an existing sender restriction, including the Members or eBay Notifications folder.
+- eBay supplies the conversation type. A buyer thread stays under Customers even if a staff reply or automated acknowledgment is the latest message. Filtering leaves receipts and priority unchanged.
 - Open **Important** to see flagged conversations, including ones the team has read. Urgent cases appear first. The badge counts unread incoming messages across all matching pages. Date, folder and search filters still apply.
 - **Mark important** and **Unmark important** override automatic priority for the entire conversation. Choose **Triage history → Restore automatic priority** to resume the automatic decision. A manual removal leaves the urgency warning and unread state intact.
 - Reading or replying leaves priority in place. Explicit resolution can clear automatic priority once linked work is complete. Staff can also remove priority directly.

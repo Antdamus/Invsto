@@ -226,6 +226,7 @@
   const EBAY_STATE_FILTERS = ["all", "last_24_hours", "pending_tasks", "unread", "unclassified", "needs_reply_today", "review_queue"];
   const EBAY_SYSTEM_FILTERS = ["members", "ebay_notifications", "returns", "shipping_issues", "has_order", "has_return", "has_media", "needs_context_review"];
   const EBAY_SOURCE_FILTER_GROUP = { key: "sourceTypes", label: "Source", values: EBAY_CONVERSATION_SOURCE_TYPES };
+  const EBAY_SENDER_FOLDERS = new Map([["members", "member_message"], ["ebay_notifications", "platform_notification"]]);
   const EBAY_SIDEBAR_QUEUE_GROUPS = Object.freeze([
     { label: "Inbox", keys: ["all", "members", "ebay_notifications", "unread"] },
     { label: "Work Queues", keys: ["needs_reply_today", "pending_tasks", "review_queue", "unclassified"] },
@@ -3314,6 +3315,10 @@
     ].flat().map((item) => compactConversationText(item)).filter(Boolean);
   }
 
+  function ebaySearchTokenPattern() {
+    return /([a-z]+):"([^"]+)"|([a-z]+):([^\s]+)|"([^"]+)"|(\S+)/gi;
+  }
+
   function parseEbayStructuredSearch(query) {
     const parsed = {
       terms: [],
@@ -3329,7 +3334,7 @@
       structuredTokens: [],
     };
     const text = String(query || "");
-    const tokenPattern = /([a-z]+):"([^"]+)"|([a-z]+):([^\s]+)|"([^"]+)"|(\S+)/gi;
+    const tokenPattern = ebaySearchTokenPattern();
     let match;
     while ((match = tokenPattern.exec(text)) !== null) {
       const key = normalizeEbaySearchText(match[1] || match[3] || "");
@@ -3382,7 +3387,6 @@
     ].some((values) => safeArray(values).length);
     if (!classification && needsStoredClassification) return false;
     return hasAll(structured.tags, tags)
-      && hasAll(structured.sourceTypes, [ebayConversationSource(conversation)])
       && hasAll(structured.topics, classification?.effective_topic_tags || [])
       && hasAll(structured.buyerFlags, classification?.effective_buyer_flags || [])
       && hasAll(structured.riskFlags, classification?.effective_risk_flags || [])
@@ -3742,8 +3746,7 @@
     if (!countEbayClassificationFilters(selected)) return true;
     const classification = ebayConversationClassification(conversation);
     if (!classification && selected.topics.length + selected.buyerFlags.length + selected.riskFlags.length + selected.priorities.length + selected.responseNeeds.length) return false;
-    return ebayClassificationHasAll([ebayConversationSource(conversation)], selected.sourceTypes)
-      && ebayClassificationHasAll(safeArray(classification?.effective_topic_tags).map((value) => canonicalEbayLabelValue("topics", value)), selected.topics)
+    return ebayClassificationHasAll(safeArray(classification?.effective_topic_tags).map((value) => canonicalEbayLabelValue("topics", value)), selected.topics)
       && ebayClassificationHasAll(safeArray(classification?.effective_buyer_flags).map((value) => canonicalEbayLabelValue("buyerFlags", value)), selected.buyerFlags)
       && ebayClassificationHasAll(safeArray(classification?.effective_risk_flags).map((value) => canonicalEbayLabelValue("riskFlags", value)), selected.riskFlags)
       && ebayClassificationHasAll(classification?.effective_priority ? [classification.effective_priority] : [], selected.priorities)
@@ -4169,11 +4172,22 @@
       || Object.values(classificationFilters).some((values) => safeArray(values).length > 0);
   }
 
+  // The mailbox RPC combines the Source options and source: tokens before
+  // counting and paging. Mirror that union when rendering cached rows.
+  function ebayInboxSources(state, search) {
+    return new Set([
+      ...safeArray(state.ebayConversationClassificationFilters?.sourceTypes),
+      ...search.structured.sourceTypes,
+    ]);
+  }
+
   function filteredEbayConversations(state) {
     if (ebayMailboxUsesServerFilters(state) && !ebayMailboxHasActiveClientFilters(state)) return safeArray(state.ebayConversations);
     const filter = state.ebayConversationFilter || "all";
     const search = parseEbayStructuredSearch(state.ebayConversationSearchQuery || "");
+    const sources = ebayInboxSources(state, search);
     return safeArray(state.ebayConversations).filter((conversation) => {
+      if (sources.size && !sources.has(ebayConversationSource(conversation))) return false;
       if (!ebaySavedViewMatches(conversation, filter, state)) return false;
       if (!ebayClassificationMatchesFilters(conversation, state.ebayConversationClassificationFilters)) return false;
       if (!ebayConversationMatchesStructuredSearch(conversation, search.structured)) return false;
@@ -6136,6 +6150,11 @@
     const createDraft = ebayActiveSmartFolderCreateDraft(state);
     const editDraft = ebayActiveSmartFolderEditDraft(state);
     const search = parseEbayStructuredSearch(query);
+    const sources = ebayInboxSources(state, search);
+    const sender = EBAY_SENDER_FOLDERS.get(savedView) || (sources.size === 1 ? [...sources][0] : "all");
+    document.querySelectorAll("[data-triage-sender]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.triageSender === sender));
+    });
     const hasActiveControls = activeFilterCount > 0 || query || hasNonDefaultView || Boolean(state.selectedEbaySavedViewId);
     const activeControlCount = activeFilterCount + (query ? 1 : 0) + ((selectedSavedView || hasNonDefaultView) ? 1 : 0);
 
@@ -6210,7 +6229,7 @@
         selectedSavedView ? `<button type="button" data-ebay-clear-view><span>Folder</span>${escapeHtml(selectedSavedView.name)}<i data-lucide="x"></i></button>` : "",
         hasNonDefaultView && !selectedSavedView ? `<button type="button" data-ebay-clear-view><span>View</span>${escapeHtml(ebayFilterLabel(savedView))}<i data-lucide="x"></i></button>` : "",
         query ? `<button type="button" data-ebay-clear-search><span>${search.structuredTokens.length ? "Structured search" : "Search"}</span>${escapeHtml(query)}<i data-lucide="x"></i></button>` : "",
-        ...activeChips.map((chip) => `
+        ...activeChips.filter(chip => chip.groupKey !== "sourceTypes").map((chip) => `
           <button type="button" data-ebay-remove-filter-group="${escapeHtml(chip.groupKey)}" data-ebay-remove-filter-value="${escapeHtml(chip.value)}">
             <span>${escapeHtml(chip.groupLabel)}</span>${escapeHtml(chip.label)}<i data-lucide="x"></i>
           </button>
@@ -6366,7 +6385,7 @@
       </details>
     ` : `
       <div class="ebay-conversation-summary-compact">
-        <span><b>${escapeHtml(formatContextNumber(matchingTotal))}</b> conversations</span>
+        <span><b>${escapeHtml(formatContextNumber(matchingTotal))}</b> ${matchingTotal === 1 ? "conversation" : "conversations"}</span>
         <span>Showing ${escapeHtml(formatContextNumber(filtered.length))}</span>
       </div>
     `;
@@ -6386,6 +6405,10 @@
   }
 
   function ebayConversationSource(conversation) {
+    // eBay's conversation type wins over display names and inferred labels.
+    const type = String(conversation?.conversation_type || conversation?.raw?.conversation_type || "").toUpperCase();
+    if (type === "FROM_MEMBERS") return "member_message";
+    if (type === "FROM_EBAY") return "platform_notification";
     return normalizeEbayConversationSourceType(
       ebayConversationIsPlatform(conversation) ? "platform_notification" : "member_message",
     ) || "member_message";
@@ -10122,9 +10145,11 @@
         : pageConversations;
       const deepLink = ebayConversationDeepLinkRequest();
       if (!append && deepLink.conversationDbId && !conversations.some((conversation) => conversation.id === deepLink.conversationDbId)) {
-        // A source link may load its original conversation, but an explicit date
-        // or read filter must never inject a conversation outside its results.
-        if (!currentState.ebayConversationActivityDate && (!currentState.ebayConversationTeamReadState || currentState.ebayConversationTeamReadState === 'all')) {
+        // A link opened from a task must not put its original conversation
+        // back into a different sender, date or read-state queue.
+        const senderFiltered = EBAY_SENDER_FOLDERS.has(request.systemFilter) ||
+          request.structuredFilters.sourceTypes.length || request.classificationFilters.sourceTypes.length;
+        if (!senderFiltered && !currentState.ebayConversationActivityDate && (!currentState.ebayConversationTeamReadState || currentState.ebayConversationTeamReadState === 'all')) {
           try {
             const directPayload = await fetchEbayConversationById(context, deepLink.conversationDbId);
             if (directPayload.conversation?.id) {
@@ -11080,6 +11105,13 @@
 
   function applyEbayConversationListControls(context, updates = {}) {
     ebayMailboxRequestVersion += 1;
+    // Unread is also a legacy folder. A new status selection replaces that
+    // restriction so Read can show results for the same sender.
+    if (updates.ebayConversationTeamReadState && adminClassificationState.ebayConversationFilter === "unread") {
+      updates = { ...updates, ebayConversationFilter: "all" };
+    } else if (updates.ebayConversationFilter === "unread") {
+      updates = { ...updates, ebayConversationTeamReadState: "all" };
+    }
     const activeDraft = ebayActiveSmartFolderEditDraft(adminClassificationState);
     const createDraft = ebayActiveSmartFolderCreateDraft(adminClassificationState);
     const controlKeys = ["ebayConversationFilter", "ebayConversationSearchQuery", "ebayConversationClassificationFilters"];
@@ -11132,9 +11164,30 @@
     scheduleEbayConversationListReload(context, { delay: searchChanged ? 180 : 0 });
   }
 
+  function applyEbaySenderFilter(context, source) {
+    if (source !== "all" && !EBAY_CONVERSATION_SOURCE_TYPES.includes(source)) return;
+    const state = adminClassificationState;
+    const updates = {
+      ebayConversationClassificationFilters: {
+        ...safeEbayClassificationFilters(state.ebayConversationClassificationFilters),
+        sourceTypes: source === "all" ? [] : [source],
+      },
+    };
+    // Replace just the sender restriction. Keep the current read tab, date,
+    // other search terms, and any unrelated folder and classification rules.
+    if (EBAY_SENDER_FOLDERS.has(state.ebayConversationFilter)) updates.ebayConversationFilter = "all";
+    const query = state.ebayConversationSearchQuery || "";
+    if (parseEbayStructuredSearch(query).structured.sourceTypes.length) {
+      updates.ebayConversationSearchQuery = query.replace(ebaySearchTokenPattern(), (token, quotedKey, _, key) =>
+        (quotedKey || key || "").toLowerCase() === "source" ? "" : token).trim();
+    }
+    applyEbayConversationListControls(context, updates);
+  }
+
   function updateEbayConversationClassificationFilter(context, groupKey, value, active) {
     const group = [EBAY_SOURCE_FILTER_GROUP, ...EBAY_FILTER_GROUPS].find((item) => item.key === groupKey);
     if (!group || !group.values.includes(value)) return;
+    if (groupKey === "sourceTypes" && active) return applyEbaySenderFilter(context, value);
     const filters = safeEbayClassificationFilters(adminClassificationState.ebayConversationClassificationFilters);
     const set = new Set(filters[groupKey]);
     if (active) set.add(value);
@@ -12686,6 +12739,10 @@
     });
 
     bindEbayConversationEvents(context);
+    document.getElementById("triage-sender-filter")?.addEventListener("click", event => {
+      const button = event.target.closest("[data-triage-sender]");
+      if (button) applyEbaySenderFilter(context, button.dataset.triageSender);
+    });
     document.getElementById("triage-task-audit-root")?.addEventListener("click", event => {
       if (event.target.closest("button[data-ebay-task-audit-close]") || (event.target.matches("[data-ebay-task-audit-close]"))) closeEbayConversationTaskAuditModal();
     });

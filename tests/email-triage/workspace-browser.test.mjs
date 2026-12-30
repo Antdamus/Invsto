@@ -129,14 +129,21 @@ async function open(t,width=390,{linked=true,orderChoices=false,orderEntry=false
    const search=(request.searchTerms||[]).join(' ');
    if(search==='slow')await new Promise(r=>window.finishSlowSearch=r);
    const date=request.structuredFilters?.activityDate,readState=request.structuredFilters?.teamReadState||'all';
-   const matching=fixtureConversations.filter(c=>(!search||c.other_party_username.includes(search))&&(!date||new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(c.latest_message_created_at))===date));
+   const sources=new Set([...(request.structuredFilters?.sourceTypes||[]),...(request.classificationFilters?.sourceTypes||[])]);
+   const matching=fixtureConversations.filter(c=>{
+    const platform=c.conversation_type==='FROM_EBAY';
+    if(request.systemFilter==='members'&&platform||request.systemFilter==='ebay_notifications'&&!platform)return false;
+    if(request.systemFilter==='unread'&&teamStatus(c.id).is_read)return false;
+    if(sources.size&&!sources.has(platform?'platform_notification':'member_message'))return false;
+    return (!search||c.other_party_username.includes(search))&&(!date||new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(c.latest_message_created_at))===date);
+   });
    const filtered=matching.filter(c=>(!request.structuredFilters?.importantOnly||c.triage?.important)&&(readState==='all'||teamStatus(c.id).is_read===(readState==='read')));
    const start=request.offset||0,size=request.limit||100;
    const conversations=filtered.slice(start,start+size).map(c=>({...c,team_read:teamStatus(c.id)}));
    return {conversations,canonical_total:fixtureConversations.length,matching_total:filtered.length,read_counts:{all:matching.length,important:matching.filter(c=>c.triage?.important&&!teamStatus(c.id).is_read).length,read:matching.filter(c=>teamStatus(c.id).is_read).length,unread:matching.filter(c=>!teamStatus(c.id).is_read).length},loaded_at:now,mailbox_mode:'rpc',rpc_version:'v2',has_more:start+size<filtered.length,page_size:size,next_offset:start+size<filtered.length?start+size:null,smart_folder_counts:{all:32,unread:28,needs_reply_today:8,pending_tasks:3}};
   };
   api.fetchEbayConversationSavedViews=async()=>({views:[]});
-  api.fetchEbayConversationById=async(_ctx,id)=>({conversation:fixtureConversations.find(c=>c.id===id)});
+  api.fetchEbayConversationById=async(_ctx,id)=>{fixtureReads.push({name:'by-id',id});return {conversation:fixtureConversations.find(c=>c.id===id)};};
   api.fetchEbayConversationUserReadStates=async()=>({read_states:[]});
   api.runEbayMessageSync=async(_context,values)=>{fixtureReads.push({name:'provider-sync',values});return {ok:true};};
   api.fetchEbayConversationMessages=async(_context,id)=>{
@@ -530,6 +537,102 @@ for(const width of [320,390,1366])test(`Date filter ${width}px replaces the main
  assert.equal(await page.evaluate(()=>fixtureWrites.length),0,'date changes and opening a message are read-only');
 });
 
+for(const width of [320,390,1366])test(`Sender filter scopes Read, Unread and Important without changing receipts at ${width}px`,async t=>{
+ const page=await open(t,width);
+ await page.evaluate(()=>{
+  fixtureConversations=fixtureConversations.slice(0,5);
+  fixtureConversations.forEach((c,i)=>{
+   c.conversation_type=i%2?'FROM_EBAY':'FROM_MEMBERS';
+   c.other_party_username=i%2?'eBay':'ebay_buyer';
+   c.latest_message_created_at=i===4?'2026-10-02T16:00:00Z':'2026-10-01T16:00:00Z';
+   c.triage={important:i===1||i===2};
+   if(i>=2)fixtureReadReceipts['message-'+c.id]={is_read:true,read_by:'Sandra'};
+  });
+ });
+ const senders=page.getByRole('group',{name:'Message sender'});
+ const sender=name=>senders.getByRole('button',{name,exact:true});
+ const tab=name=>page.locator('[data-read-filter="'+name+'"]');
+ const rows=page.locator('.ebay-conversation-row');
+ await expect(sender('All senders')).toHaveAttribute('aria-pressed','true');
+ const date=page.locator('[data-read-date]');
+ await date.fill('2026-10-01');await date.press('Tab');
+ await tab('unread').click();await expect(rows).toHaveCount(2);
+ await sender('eBay').click();
+ await expect(rows).toHaveCount(1);
+ await expect(rows).toHaveAttribute('data-ebay-conversation-id','chat-1');
+ await expect(sender('eBay')).toHaveAttribute('aria-pressed','true');
+ await expect(tab('unread')).toHaveAttribute('aria-pressed','true');
+ await expect(tab('all').locator('b')).toHaveText('2');
+ for(const key of ['unread','important','read'])await expect(tab(key).locator('b')).toHaveText('1');
+ await expect(page.locator('[data-ebay-detail-action="reply"]')).toHaveCount(0);
+ await noOverflow(page);
+ await page.screenshot({path:'test-results/triage-sender-'+width+'.png'});
+ await tab('read').click();await expect(rows).toHaveAttribute('data-ebay-conversation-id','chat-3');
+ await sender('Customers').click();await expect(rows).toHaveAttribute('data-ebay-conversation-id','chat-2');
+ await expect(tab('read')).toHaveAttribute('aria-pressed','true');
+ await expect(tab('important').locator('b')).toHaveText('0');
+ await tab('important').click();await expect(rows).toHaveAttribute('data-ebay-conversation-id','chat-2');
+ await sender('eBay').click();await expect(rows).toHaveAttribute('data-ebay-conversation-id','chat-1');
+ await sender('All senders').click();await expect(rows).toHaveCount(2);
+ await expect(date).toHaveValue('2026-10-01');
+ assert.equal(await page.evaluate(()=>fixtureWrites.length),0);
+});
+test('Sender selection replaces a conflicting folder or source token, retains search and clears cleanly',async t=>{
+ const page=await open(t,390);
+ await page.evaluate(()=>{fixtureConversations[1].conversation_type='FROM_EBAY';});
+ const group=page.locator('#triage-sender-filter');
+ const rows=page.locator('.ebay-conversation-row');
+ await page.locator('#triage-folder-select').selectOption('ebay_notifications');
+ await expect(rows).toHaveCount(1);
+ await expect(group.getByText('eBay',{exact:true})).toHaveAttribute('aria-pressed','true');
+ await group.getByText('Customers').click();await expect(rows).toHaveCount(31);
+ await group.getByText('All senders').click();await expect(rows).toHaveCount(32);
+ const search=page.locator('#ebay-conversation-search');
+ await search.fill('buyer source:member_message');await expect(rows).toHaveCount(31);
+ await group.getByText('eBay',{exact:true}).click();
+ await expect(search).toHaveValue('buyer');await expect(rows).toHaveAttribute('data-ebay-conversation-id','chat-1');
+ await page.locator('#ebay-conversation-clear-filters').click();await expect(rows).toHaveCount(32);
+ await expect(group.getByText('All senders')).toHaveAttribute('aria-pressed','true');
+});
+test('Sender stays in sync with the Source options and switching from the old Unread folder',async t=>{
+ const page=await open(t,390);
+ await page.evaluate(()=>{
+  fixtureConversations[1].conversation_type='FROM_EBAY';
+  fixtureReadReceipts['message-chat-1']={is_read:true,read_by:'Sandra'};
+ });
+ await page.locator('#triage-folder-select').selectOption('unread');
+ await page.locator('[data-triage-sender="platform_notification"]').click();
+ await expect(page.locator('[data-read-filter="all"] b')).toHaveText('0');
+ await page.locator('[data-read-filter="read"]').click();
+ await expect(page.locator('.ebay-conversation-row')).toHaveAttribute('data-ebay-conversation-id','chat-1');
+ await page.locator('#ebay-conversation-filter-toggle').click();
+ const modal=page.getByRole('dialog',{name:'Find the exact chats you need'});
+ await expect(modal.locator('[data-ebay-filter-group="sourceTypes"][value="platform_notification"]')).toBeChecked();
+ await modal.locator('label:has([data-ebay-filter-group="sourceTypes"][value="member_message"])').click();
+ await expect(modal.locator('[data-ebay-filter-group="sourceTypes"][value="platform_notification"]')).not.toBeChecked();
+ await modal.getByRole('button',{name:'Close filters'}).click();
+ await expect(page.locator('[data-triage-sender="member_message"]')).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('[data-read-filter="read"] b')).toHaveText('0');
+ await expect(page.locator('[data-read-filter="unread"] b')).toHaveText('31');
+});
+test('Sender totals include later pages, reset paging and cannot reinsert an unrelated deep link',async t=>{
+ const page=await open(t,1366,{sourceEntry:true});
+ await page.evaluate(()=>{
+  const sample=fixtureConversations[0];
+  fixtureConversations=Array.from({length:203},(_,n)=>({...sample,id:'chat-'+n,conversation_type:n<100?'FROM_MEMBERS':'FROM_EBAY'}));
+  fixtureReads.length=0;
+ });
+ const group=page.locator('#triage-sender-filter');
+ const rows=page.locator('.ebay-conversation-row');
+ await group.getByText('eBay',{exact:true}).click();
+ await expect(page.locator('[data-read-filter="unread"] b')).toHaveText('103');
+ await expect(rows).toHaveCount(100);await expect(rows.first()).toHaveAttribute('data-ebay-conversation-id','chat-100');
+ await page.locator('#ebay-conversation-load-more').click();await expect(rows).toHaveCount(103);
+ assert.equal(await page.evaluate(()=>fixtureReads.some(r=>r.name==='by-id')),false);
+ await group.getByText('Customers').click();await expect(rows).toHaveCount(100);
+ await expect(page.locator('#ebay-conversation-load-more')).toBeHidden();
+ assert.equal(await page.evaluate(()=>fixtureReads.filter(r=>r.name==='mailbox').at(-1).request.offset),0);
+});
 test('daily counts cover later pages and a stale date response cannot replace a newer selection',async t=>{
  const page=await open(t,390);
  await page.evaluate(()=>{

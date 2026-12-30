@@ -31,5 +31,5 @@ test("successful replies mark the conversation waiting on the buyer", () => {
 
 test("email triage cache busters include the read-state frontend update", () => {
   assert.match(html, /email-triage\.api\.js\?v=service-20261221/);
-  assert.match(html, /email-triage\.js\?v=service-20261221/);
+  assert.match(html, /email-triage\.js\?v=sender-20261230/);
 });
