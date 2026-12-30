@@ -6664,6 +6664,8 @@ function renderHistoryList(groups = getVisibleHistoryGroups()) {
                 ${renderHistoryLineNoteEvents(line, group.events)}
               </div>
               <div class="history-line-actions">
+                ${line.line_status === "fulfilled" ? `<button type="button" class="secondary-btn" data-xs-add="${escapeHtml(line.id)}">Add more items</button>` : ""}
+                <span class="xs-history-links" data-xs-for="${escapeHtml(line.id)}"></span>
                 <button type="button" class="secondary-btn" data-cf-kind="manual_return" data-cf-context="${escapeHtml(JSON.stringify({channel:'ebay',buyer:getOrderFromLine(line).buyer_username || '',lineId:line.id}))}">Add manual return</button>
                 <a class="secondary-btn" href="customer-followups.html?lineId=${encodeURIComponent(line.id)}">Follow-ups for this item</a>
                 ${!isEbayApiHistoryLine(line) ? `<button type="button" class="certificate-trigger" data-certificate-line="${escapeHtml(line.id)}" data-certificate-title="${escapeHtml((getOrderFromLine(line).order_number || '') + ' · ' + (line.item_title || 'Order item'))}">CGL certificate</button>` : ""}
@@ -6804,6 +6806,7 @@ function renderHistoryList(groups = getVisibleHistoryGroups()) {
     list.appendChild(card);
   });
   requestHistoryFocusScroll();
+  void window.OGExtraShipments?.historyLinks();
   hydrateHistoryGroupEvidencePhotos(groups).catch((error) => {
     console.warn("Could not load grouped evidence photos:", error);
   });
@@ -12315,6 +12318,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupDefaultDates();
   applyInitialHistorySearchParams();
   setupHistoryLabelReceiver();
+  if (!isReturnsWorkbenchPage()) window.OGExtraShipments?.init(supabase,state.user);
   setupListeners();
   if (isReturnsWorkbenchPage()) {
     state.historyLoaded = true;

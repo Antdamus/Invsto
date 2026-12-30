@@ -5588,7 +5588,9 @@ function renderOrders(options = {}) {
             </div>
             <div class="buyer-line-communication">
               <button type="button" class="secondary-btn buyer-line-action-btn task-action-btn" data-line-assign-task="${escapeHtml(line.id)}" ${line.order_id ? "" : "disabled"}><i data-lucide="clipboard-plus"></i>Create task</button>
-              <button type="button" class="primary-btn buyer-line-action-btn" data-line-complete-order="${escapeHtml(line.id)}" ${getNoInventoryLineIdsForGroupAction(group).length ? "" : "disabled"}>Complete order</button>
+              ${line.line_status === "fulfilled"
+                ? `<button type="button" class="secondary-btn buyer-line-action-btn" data-xs-add="${escapeHtml(line.id)}">Add more items</button>`
+                : `<button type="button" class="primary-btn buyer-line-action-btn" data-line-complete-order="${escapeHtml(line.id)}" ${getNoInventoryLineIdsForGroupAction(group).length ? "" : "disabled"}>Complete order</button>`}
               <button type="button" class="buyer-line-note-btn" data-line-add-note="${escapeHtml(line.id)}">Notes / Add note</button>
               <span data-line-chat-marker="${escapeHtml(line.id)}"><a class="buyer-line-note-btn order-chat-link" href="email-triage.html?orderLineId=${encodeURIComponent(line.id)}&from=pending" target="_blank" rel="noopener" aria-label="eBay chat for ${escapeHtml(line.item_title || 'this item')}">eBay chat ↗</a></span>
               ${assignedLineTask ? lineTaskActionMarkup : ""}
@@ -11014,6 +11016,7 @@ async function confirmWorkerNoInventoryCompletion() {
     if (error) throw error;
 
     selectedLineIds.forEach((lineId) => state.stagedFulfillments.delete(lineId));
+    void window.OGExtraShipments?.completed(selectedLineIds);
     state.ebayLabelReturnContext = null;
     closeWorkerNoInventoryModal({ suppressEbayReturn: true, suppressMobileReturn: true });
     setStatus(`${data?.[0]?.updated_lines || selectedLineIds.length} line(s) completed. Saved inventory attachments were deducted and the audit trail was recorded. Completed orders move to Packaging.`, "info");
@@ -11577,6 +11580,7 @@ async function confirmAdminOrderCloseout() {
     if (error) throw error;
 
     closeAdminOrderCloseoutModal({ suppressMobileReturn: true });
+    if (action === "fulfilled_no_inventory") void window.OGExtraShipments?.completed(lines.map(line => line.id));
     clearAdminOrderSelection();
     const updatedLines = data?.[0]?.updated_lines || lines.length;
     setImportStatus(
@@ -11815,6 +11819,7 @@ async function fulfillSelectedOrder({ skipReview = false } = {}) {
 
     // The server has committed. Clear staging before any optional refresh can fail.
     committed = true;
+    void window.OGExtraShipments?.completed(completedLineIds);
     state.pieceLineId = "";
     state.ebayLabelReturnContext = null;
     state.stagedFulfillments.clear();
@@ -14676,6 +14681,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   };
   window.OGBuyerTasks?.init({client:supabase,userId:state.user.id,onSaved:refreshPromises});
   window.OGBuyerPromiseCheckout?.init({client:supabase,onSaved:refreshPromises});
+  window.OGExtraShipments?.init(supabase,state.user);
   window.addEventListener('focus', refreshPromises);
   setupDashboardShell();
   setupImportVisibility();
