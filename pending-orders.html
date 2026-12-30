@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="video-receipts.css?v=20260930" />
   <script src="https://unpkg.com/lucide@latest"></script>
   <link rel="stylesheet" href="barcode-scanner.css?v=20260926-closeup" />
-  <link rel="stylesheet" href="pending-orders-mobile.css?v=line-customer-20261010" />
+  <link rel="stylesheet" href="pending-orders-mobile.css?v=20261230-phone-summary" />
   <link rel="stylesheet" href="pending-bag-scan.css?v=20261007-bag-photos-2" />
   <script src="barcode-scanner.js?v=20261127-label-scan" defer></script>
   <link rel="stylesheet" href="task-request.css?v=20261007-intent-2" />
@@ -234,12 +234,46 @@
           </dialog>
         </section>
         <section class="phone-queue-overview phone-only" aria-label="Queue overview">
-          <div class="phone-queue-heading"><div><span class="eyebrow">Your queue</span><h1>Let’s get packing.</h1></div><button id="phone-packing-store" type="button"><i data-lucide="map-pin"></i><span>Select store</span><i data-lucide="chevron-down"></i></button></div>
-          <div class="phone-queue-counts" role="group" aria-label="Filter buyers by shipping due date">
-            <button type="button" data-order-due-filter="all" aria-pressed="true"><strong data-phone-count="all">—</strong><span>All buyers</span></button>
-            <button type="button" data-order-due-filter="overdue" aria-pressed="false"><strong data-phone-count="overdue">—</strong><span>Overdue</span></button>
-            <button type="button" data-order-due-filter="today" aria-pressed="false"><strong data-phone-count="today">—</strong><span>Today</span></button>
-            <button type="button" data-order-due-filter="tomorrow" aria-pressed="false"><strong data-phone-count="tomorrow">—</strong><span>Tomorrow</span></button>
+          <div class="phone-queue-heading"><div><span class="eyebrow">Your queue</span><h1>Order summary</h1></div><button id="phone-packing-store" type="button"><i data-lucide="map-pin"></i><span>Select store</span><i data-lucide="chevron-down"></i></button></div>
+          <div class="phone-queue-summary">
+            <div class="phone-queue-counts" role="group" aria-label="Filter buyers by shipping due date">
+              <div class="phone-queue-columns" aria-hidden="true"><span>Ship by</span><span>Buyers</span><span>Lines</span><span>Item sales</span></div>
+              <button type="button" data-order-due-filter="all" aria-pressed="true">
+                <span>All buyers</span>
+                <span><strong id="phone-summary-pending-buyers" data-phone-count="all">—</strong><span class="phone-metric-label"> buyers</span></span>
+                <span><strong id="phone-summary-pending-lines">—</strong><span class="phone-metric-label"> pending order lines</span></span>
+                <span><strong id="phone-summary-pending-value">—</strong><span class="phone-metric-label"> in item sales before fees</span></span>
+              </button>
+              <button type="button" data-order-due-filter="overdue" aria-pressed="false">
+                <span>Overdue</span>
+                <span><strong id="phone-summary-overdue-buyers" data-phone-count="overdue">—</strong><span class="phone-metric-label"> buyers</span></span>
+                <span><strong id="phone-summary-overdue-lines">—</strong><span class="phone-metric-label"> pending order lines</span></span>
+                <span><strong id="phone-summary-overdue-value">—</strong><span class="phone-metric-label"> in item sales before fees</span></span>
+              </button>
+              <button type="button" data-order-due-filter="today" aria-pressed="false">
+                <span>Today</span>
+                <span><strong id="phone-summary-today-buyers" data-phone-count="today">—</strong><span class="phone-metric-label"> buyers</span></span>
+                <span><strong id="phone-summary-today-lines">—</strong><span class="phone-metric-label"> pending order lines</span></span>
+                <span><strong id="phone-summary-today-value">—</strong><span class="phone-metric-label"> in item sales before fees</span></span>
+              </button>
+              <button type="button" data-order-due-filter="tomorrow" aria-pressed="false">
+                <span>Tomorrow</span>
+                <span><strong id="phone-summary-tomorrow-buyers" data-phone-count="tomorrow">—</strong><span class="phone-metric-label"> buyers</span></span>
+                <span><strong id="phone-summary-tomorrow-lines">—</strong><span class="phone-metric-label"> pending order lines</span></span>
+                <span><strong id="phone-summary-tomorrow-value">—</strong><span class="phone-metric-label"> in item sales before fees</span></span>
+              </button>
+            </div>
+            <details class="phone-queue-details">
+              <summary>Shipping, fees &amp; due dates</summary>
+              <p>Item sales exclude tax and shipping. Each due date includes the buyer’s entire open batch, so dates can overlap.</p>
+              <dl>
+                <div><dt>All buyers</dt><dd id="phone-summary-pending-shipping"></dd><dd id="phone-summary-pending-fees"></dd></div>
+                <div><dt>Overdue</dt><dd id="phone-summary-overdue-shipping"></dd><dd id="phone-summary-overdue-fees"></dd></div>
+                <div><dt>Today</dt><dd id="phone-summary-today-shipping"></dd><dd id="phone-summary-today-fees"></dd></div>
+                <div><dt>Tomorrow</dt><dd id="phone-summary-tomorrow-shipping"></dd><dd id="phone-summary-tomorrow-fees"></dd></div>
+              </dl>
+              <p>After-fee amounts include shipping collected and deduct eBay fees only. Estimates update when actual fees arrive.</p>
+            </details>
           </div>
           <button type="button" id="phone-summary-remake-button" class="phone-cancel-summary" aria-pressed="false"><span>CGL remake <small>View items and reasons</small></span><strong id="phone-summary-cgl-remake">…</strong></button>
           <button type="button" id="phone-summary-boxes-button" class="phone-cancel-summary" aria-pressed="false"><span>Missing boxes <small>View items waiting for a box</small></span><strong id="phone-summary-missing-boxes">…</strong></button>
@@ -1650,9 +1684,9 @@
   <script src="pending-payment-report.js?v=20261219-review"></script>
   <script src="pending-payment.js?v=20261219-replays"></script>
   <script src="pending-batch-activity.js?v=20261228-working"></script>
-  <script src="pending-orders.js?v=20261228-cgl-lines"></script>
+  <script src="pending-orders.js?v=20261230-phone-summary"></script>
   <script src="pending-inventory.js?v=20261218-pieces-1"></script>
   <script src="pending-bag-scan.js?v=20261228-team"></script>
-  <script src="pending-orders-mobile.js?v=20261218-pieces-1"></script>
+  <script src="pending-orders-mobile.js?v=20261230-phone-summary"></script>
 </body>
 </html>

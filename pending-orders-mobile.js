@@ -32,10 +32,6 @@
   }
 
   function sync() {
-    const countIds = {overdue: 'summary-overdue-orders', today: 'summary-today-orders', tomorrow: 'summary-tomorrow-orders'};
-    const loading = /Loading|Checking|Unavailable/i.test(byId('summary-pending')?.textContent || '');
-    text(document.querySelector('[data-phone-count="all"]'), loading ? '—' : groupLinesByBuyer(state.orders.filter(isOpenOrderLine)).length.toLocaleString());
-    Object.entries(countIds).forEach(([key, id]) => text(document.querySelector(`[data-phone-count="${key}"]`), loading ? '—' : byId(id)?.textContent.match(/[\d,]+/)?.[0] || '0'));
     const select = byId('checkout-store-select');
     text(byId('phone-packing-store')?.querySelector('span'), select?.value ? select.selectedOptions[0]?.textContent || 'Store' : 'Select store');
     const selectedCount = state.adminSelectedLineIds.size;

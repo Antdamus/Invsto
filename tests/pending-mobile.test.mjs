@@ -152,6 +152,67 @@ test('queue summary shows shipping separately and the dollar amount of estimated
   assert.deepEqual(await page.evaluate(() => databaseWrites), []);
 });
 
+for (const width of [320, 390, 760]) {
+  test(`${width}px: phone summary matches the desktop batches, filters whole buyers and updates on completion`, async t => {
+    const page = await open(t, {width});
+    await page.clock.setFixedTime(new Date('2026-12-30T18:00:00Z'));
+    await page.evaluate(() => {
+      const dates = ['2026-12-29', '2026-12-31', '2026-12-30', '2027-01-02', '2026-12-31'];
+      state.orders.forEach((line, i) => {
+        line.order.ship_by_date = dates[i] || '2026-12-30';
+        if (i >= 5) line.line_status = ['fulfilled','skipped','cancelled'][i - 5];
+        line.quantity = i === 0 ? 2 : 1;
+        line.sold_for = (i + 1) * 10;
+        line.shipping_and_handling = 3;
+        line.total_price = line.sold_for * line.quantity + 3;
+      });
+      applyOrderFilters();
+    });
+    const summary = page.locator('.phone-queue-summary');
+    await expect(summary).toBeVisible();
+    await expect(page.locator('#summary-strip')).toBeHidden();
+    const cell = (bucket, field) => page.locator(`#phone-summary-${bucket}-${field}`);
+    async function row(bucket, buyers, lines, price) {
+      await expect(cell(bucket,'buyers')).toHaveText(buyers);
+      await expect(cell(bucket,'lines')).toHaveText(lines);
+      await expect(cell(bucket,'value')).toHaveText(price);
+      await expect(page.locator(`#summary-${bucket}-value`)).toContainText(price);
+      for (const field of ['shipping','fees']) {
+        await expect(cell(bucket,field)).toHaveText(await page.locator(`#summary-${bucket}-${field}`).textContent());
+      }
+    }
+    await row('pending','4','5','$160.00');
+    await row('overdue','1','2','$40.00');
+    await row('today','1','1','$30.00');
+    await row('tomorrow','2','3','$90.00');
+    const tomorrow = summary.locator('[data-order-due-filter=tomorrow]');
+    await tomorrow.tap();
+    await expect(tomorrow).toHaveAttribute('aria-pressed','true');
+    await expect(page.locator('.buyer-order-card')).toHaveCount(2);
+    await expect(page.locator('#order-count-pill')).toHaveText('3 lines / 2 buyers');
+    await row('pending','4','5','$160.00');
+    await summary.locator('summary').click();
+    await expect(cell('tomorrow','shipping')).toBeVisible();
+    await expect(cell('tomorrow','shipping')).toContainText('$9.00');
+    await expect(cell('tomorrow','fees')).toContainText('estimated');
+    await page.evaluate(() => { state.orders[1].line_status = 'fulfilled'; applyOrderFilters(); });
+    await row('pending','4','4','$140.00');
+    await row('overdue','1','1','$20.00');
+    await row('tomorrow','1','1','$50.00');
+    await expect(page.locator('.buyer-order-card')).toHaveCount(1);
+    await page.evaluate(() => { state.orders[4].sold_for = 1234567.89; renderSummaryStrip(); });
+    await row('tomorrow','1','1','$1,234,567.89');
+    assert.ok(await summary.evaluate(el => el.scrollWidth <= el.clientWidth &&
+      [...el.querySelectorAll('button > span')].every(span => span.scrollWidth <= span.clientWidth+1)));
+    await summary.locator('summary').click();
+    if (width === 320) await summary.screenshot({path:'test-results/phone-totals-320.png'});
+    await page.setViewportSize({width:1024,height:900});
+    await expect(summary).toBeHidden();
+    await expect(page.locator('#summary-strip')).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => databaseWrites), []);
+  });
+}
+
 for (const width of [320, 390, 430, 760]) {
   test(`${width}px: queue comes first, all notes are readable, tools and expanded cards fit`, async t => {
     const page = await open(t, {width});

@@ -45,13 +45,50 @@
   #phone-packing-store { display: flex; align-items: center; gap: 4px; min-height: 44px; max-width: 130px; padding: 8px; color: var(--phone-gold); background: #eed29b0b; border: 1px solid #eed29b22; border-radius: 12px; font: 700 11px/1.4 Manrope, sans-serif; }
   #phone-packing-store span { min-width: 0; overflow-wrap: anywhere; }
   #phone-packing-store svg { width: 13px; height: 13px; flex-shrink: 0; }
-  .phone-queue-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
-  .phone-queue-counts button { display: grid; gap: 6px; padding: 13px 5px; border: 1px solid #ffffff12; border-radius: 16px; color: var(--phone-ink); background: #1d2020; text-align: center; }
-  .phone-queue-counts strong { font: 700 24px/1 Manrope, sans-serif; }
-  .phone-queue-counts span { font: 600 10px Manrope, sans-serif; color: var(--phone-muted); }
-  .phone-queue-counts [data-order-due-filter=overdue] strong { color: #ffa28f; }
-  .phone-queue-counts [aria-pressed=true] { border-color: #eed29b99; background: #eed29b16; box-shadow: inset 0 -2px var(--phone-gold); }
-  .phone-queue-counts [aria-pressed=true] span { color: var(--phone-gold); }
+  .phone-queue-summary {
+    min-width: 0; background: #1b1e1e; border: 1px solid #ffffff19; border-radius: 17px;
+    font-variant-numeric: tabular-nums;
+  }
+  .phone-queue-counts { padding: 4px 5px 0; }
+  .phone-queue-columns, .phone-queue-counts button {
+    display: grid; grid-template-columns: 1.08fr .68fr .58fr 1.35fr; align-items: center;
+    width: 100%; padding: 9px 10px; gap: 4px; text-align: center; border: 1px solid transparent;
+  }
+  .phone-queue-columns { font-size: 11px; font-weight: 650; color: var(--phone-muted); }
+  .phone-queue-counts span { min-width: 0; overflow-wrap: anywhere; }
+  .phone-queue-counts span:first-child { text-align: left; }
+  .phone-queue-counts span:last-child { text-align: right; }
+  .phone-queue-counts button {
+    color: var(--phone-ink); font: 600 13px/1.35 Manrope, sans-serif; font-variant-numeric: tabular-nums;
+    min-height: 46px; background: transparent; border-top-color: #ffffff0e;
+  }
+  .phone-queue-counts strong { font-weight: 750; font-size: 15px; }
+  .phone-queue-counts button > span:last-child strong { font-size: 14px; }
+  .phone-queue-counts [data-order-due-filter=overdue] > span:first-child { color: #ffa28f; }
+  .phone-queue-counts [aria-pressed=true] {
+    color: var(--phone-gold); border-radius: 11px; border-color: #eed29b66; background: #eed29b12;
+    box-shadow: inset 3px 0 var(--phone-gold);
+  }
+  .phone-queue-counts button:disabled { opacity: .55; }
+  .phone-metric-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .phone-queue-details { font-size: 12px; line-height: 1.5; color: var(--phone-muted); border-top: 1px solid #ffffff10; }
+  .phone-queue-details summary {
+    cursor: pointer; display: flex; min-height: 44px; padding: 0 16px; align-items: center; justify-content: space-between;
+    color: var(--phone-gold); font-weight: 650; list-style: none;
+  }
+  .phone-queue-details summary::-webkit-details-marker { display: none; }
+  .phone-queue-details summary::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
+  .phone-queue-details[open] summary::after { transform: translateY(2px) rotate(225deg); }
+  .phone-queue-details p, .phone-queue-details dl { margin: 0 16px 14px; }
+  .phone-queue-details dl > div { padding: 9px 0; border-top: 1px solid #ffffff12; }
+  .phone-queue-details dt { color: var(--phone-ink); font-weight: 750; }
+  .phone-queue-details dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+  @media (max-width: 374px) {
+    .phone-queue-columns, .phone-queue-counts button { padding-inline: 6px; gap: 2px; }
+    .phone-queue-columns { font-size: 10px; }
+    .phone-queue-counts button { font-size: 12px; }
+    .phone-queue-counts strong, .phone-queue-counts button > span:last-child strong { font-size: 13px; }
+  }
   .workspace-grid { display: block; margin: 0; }
   .orders-panel { display: block; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; min-width: 0; }
   .orders-panel .filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin: 0 0 12px; }

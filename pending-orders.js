@@ -3933,24 +3933,35 @@ function getPendingOrderMoneySummary(lines, amounts = getPendingOrderAmountMap(l
     afterFees: missingPrices || missingShipping || missingFees ? null : gross + shipping - fees };
 }
 
+// The phone filters show the same unfiltered buyer batches as the desktop summary.
+function renderPhoneQueueRow(bucket, { buyers, lines, value, shipping = "", fees = "" }) {
+  const cells = { buyers: buyers?.toLocaleString() ?? "—", lines: lines?.toLocaleString() ?? "—", value, shipping, fees };
+  for (const [field, text] of Object.entries(cells)) {
+    const cell = $(`phone-summary-${bucket}-${field}`);
+    if (cell && cell.textContent !== text) cell.textContent = text;
+  }
+}
+
 function resetPendingOrderMoneySummary(message) {
   for (const bucket of ["pending", "overdue", "today", "tomorrow"]) {
     const value = $(`summary-${bucket}-value`);
     const fees = $(`summary-${bucket}-fees`);
     const shipping = $(`summary-${bucket}-shipping`);
+    renderPhoneQueueRow(bucket, { value: message });
     if (value) value.textContent = message;
     if (fees) fees.textContent = "";
     if (shipping) shipping.textContent = "";
   }
 }
 
-function renderPendingOrderMoneySummary(bucket, lines, amounts) {
+function renderPendingOrderMoneySummary(bucket, lines, amounts, buyers) {
   const value = $(`summary-${bucket}-value`);
   const fees = $(`summary-${bucket}-fees`);
   const shipping = $(`summary-${bucket}-shipping`);
   if (!value || !fees) return;
   const totals = getPendingOrderMoneySummary(lines, amounts);
-  value.textContent = `${formatMoney(totals.gross / 100)} ${totals.missingPrices ? "known item sales" : "item sales"} · before fees`;
+  const gross = formatMoney(totals.gross / 100);
+  value.textContent = `${gross} ${totals.missingPrices ? "known item sales" : "item sales"} · before fees`;
   if (shipping) shipping.textContent = `Shipping collected: ${formatMoney(totals.shipping / 100)}${totals.missingShipping ? ` known · ${totals.missingShipping} line${totals.missingShipping === 1 ? "" : "s"} unavailable` : ""}`;
   fees.textContent = totals.missingPrices
     ? `${totals.missingPrices} line price${totals.missingPrices === 1 ? "" : "s"} unavailable; after-fee total unavailable`
@@ -3960,6 +3971,11 @@ function renderPendingOrderMoneySummary(bucket, lines, amounts) {
       ? `After-fee total unavailable · fees missing for ${totals.missingFees} of ${lines.length} lines`
       : lines.length ? `${formatMoney(totals.afterFees / 100)} items + shipping after eBay fees` : "No open item lines";
   if (totals.estimatedFeeLines) fees.textContent += ` · ${formatMoney(totals.estimatedFees / 100)} of fees estimated`;
+  renderPhoneQueueRow(bucket, {
+    buyers, lines: lines.length,
+    value: !totals.missingPrices ? gross : totals.missingPrices === lines.length ? "Unavailable" : `${gross} known`,
+    shipping: shipping?.textContent, fees: fees.textContent,
+  });
 }
 
 function renderSummaryStrip() {
@@ -3995,8 +4011,10 @@ function renderSummaryStrip() {
   $("summary-today-lines").textContent = `${urgencyCounts.today.lines.toLocaleString()} item line${urgencyCounts.today.lines === 1 ? "" : "s"}`;
   $("summary-tomorrow-orders").textContent = `${urgencyCounts.tomorrow.groups.toLocaleString()} group${urgencyCounts.tomorrow.groups === 1 ? "" : "s"}`;
   $("summary-tomorrow-lines").textContent = `${urgencyCounts.tomorrow.lines.toLocaleString()} item line${urgencyCounts.tomorrow.lines === 1 ? "" : "s"}`;
-  renderPendingOrderMoneySummary("pending", openLines, amounts);
-  for (const bucket of Object.keys(urgencyLines)) renderPendingOrderMoneySummary(bucket, urgencyLines[bucket], amounts);
+  renderPendingOrderMoneySummary("pending", openLines, amounts, openGroups.length);
+  for (const bucket of Object.keys(urgencyLines)) {
+    renderPendingOrderMoneySummary(bucket, urgencyLines[bucket], amounts, urgencyCounts[bucket].groups);
+  }
   const buyerGroupCount = groupLinesByBuyer(state.filteredOrders).length;
   const visibleLineCount = state.filteredOrders.length;
   $("order-count-pill").textContent = `${visibleLineCount.toLocaleString()} line${visibleLineCount === 1 ? "" : "s"} / ${buyerGroupCount.toLocaleString()} buyer${buyerGroupCount === 1 ? "" : "s"}`;
