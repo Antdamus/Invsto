@@ -20,7 +20,10 @@ export function detailPath(lane:Lane,id:string):string {
   :lane==='case'?`/post-order/v2/casemanagement/${key}`:`/post-order/v2/${lane}/${key}?fieldgroups=FULL`;
 }
 export function discoveryPath(lane:Lane,offset:number,cycle:string):string {
- const p=new URLSearchParams({limit:'100',offset:String(offset)});
+ // Fulfillment uses a record offset. Live Post-Order search uses a one-based
+ // page number (also returned as paginationOutput.offset), despite its docs
+ // describing a record offset. Sending 100 jumps to the last page.
+ const p=new URLSearchParams({limit:'100',offset:String(lane==='payment_dispute'?offset:Math.floor(offset/100)+1)});
  if(lane==='payment_dispute')return `/sell/fulfillment/v1/payment_dispute_summary?${p}`;
  if(lane==='case') {
   // eBay only accepts case search start dates within the last 18 months.
@@ -90,6 +93,13 @@ export async function runWorker(db:DB,deps:Dependencies){
    const idFor=(row:any)=>externalId(row,lane);
    if(rows.some(r=>!idFor(r)))throw Error('An eBay issue is missing its identity. Discovery was stopped safely.');
    const total=pageTotal(payload,lane);
+   // Counts only: make provider pagination and stalled scans diagnosable
+   // without logging customer data, issue IDs, or access tokens.
+   console.info('Customer issue discovery',JSON.stringify({lane,requestedOffset:laneRow.cursor_offset,
+    rows:rows.length,total,page:payload.paginationOutput?.offset??null,pages:payload.paginationOutput?.totalPages??null}));
+   if(lane!=='payment_dispute'&&rows.length&&payload.paginationOutput?.offset!=null
+    &&Number(payload.paginationOutput.offset)!==Math.floor(laneRow.cursor_offset/100)+1)
+    throw Error('eBay returned a different discovery page than requested. The scan will retry.');
    if(!rows.length&&total!==null&&laneRow.cursor_offset<total)throw Error('eBay returned an incomplete page. Discovery will retry.');
    if(rows.length){
     const known=checked(await db.from('ebay_return_cases').select('ebay_return_id,provider_fingerprint,synced_at,status').eq('source_lane',lane).in('ebay_return_id',rows.map(idFor)))||[];
@@ -102,9 +112,13 @@ export async function runWorker(db:DB,deps:Dependencies){
     }
     if(pending.length)checked(await db.rpc('enqueue_customer_issue_jobs',{_jobs:pending}));
    }
-   const more=total===null?!!payload.next||rows.length===100:laneRow.cursor_offset+rows.length<total;
-   checked(await db.from('ebay_issue_sync_lanes').update({cursor_offset:more?laneRow.cursor_offset+rows.length:0,cycle_started_at:more?cycle:null,
-    fetched_entries:laneRow.cursor_offset+rows.length,total_entries:total,last_attempt_at:iso(),last_progress_at:iso(),...(more?{}:{last_success_at:iso()}),
+   const pageStart=lane==='payment_dispute'?laneRow.cursor_offset:Math.floor(laneRow.cursor_offset/100)*100;
+   const nextOffset=pageStart+rows.length;
+   const more=total===null?!!payload.next||rows.length===100:nextOffset<total;
+   if(more&&lane!=='payment_dispute'&&rows.length<100)
+    throw Error('eBay returned an incomplete discovery page. The scan will retry.');
+   checked(await db.from('ebay_issue_sync_lanes').update({cursor_offset:more?nextOffset:0,cycle_started_at:more?cycle:null,
+    fetched_entries:nextOffset,total_entries:total,last_attempt_at:iso(),last_progress_at:iso(),...(more?{}:{last_success_at:iso()}),
     next_run_at:iso(more?0:5*60000),status:more?'syncing':'ok',error:null,error_count:0}).eq('lane',lane));
   }catch(error){
    const text=message(error),access=failureKind(error)==='access';

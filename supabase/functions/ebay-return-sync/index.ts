@@ -2957,6 +2957,15 @@ function providerIssueClosed(prepared:PreparedReturn):boolean {
  return terminalIssueToken(prepared.status)||terminalIssueToken(prepared.state);
 }
 function providerDetail(lane:Lane, summary:any, detail:any):any {
+ if(lane==='inquiry'){
+  // Inquiry details use sellerMakeItRightByDate, rather than the return
+  // API's sellerResponseDue. That historical date remains after the seller
+  // responds, so only use it while the current status requires the seller.
+  const sellerTurn=['OPEN','WAITING_SELLER_RESPONSE'].includes(String(detail.status||'').toUpperCase())
+   && !terminalIssueToken(detail.state);
+  return {...detail,sellerResponseDue:detail.sellerResponseDue
+   ||(sellerTurn?{respondByDate:detail.sellerMakeItRightByDate}:{})};
+ }
  if(lane==='payment_dispute'){
   const item=detail.lineItems?.[0]||summary.lineItems?.[0]||{};
   return {...detail,paymentDisputeId:detail.paymentDisputeId||summary.paymentDisputeId,
