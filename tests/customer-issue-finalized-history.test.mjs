@@ -577,7 +577,7 @@ test('review writes and report reads require an authenticated staff session',asy
 });
 
 test('administrator review override is audited and remains in History after provider updates',async()=>{
- const raw={ebayReturnId:'D100',ebayDetail:{closeInfo:{returnCloseReason:'FULL_REFUNDED'}}};
+ const raw={ebayReturnId:'D100',ebayDetail:{returnId:'D100',refundInfo:{actualRefundDetail:{refundStatus:'SUCCESS',actualRefund:{totalAmount:{value:'100.00'}}}}}};
  await db.query("update ebay_return_cases set source_lane='return',issue_kind='return',raw_payload=$1,status='needs_review'",[JSON.stringify(raw)]);
  await db.exec(`insert into customer_return_reviews(return_case_id,status,reviewer_id,submitted_by,submission_note) values('${id(100)}','pending','${id(2)}','${id(1)}','Please review')`);
  const args=()=>db.query('select c.updated_at::text as updated_at,r.version from ebay_return_cases c join customer_return_reviews r on r.return_case_id=c.id where c.id=$1',[id(100)]).then(x=>[id(100),x.rows[0].updated_at,'[]',x.rows[0].version,true]);
