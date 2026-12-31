@@ -120,3 +120,19 @@ test('compact complaint review omits legacy purchase dates and duplicate navigat
  const compact=context.renderReturnComplaintDetails({}, {compact:true});assert.ok(!compact.includes('Date purchased'));assert.ok(!compact.includes('Open eBay return'));assert.ok(compact.includes('https://www.ebay.com/video'));assert.ok(compact.includes('Clasp complaint'));
  assert.ok(context.renderReturnComplaintDetails({}).includes('Date purchased'),'other uses keep their existing display');
 });
+
+test('review override is offered only to the two authorized administrators for eligible refunded returns',()=>{
+ const {canOverrideReview}=sandbox.OGCustomerIssues.testing;
+ const user={id:'admin',email:'YairenSoto@gmail.com'},employee={role:'admin',active:true};
+ const c={source_lane:'return',issue_kind:'return',ebay_return_id:'R1',status:'needs_review',return_refund:'refunded',final_review:{status:'pending',version:'v1'}};
+ assert.equal(canOverrideReview(user,employee,c),true);
+ assert.equal(canOverrideReview({...user,email:'jmunozbme@gmail.com'},employee,c),true);
+ assert.equal(canOverrideReview({...user,email:'another-admin@example.test'},employee,c),false);
+ assert.equal(canOverrideReview(user,{...employee,role:'worker'},c),false);
+ assert.equal(canOverrideReview(user,{...employee,active:false},c),false);
+ for(const refund of ['partial','pending','failed',null])assert.equal(canOverrideReview(user,employee,{...c,return_refund:refund}),false);
+ assert.equal(canOverrideReview(user,employee,{...c,review_override_at:'2026-12-30'}),false);
+ assert.equal(canOverrideReview(user,employee,{...c,final_review:{status:'approved',version:'v1'}}),false);
+ assert.equal(canOverrideReview(user,employee,{...c,source_lane:'case'}),false);
+ assert.equal(canOverrideReview(user,employee,{...c,status:'open'}),false);
+});

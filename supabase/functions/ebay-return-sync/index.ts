@@ -2492,14 +2492,14 @@ async function upsertCase(supabase:any,prepared:PreparedReturn,match:MatchResult
  // A return's CLOSED lifecycle remains terminal even when its last action is
  // ESCALATED or REFUND_SENT. Keep the action visible without reopening it.
  const providerStatus=terminal&&!terminalIssueToken(statusText)?`CLOSED_${statusText}`:statusText;
- const reopened=existing&&/(^|_)(CLOSED|CANCELLED|CANCELED|RESOLVED|SELLER_WON|SELLER_LOST|DISPUTE_REVERSED)($|_)/i.test(existing.ebay_status||'')&&!terminal&&providerStatus!=='UNKNOWN';
+ const reopened=existing&&!existing.review_override_at&&/(^|_)(CLOSED|CANCELLED|CANCELED|RESOLVED|SELLER_WON|SELLER_LOST|DISPUTE_REVERSED)($|_)/i.test(existing.ebay_status||'')&&!terminal&&providerStatus!=='UNKNOWN';
  const row={source_lane:lane,issue_kind:kind,ebay_status:providerStatus,ebay_action:prepared.sellerActionDue||prepared.buyerActionDue||prepared.actionDue||null,
   ebay_due_at:prepared.dueAt,item_title:prepared.itemTitle||existing?.item_title||null,item_image_url:prepared.itemImageUrl||existing?.item_image_url||null,
   order_id:match.order?.id||existing?.order_id||null,order_number:match.order?.order_number||prepared.orderNumber||existing?.order_number||null,
   case_type:match.order||existing?.order_id?'matched_order':'unmatched_legacy',ebay_return_id:prepared.returnId,
   buyer_username:prepared.buyerUsername||match.order?.buyer_username||existing?.buyer_username||null,
   return_reason:prepared.reason||existing?.return_reason||null,return_tracking_number:prepared.trackingNumber||existing?.return_tracking_number||null,
-  status:reopened?'open':existing?.status||(terminal?'closed':'open'),
+  status:existing?.review_override_at?'closed':reopened?'open':existing?.status||(terminal?'closed':'open'),
   closed_at:reopened?null:existing?.closed_at||(!existing&&terminal?closureDateFor(prepared):null),opened_at:existing?.opened_at||prepared.requestedAt||new Date().toISOString(),
   raw_payload:{...(existing?.raw_payload||{}),...prepared.payload,
    ...(match.lines.length&&!verified?.length?{automaticOrderMatch:{order_id:match.order.id,line_ids:match.lines.map((l:any)=>l.id),source:'order_listing_identity',item_number:prepared.itemNumber,provider_transaction_id:prepared.transactionId}}:{}),
@@ -2507,7 +2507,7 @@ async function upsertCase(supabase:any,prepared:PreparedReturn,match:MatchResult
   updated_at:new Date().toISOString()};
  const q=existing?supabase.from('ebay_return_cases').update(row).eq('id',existing.id):supabase.from('ebay_return_cases').insert(row);
  const {data,error}=await q.select('*').single();if(error)throw error;
- return {caseRow:data,created:!existing,reopened,closureBlocked:false,closureBlockReason:'',blockingTaskCount:0};
+ return {caseRow:data,created:!existing,reopened:!data.review_override_at&&reopened,closureBlocked:false,closureBlockReason:'',blockingTaskCount:0};
 }
 
 async function upsertReturnItems(supabase: any, prepared: PreparedReturn, caseRow: any, match: MatchResult): Promise<number> {
@@ -2536,6 +2536,8 @@ async function upsertReturnItems(supabase: any, prepared: PreparedReturn, caseRo
 }
 
 async function upsertTask(supabase: any, prepared: PreparedReturn, caseRow: any, match: MatchResult): Promise<{ task: any | null; created: boolean; updated: boolean }> {
+  // The database also guards task writes if an override races this sync.
+  if (caseRow.review_override_at) return { task: null, created: false, updated: false };
   const matched = Boolean(match.order && match.lines.length);
   const taskType = taskTypeFor(prepared, matched);
   const { data: existingTasks, error: taskError } = await supabase
@@ -3002,7 +3004,7 @@ async function saveCustomerIssue(db:any,lane:Lane,summary:any,detail:any,files:a
  const {caseRow,reopened}=await upsertCase(db,prepared,match);
  await upsertReturnItems(db,prepared,caseRow,match);
  const terminal=providerIssueClosed(prepared);
- if(!terminal||reopened)await upsertTask(db,prepared,caseRow,match);
+ if(!caseRow.review_override_at&&(!terminal||reopened))await upsertTask(db,prepared,caseRow,match);
  await importMessages(db,prepared,caseRow,match);
  if(match.order?.order_number){
   const finance=await db.rpc('enqueue_ebay_finance_jobs',{_order_numbers:[match.order.order_number],_include_holds:true});

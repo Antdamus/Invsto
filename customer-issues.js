@@ -3,6 +3,8 @@
  'use strict';
  const $=id=>document.getElementById(id),escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const finish=new Set(['resolved','cancelled','closed','approved_by_admin']);
+ const overrideAdmins=new Set(['jmunozbme@gmail.com','yairensoto@gmail.com']);
+ const canOverrideReview=(user,employee,c)=>Boolean(user?.id&&employee?.role==='admin'&&employee.active!==false&&overrideAdmins.has(String(user.email||'').toLowerCase())&&c?.source_lane==='return'&&c.issue_kind==='return'&&c.ebay_return_id&&c.status==='needs_review'&&!c.review_override_at&&c.return_refund==='refunded'&&['pending','changes_requested'].includes(c.final_review?.status)&&c.final_review?.version);
  const nice=v=>v==='received_no_restock'?'Received · not added to inventory':String(v||'Not reported').replace(/_/g,' ').toLowerCase().replace(/^./,x=>x.toUpperCase());
  const date=v=>v&&!Number.isNaN(Date.parse(v))?new Date(v).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'}):'Not provided';
  const kind=c=>['request','return','dispute'].includes(c.issue_kind)?c.issue_kind:'request';
@@ -114,6 +116,7 @@
   }
  }
  function caseHistoryAction(c,compact=false){
+  if(c.review_override_at)return compact?'':`<section class="issue-case-history"><strong>Review overridden · saved in History</strong><p>Archived by an administrator on ${escape(date(c.review_override_at))}. Routine eBay synchronization will not reopen this return.</p></section>`;
   if(ctx.employee.role!=='admin')return '';
   if(['closed','cancelled'].includes(c.status)&&!Number(c.open_tasks)&&!['pending','changes_requested'].includes(c.final_review?.status))return compact?'':'<section class="issue-case-history"><div><strong>Saved in History · watching for updates</strong><p>New eBay activity or case work brings this record back to the active list.</p></div></section>';
   const check=c.archive_check?.manual,allowed=check?.allowed===true,tasks=Number(check?.task_count||0);
@@ -552,7 +555,7 @@
   return `<span class="issue-tag ${late?'is-overdue':!due&&!finished?'is-stale':''}">${due?`${late?'Refund deadline overdue':'Refund deadline'} · ${escape(date(due))}`:finished?'No current refund deadline':'Refund deadline needs checking'}</span>`;
  }
  function reviewSection(c){
-  if(c.source_lane!=='return')return '';
+  if(c.source_lane!=='return'||c.review_override_at)return '';
   const r=c.final_review,pending=r?.status==='pending',changes=r?.status==='changes_requested',approved=r?.status==='approved';
   const canReview=r&&(ctx.employee.role==='admin'||r.reviewer_id===ctx.user.id);
   return `<section class="issue-final-review" aria-label="Final return review"><div class="issue-final-review-heading"><span class="eyebrow">RETURN HANDOFF</span><h3>${pending?'Awaiting final review':changes?'More information needed':approved?'Final review completed':'Finished documenting this return?'}</h3></div>
@@ -560,7 +563,23 @@
    ${reviewDeadline(c)}<small class="issue-review-deadline-source">${c.refund_deadline_source==='ebay'?'Deadline supplied by eBay':c.refund_deadline_source==='manual'?'Deadline entered from eBay · New York time':c.raw_payload?.disputeOrigin?'Check the original dispute for response deadlines.':'Check the eBay return for its refund deadline. Other response dates are kept separate.'}</small>
    ${r?`<dl class="issue-review-audit"><div><dt>Reviewer</dt><dd>${escape(person(r.reviewer_id))}</dd></div><div><dt>Work finished by</dt><dd>${escape(person(r.submitted_by))} · ${escape(date(r.submitted_at))}</dd></div></dl><p class="issue-review-note">${escape(r.submission_note)}</p>${r.review_note?`<p class="issue-review-note"><strong>Review notes</strong><br>${escape(r.review_note)}</p>`:''}`:''}
    <div class="issue-actions">${!pending?`<button class="primary-btn" data-return-review="submit">${changes?'Resubmit for final review':approved?'Send for another review':'Finish my part & send for review'}</button>`:''}${pending&&canReview?'<button class="primary-btn" data-return-review="approve">Complete final review</button><button class="secondary-btn" data-return-review="changes">Request more information</button>':''}${(pending||changes)&&canReview?'<button class="secondary-btn" data-return-review="reassign">Change reviewer / deadline</button>':''}</div>
+   ${canOverrideReview(ctx.user,ctx.employee,c)?'<div class="issue-actions"><button type="button" class="secondary-btn" data-override-review>Override Review &amp; Archive</button></div><p class="issue-subtitle">Administrator only · already refunded. Bypass the outstanding review and archive the return without any refund or inventory changes.</p>':''}
    <p class="issue-subtitle">This records internal work. Refunds are handled on eBay, and the case stays tracked until it can be archived.</p><div id="issue-review-form-slot"></div></section>`;
+ }
+ async function overrideReview(){
+  const c=detail?.c,summary=rows.find(r=>r.id===c?.id);
+  if(saving||!canOverrideReview(ctx.user,ctx.employee,{...c,return_refund:summary?.return_refund}))return;
+  const snapshot=closeTaskSnapshot(detail.tasks),position=listReturnPosition||captureListPosition(c.id);
+  if(!root.confirm(`Override Review & Archive\n\nThis return is fully refunded. Permanently bypass final review and move it to History? ${snapshot.length} active follow-up(s) will be cancelled. No new refund will be issued, and the original refund, evidence and inventory will not change.`))return;
+  saving=true;
+  const button=$('issues-detail').querySelector('[data-override-review]');if(button)button.disabled=true;
+  try{
+   checked(await db.rpc('override_customer_issue_review',{_case_id:c.id,_expected_updated_at:c.updated_at,_expected_tasks:snapshot,_expected_review_version:c.final_review.version,_confirmed:true}));
+   historyReceipt='Review overridden. 1 return sent to History. ';clearBulk();
+   await continueAfterClose([c.id],position);
+   feedback('Review overridden. Return archived in History; no refund was issued.');
+  }catch(error){feedback(error.message||'Could not confirm the override. Refresh the case before retrying.',true);}
+  finally{saving=false;if(button)button.disabled=false;historyBanner();}
  }
  function returnReviewForm(action){
   const c=detail.c,r=c.final_review,request=crypto.randomUUID(),choose=action==='submit'||action==='reassign';
@@ -974,6 +993,7 @@
    else if(b.hasAttribute('data-retry-case'))openCase(selected);
    else if(b.hasAttribute('data-sync-case'))sync(selected);
    else if(b.hasAttribute('data-retry-sync')&&ctx.employee.role==='admin')sync();
+   else if(b.hasAttribute('data-override-review'))overrideReview();
    else if(b.dataset.returnReview)returnReviewForm(b.dataset.returnReview);
    else if(b.hasAttribute('data-create-return'))disputeReturnForm();
    else if(b.dataset.returnMatchItem)matchReturnInventory(b.dataset.returnMatchItem);
@@ -1032,5 +1052,5 @@
    }catch(error){target.textContent=error.message||'No exact order found.';}
   };
  }
- root.OGCustomerIssues={init,refresh,openReceivedCase:id=>openCase(id),get ready(){return ready;},testing:{appealSummary,providerBadge,kind,escalatedBadge,cardKind,nextText,cardStatus,returnBadge,customerContact,closed,date,caseHref,caseLinkLabel,money,cardFacts,conversationRows,lineFacts,closeBlock,runCloseBatch}};
+ root.OGCustomerIssues={init,refresh,openReceivedCase:id=>openCase(id),get ready(){return ready;},testing:{appealSummary,providerBadge,kind,escalatedBadge,cardKind,nextText,cardStatus,returnBadge,customerContact,closed,date,caseHref,caseLinkLabel,money,cardFacts,conversationRows,lineFacts,closeBlock,runCloseBatch,canOverrideReview}};
 })(globalThis);

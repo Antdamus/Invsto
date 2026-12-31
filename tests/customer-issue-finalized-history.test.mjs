@@ -7,9 +7,9 @@ const sqlFile=n=>readFile(new URL('../supabase/migrations/'+n,import.meta.url),'
 const scalar=async(sql,args=[])=>(await db.query(sql,args)).rows[0].v;
 before(async()=>{
  db=new PGlite();await db.exec(`create role anon;create role authenticated;create role service_role;create schema auth;
- create table auth.users(id uuid primary key);insert into auth.users values('${id(1)}'),('${id(2)}');
+ create table auth.users(id uuid primary key,email text);insert into auth.users values('${id(1)}','operator@example.test'),('${id(2)}','yairensoto@gmail.com');
  create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('test.actor',true),'')::uuid$$;
- create function auth.jwt() returns jsonb language sql stable as $$select '{"email":"operator@example.test"}'::jsonb$$;
+ create function auth.jwt() returns jsonb language sql stable as $$select jsonb_build_object('email',coalesce(nullif(current_setting('test.email',true),''),'operator@example.test'))$$;
  create function can_manage_inventory() returns boolean language sql stable as $$select current_setting('test.access',true)='yes'$$;
  create function can_access_post_order_issues() returns boolean language sql stable as $$select current_setting('test.access',true)='yes'$$;
  create function is_admin() returns boolean language sql stable as $$select current_setting('test.admin',true)='yes'$$;
@@ -109,12 +109,13 @@ before(async()=>{
    update item_types set barcode='OGWATCH';`);
  await db.exec(await sqlFile('20261219014500_dispute_physical_returns.sql'));
  await db.exec(await sqlFile('20261231010100_customer_drop_off.sql'));
+ await db.exec(await sqlFile('20261231010200_customer_issue_review_override.sql'));
 
 
 });
 after(async()=>db?.close());
 beforeEach(async()=>{
- await db.exec(`reset role;select set_config('test.actor','${id(1)}',false);select set_config('test.access','yes',false);select set_config('test.admin','yes',false);
+ await db.exec(`reset role;select set_config('test.email','operator@example.test',false);select set_config('test.actor','${id(1)}',false);select set_config('test.access','yes',false);select set_config('test.admin','yes',false);
  truncate ebay_return_cases,ebay_order_lines,ebay_orders cascade;
  insert into ebay_orders(id) values('${id(10)}');insert into ebay_order_lines(id,order_id) values('${id(11)}','${id(10)}');
  insert into ebay_return_cases(id,source_lane,issue_kind,ebay_return_id,status,ebay_status,synced_at,raw_payload)
@@ -573,4 +574,33 @@ test('review writes and report reads require an authenticated staff session',asy
  await db.exec("select set_config('test.access','no',false);set role authenticated");
  await assert.rejects(markReview(),/Customer issues access/);await assert.rejects(scalar('select list_customer_issue_ebay_reviews() v'),/Customer issues access/);await assert.rejects(scalar('select customer_issue_ebay_review_packet($1) v',[id(100)]),/Customer issues access/);
  await assert.rejects(db.exec(`insert into customer_issue_ebay_reviews(case_id) values('${id(100)}')`),/permission denied/);
+});
+
+test('administrator review override is audited and remains in History after provider updates',async()=>{
+ const raw={ebayReturnId:'D100',ebayDetail:{closeInfo:{returnCloseReason:'FULL_REFUNDED'}}};
+ await db.query("update ebay_return_cases set source_lane='return',issue_kind='return',raw_payload=$1,status='needs_review'",[JSON.stringify(raw)]);
+ await db.exec(`insert into customer_return_reviews(return_case_id,status,reviewer_id,submitted_by,submission_note) values('${id(100)}','pending','${id(2)}','${id(1)}','Please review')`);
+ const args=()=>db.query('select c.updated_at::text as updated_at,r.version from ebay_return_cases c join customer_return_reviews r on r.return_case_id=c.id where c.id=$1',[id(100)]).then(x=>[id(100),x.rows[0].updated_at,'[]',x.rows[0].version,true]);
+ const call=async()=>scalar('select override_customer_issue_review($1,$2,$3,$4,$5) v',await args());
+ await assert.rejects(call(),/Only an authorized administrator/);
+ await db.exec(`select set_config('test.actor','${id(2)}',false);select set_config('test.email','yairensoto@gmail.com',false);`);
+ const previous=await args();
+ await db.exec('set role authenticated');
+ await assert.rejects(()=>scalar('select override_customer_issue_review($1,$2,$3,$4,$5) v',[...previous.slice(0,4),false]),/Confirm/);
+ const result=await scalar('select override_customer_issue_review($1,$2,$3,$4,$5) v',previous);
+ assert.equal(result.status,'closed');
+ await db.exec('reset role');
+ const stamp=await scalar('select review_override_at::text v from ebay_return_cases where id=$1',[id(100)]);
+ assert.ok(stamp);
+ assert.equal(await scalar('select status v from customer_return_reviews where return_case_id=$1',[id(100)]),'approved');
+ assert.equal(await scalar("select payload->>'previous_status' v from ebay_return_events where action='review_override_archive'"),'needs_review');
+ assert.equal(await scalar("select signed_by_email v from ebay_return_events where action='review_override_archive'"),'yairensoto@gmail.com');
+ assert.deepEqual(await scalar('select raw_payload v from ebay_return_cases where id=$1',[id(100)]),raw);
+ await db.exec("update ebay_return_cases set status='open',closed_at=null,history_update_pending=true,ebay_status='OPEN',provider_action_required=true,synced_at=now()");
+ await db.exec(`select reconcile_customer_issue_action('${id(100)}');select reopen_customer_issue_for_update('${id(100)}','provider update');`);
+ assert.equal(await status(),'closed');
+ assert.equal(await scalar('select review_override_at::text v from ebay_return_cases where id=$1',[id(100)]),stamp);
+ assert.equal(await scalar('select history_update_pending v from ebay_return_cases where id=$1',[id(100)]),false);
+ assert.equal(await scalar("select count(*)::int v from ebay_return_tasks where status not in ('resolved','cancelled','closed','approved_by_admin')"),0);
+ assert.equal(await scalar("select count(*)::int v from ebay_return_events where action='review_override_archive'"),1);
 });

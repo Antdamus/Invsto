@@ -166,3 +166,13 @@ test('dispute files require authentication, workspace permission and a visible c
  assert.equal((await handler(request())).status,400);
  assert.equal((await handler(new Request('https://test',{method:'POST',body:'{"action":"dispute_evidence"}'}))).status,401);
 });
+
+test('provider refresh persists updated information without reopening an administrator override',async()=>{
+ const existing={id:'c',status:'closed',ebay_status:'CLOSED',closed_at:'2026-12-30T00:00:00Z',review_override_at:'2026-12-30T00:00:00Z'};
+ let saved;
+ const db={from:()=>{const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,update:row=>{saved=row;return q;},insert:row=>{saved=row;return q;},single:async()=>({data:{...existing,...saved}}),then:resolve=>Promise.resolve({data:[existing]}).then(resolve)};return q;}};
+ const result=await sandbox.upsertCase(db,{returnId:'r1',status:'OPEN',state:'OPEN',payload:{postOrderIssueLane:'return'}},{order:null,lines:[]});
+ assert.equal(result.reopened,false);assert.equal(saved.status,'closed');assert.equal(saved.ebay_status,'OPEN');
+ const task=await sandbox.upsertTask({from:()=>{throw Error('Archived return must not create tasks');}}, {}, result.caseRow, {});
+ assert.equal(task.created,false);
+});
