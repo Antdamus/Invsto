@@ -2648,6 +2648,23 @@ a.history-line-finance-pill:hover {
   color: var(--history-muted);
 }
 
+.return-intake-modal-card [hidden],
+#return-intake-modal.is-planning :is(.return-workflow, .return-step-heading, .return-step-heading + p,
+  .return-photo-panel, .return-inspection-notes, .return-line-fields, .return-inventory-notice, .return-line-note) {
+  display: none !important;
+}
+.return-intake-modal-card .return-method {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  min-width: 0;
+}
+.return-method select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .return-intake-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

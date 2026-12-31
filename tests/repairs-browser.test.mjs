@@ -113,6 +113,50 @@ async function fits(p) {
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth &&
     [...document.querySelectorAll('dialog[open]')].every(el=>el.scrollWidth<=el.clientWidth+1)),true);
 }
+for (const width of [320,390,1366]) test(`${width}px · in-person drop-off today or later without a label`,async t=>{
+  const p=await open(t,10,width);
+  await p.locator('#instructions').fill('Adjust the watch band');
+  await p.locator('#tracking').fill(tracking);
+  await p.locator('#carrier').fill('USPS');
+  await p.getByText('In person',{exact:true}).click();
+  for(const field of ['tracking','carrier','file','payer']) await expect(p.locator('#'+field)).toBeHidden();
+  await expect(p.locator('#in-hand')).not.toBeChecked();
+  await fits(p);await snap(p,'in-person-'+width);
+  if(width===320) {
+    await p.locator('#in-hand').check();
+    await p.getByText('By mail',{exact:true}).click();
+    await expect(p.locator('#tracking')).toHaveValue(tracking);
+    await p.getByText('In person',{exact:true}).click();
+    await expect(p.locator('#in-hand')).not.toBeChecked();
+  }
+  if(width===1366) await p.locator('#in-hand').check();
+  await p.locator('#commit').click();
+  await expect(p.locator('#panel')).toBeHidden();
+  if(width!==1366) {
+    await expect(p.locator('#cases')).toContainText('Awaiting drop-off');
+    await expect(p.locator('#cases .timer')).toHaveCount(0);
+    await p.reload();
+    await p.locator('#search').fill('in person');
+    await p.locator('[data-action="next"]').click();
+    await expect(p.locator('#case-code')).toHaveCount(0);
+    await p.locator('#commit').click();
+    await expect(p.locator('#panel')).toBeVisible();
+    await p.locator('#confirm-drop-off').check();
+    await p.locator('#note').fill('Received at the counter');
+    await fits(p);await p.locator('#commit').click();
+  }
+  await expect(p.locator('#cases .timer')).toBeVisible();
+  await expect(p.locator('#cases')).toContainText('Received in person');
+  await p.locator('[data-action="detail"]').click();
+  await expect(p.locator('#panel')).toContainText('Received in person');
+  await expect(p.locator('#panel')).not.toContainText('Customer to provide');
+  await expect(p.locator('#panel')).not.toContainText(tracking);
+  await expect(p.locator('#activity')).toContainText('Checked in');
+  await fits(p);
+  const {rows:[row]}=await db.query('select tracking,carrier,received_tracking,match_kind from repair_cases');
+  assert.deepEqual(row,{tracking:null,carrier:'',received_tracking:null,match_kind:'in_person'});
+});
+
 test('store label PDF populates tracking, links the receipt, handles retries and checks in by unique partial scan',async t=>{
   const p=await open(t,10);
   await expect(p.locator('#panel .order-card')).toContainText('Alice');

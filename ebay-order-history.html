@@ -8,7 +8,7 @@
   <link href="https://unpkg.com/@tabler/core@latest/dist/css/tabler.min.css" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="dashboard.css" />
-  <link rel="stylesheet" href="ebay-order-history.css?v=20261228-repairs" />
+  <link rel="stylesheet" href="ebay-order-history.css?v=20261231-dropoff" />
   <link rel="stylesheet" href="history-label-archive.css?v=20261229-archive" />
   <link rel="stylesheet" href="ebay-buyer-insights.css?v=20261029-report-2" />
   <link rel="stylesheet" href="video-receipts.css?v=20260930" />
@@ -396,6 +396,14 @@
       <h2 id="return-intake-title">Start return</h2>
       <p id="return-intake-subtitle">Record what came back before anything is placed into sellable inventory.</p>
 
+      <label class="modal-field return-method">
+        Return method
+        <select id="return-method" aria-describedby="return-intake-status">
+          <option value="mail">By mail</option>
+          <option value="expected">In person · expected later</option>
+          <option value="in_person">In person · receiving now</option>
+        </select>
+      </label>
       <div id="return-intake-status" class="history-label-status">
         Select returned lines, attach evidence photos, and choose the disposition.
       </div>
@@ -471,7 +479,7 @@
 
       <div id="return-line-list" class="return-line-list"></div>
 
-      <label class="modal-field">
+      <label class="modal-field return-inspection-notes">
         Return note
         <textarea id="return-note" rows="3" placeholder="Condition, packaging, refund notes, or anything unusual"></textarea>
       </label>
@@ -679,6 +687,6 @@
   <script src="history-label-archive.js?v=20261229-archive"></script>
   <script src="shipping-label-reader.js?v=20261229-ebay-tracking"></script>
   <script src="extra-shipments.js?v=20261230-extra-1"></script>
-  <script src="ebay-order-history.js?v=20261230-extra-1"></script>
+  <script src="ebay-order-history.js?v=20261231-dropoff"></script>
 </body>
 </html>

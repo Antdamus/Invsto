@@ -285,7 +285,9 @@
  }
  function returnBadge(c){
   if(kind(c)!=='return')return '';
-  const stage=c.source_lane==='return'&&!c.ebay_return_id&&c.status==='open'&&(!c.return_stage||c.return_stage==='unknown')
+  const dropoff=dropoffLabel(c);
+  const stage=dropoff?{label:dropoff,tone:c.dropoff_status==='received'?'received':'waiting'}:
+    c.source_lane==='return'&&!c.ebay_return_id&&c.status==='open'&&(!c.return_stage||c.return_stage==='unknown')
    ?{label:'Awaiting receipt · Invsto',tone:'waiting'}:returnStages[c.return_stage]||returnStages.unknown;
   const refund=({refunded:{label:'Refunded · eBay',tone:'received'},partial:{label:'Partially refunded · eBay',tone:'waiting'},pending:{label:'Refund pending · eBay',tone:'waiting'},failed:{label:'Refund failed · eBay',tone:'action'}})[c.return_refund];
   const issued=['refunded','partial'].includes(c.return_refund),stamp=issued&&typeof c.return_refunded_at==='string'&&!Number.isNaN(Date.parse(c.return_refunded_at))?new Date(c.return_refunded_at):null;
@@ -313,6 +315,8 @@
   if(root.OGDisputeResponse?.badge(c)?.kind==='protected')return 'Awaiting outcome';
   if(root.OGDisputeResponse?.badge(c)?.kind==='no_response')return 'No response needed · awaiting outcome';
   if(c.source_lane==='payment_dispute'&&c.ebay_status==='OPEN')return 'Monitor payment-dispute updates';
+  if(kind(c)==='return'&&c.dropoff_status==='expected')return 'Receive the items when the customer arrives';
+  if(kind(c)==='return'&&c.dropoff_status==='received')return 'In-person receipt saved · review the remaining work';
   if(kind(c)==='return'&&c.return_stage==='delivered')return 'Confirm receipt and inspect the returned items';
   if(kind(c)==='return'&&c.return_stage==='received')return 'Receipt saved · review the remaining case work';
   if(kind(c)==='return'&&c.return_stage==='awaiting_shipment')return 'Waiting for the buyer to ship';
@@ -578,6 +582,15 @@
  }
  const isDispute=c=>kind(c)==='dispute'&&['payment_dispute','case'].includes(c.source_lane);
  const intakeLines=({lines,items})=>lines.filter(l=>l.line_status==='fulfilled'&&!items.some(i=>i.order_line_id===l.id&&(i.received_quantity>=i.expected_quantity||i.disposition==='refund_only')));
+ function dropoffLabel(c){
+  if(c.dropoff_status==='received')return 'Received in person';
+  return c.dropoff_status==='expected'&&!['closed','cancelled'].includes(c.status)?'Awaiting in-person drop-off':'';
+ }
+ function receiveButtons(c){
+  const plan=!c.received_at&&!c.dropoff_status&&!['partially_received','received'].includes(c.status);
+  return '<button class="primary-btn" type="button" data-receive>Receive returned items</button>'+
+   (plan?'<button class="secondary-btn" type="button" data-plan-dropoff>Plan in-person return</button>':'');
+ }
  function disputeReturnSection(c,lines,items){
   const origin=c.source_lane==='return'&&c.raw_payload?.disputeOrigin;
   if(origin?.case_id){
@@ -585,9 +598,9 @@
     &&!i.restocked_quantity&&['quarantine','received_no_restock','admin_review'].includes(i.disposition)&&!['closed','cancelled'].includes(c.status));
    return `<section class="issue-physical" aria-label="Original dispute">
     <div class="issue-physical-row"><div><small>INTERNAL RETURN</small><strong>From dispute ${escape(origin.reference||'')}</strong>
-     <p>${c.status==='open'?'Awaiting receipt':escape(nice(c.status))} · ${c.return_tracking_number?'Tracking '+escape(c.return_tracking_number):'No return tracking saved'}</p>
+     <p>${c.status==='open'?'Awaiting receipt':escape(nice(c.status))} · ${dropoffLabel(c)||(c.return_tracking_number?'Tracking '+escape(c.return_tracking_number):'No return tracking saved')}</p>
      <p>Receiving or closing this return leaves the dispute unchanged.</p></div>
-    <div class="issue-actions">${intakeLines({lines,items}).length&&!['closed','cancelled'].includes(c.status)?'<button class="primary-btn" type="button" data-receive>Receive returned items</button>':''}
+    <div class="issue-actions">${intakeLines({lines,items}).length&&!['closed','cancelled'].includes(c.status)?receiveButtons(c):''}
     <button class="secondary-btn" type="button" data-case="${escape(origin.case_id)}">Open dispute</button></div></div>
     ${missing.map(i=>`<div class="issue-physical-row"><div><strong>${escape(i.item_title)}</strong><p>Scan the item barcode to match inventory before restocking.</p></div>
      <button class="secondary-btn" type="button" data-return-match-item="${escape(i.id)}">Match inventory</button></div>`).join('')}
@@ -621,10 +634,19 @@
     <span><strong>${escape(l.item_title||'Order item')}</strong>
      <small>${escape(l.item_number?'Item '+l.item_number+' · ':'')}${Number(c.physicalReturns.available[l.id])} eligible</small>
      ${!l.internal_item_id?'<small class="issue-unlinked">No inventory link. Receive on hold, then match the item barcode.</small>':''}</span></label>`).join('')}
+   <label>Return method<select id="dispute-return-method" name="method"><option value="mail">By mail</option><option value="in_person">In person</option></select></label>
    <label>Return tracking (optional)<input type="text" id="dispute-return-tracking" name="tracking" data-camera-scan maxlength="100" placeholder="Scan the buyer’s return label"></label>
+   <p class="issue-subtitle" id="dispute-dropoff-help" hidden>Choose Create for later to wait for the customer, or Create &amp; receive to inspect an item in hand.</p>
    <p class="issue-subtitle">Intake will be assigned to you. This keeps the dispute unchanged and won’t issue a refund or move stock.</p>`,'Create & receive','issue-physical-form');
   const el=$('issue-action-form');
   $('dispute-return-tracking').onkeydown=e=>{if(e.key==='Enter')e.preventDefault();};
+  $('dispute-return-method').onchange=()=>{
+   const inPerson=$('dispute-return-method').value==='in_person';
+   const input=$('dispute-return-tracking');
+   input.disabled=inPerson;
+   input.closest('label').style.display=inPerson?'none':'';
+   $('dispute-dropoff-help').hidden=!inPerson;
+  };
   el.querySelector('[data-cancel-form]').insertAdjacentHTML('beforebegin','<button class="secondary-btn" type="submit" data-return-later>Create for later</button>');
   let result;
   el.onsubmit=e=>{
@@ -633,7 +655,9 @@
     const ids=f.getAll('line');
     if(!ids.length)throw Error('Select at least one item being returned.');
     if(c.id!==selected)throw Error('Reopen the correct dispute before continuing.');
-    result=checked(await db.rpc('create_dispute_return',{_case_id:c.id,_order_id:c.order_id,_line_ids:ids,_tracking:String(f.get('tracking')||'').trim()||null}));
+    result=f.get('method')==='in_person'
+     ?checked(await db.rpc('plan_customer_dropoff',{_dispute_id:c.id,_order_id:c.order_id,_line_ids:ids}))
+     :checked(await db.rpc('create_dispute_return',{_case_id:c.id,_order_id:c.order_id,_line_ids:ids,_tracking:String(f.get('tracking')||'').trim()||null}));
     if(!result?.id)throw Error('Reopen this dispute to check whether the return was saved.');
    },async()=>{
     feedback(result.created?'Return saved in Returns. Inventory changes only after inspection and restocking.':'An existing return was found. Check its details before receiving.');
@@ -679,7 +703,7 @@
   const {c,tasks,items,lines,events}=detail;
   c.archive_check=historyPreview?.checks?.[c.id];
   const summary=rows.find(r=>r.id===c.id)||{...c,...lineFacts(lines),open_tasks:tasks.filter(t=>root.OGTaskWorkflow.isEmployeeTask(t)&&!finish.has(t.status)).length};
-  Object.assign(summary,{final_review:c.final_review,refund_due_at:c.refund_due_at,refund_deadline_source:c.refund_deadline_source});
+  Object.assign(summary,{dropoff_status:c.dropoff_status,final_review:c.final_review,refund_due_at:c.refund_due_at,refund_deadline_source:c.refund_deadline_source});
   const primary={...(tasks.find(t=>!finish.has(t.status))||{id:'',metadata:c.raw_payload}),order_line_ids:lines.map(l=>l.id),ebay_return_cases:c};
   const provider=root.OGIssueEvidence.providerContext(c),overrides={};
   if(provider.buyerComment)overrides.buyerComment=provider.buyerComment;
@@ -696,7 +720,7 @@
    ${appealSummary(c)}
    ${caseHistoryAction({...c,open_tasks:summary.open_tasks})}
    <section class="issue-original-order"><div><small>ORIGINAL ORDER</small><strong>${escape(c.order_number||'Not identified yet')}</strong><span>${c.order_id?`${lines.length} linked item${lines.length===1?'':'s'} · Saved in Invsto`:c.order_number?'Not found in saved orders yet':'Match the original order to see its evidence'}</span></div>${c.order_number?`<a class="secondary-btn" href="ebay-order-history.html?orderHistorySearch=${encodeURIComponent(c.order_number)}&historyAllDates=true">Open full order ↗</a>`:''}</section>
-   ${kind(c)==='return'&&summary.return_stage?`<div class="issue-return-summary">${returnBadge(summary)}<small>eBay delivery is separate from receipt and inspection in Invsto.</small></div>`:''}
+   ${kind(c)==='return'&&(summary.return_stage||dropoffLabel(c))?`<div class="issue-return-summary">${returnBadge(summary)}<small>${dropoffLabel(c)?'In-person returns are tracked in Invsto. eBay status is tracked separately.':'eBay delivery is separate from receipt and inspection in Invsto.'}</small></div>`:''}
    ${reviewSection({...c,return_refund:summary.return_refund})}
    ${root.OGIssueChats?.slot(c)||''}
    <section id="issue-case-notes" class="issue-case-notes">${root.OGCaseNotes?.section(c)||''}</section>
@@ -705,7 +729,7 @@
    <div class="issue-facts"><div><small>Item value</small><b>${escape(money(summary))}</b></div><div><small>Order placed</small><b>${escape(summary.order_placed_at?new Date(summary.order_placed_at).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):'Not provided')}</b></div><div><small>eBay status</small><b>${escape(root.OGDisputeResponse?.response(c)?.waiting?'Open · response submitted':nice(c.ebay_status))}</b></div><div><small>eBay deadline</small><b>${escape(closed(c)||['waiting','protected','no_response','reviewing'].includes(providerBadge(c)?.kind)?'No current response deadline':date(c.ebay_due_at))}</b></div></div>
    <p class="issue-review-meta">Opened ${escape(date(c.opened_at))}<br>Last eBay update ${escape(date(c.synced_at))} · Internal status: ${escape(nice(c.status))}</p>
    ${c.sync_error?`<p class="issue-tag is-stale">Update failed. The previous case information was kept. ${escape(c.sync_error)}</p>`:''}
-   <div class="issue-actions">${c.issue_kind==='return'&&!c.raw_payload?.disputeOrigin?.case_id&&remaining&&!['closed','cancelled'].includes(c.status)?'<button class="primary-btn" data-receive>Receive returned items</button>':''}
+   <div class="issue-actions">${c.issue_kind==='return'&&!c.raw_payload?.disputeOrigin?.case_id&&remaining&&!['closed','cancelled'].includes(c.status)?receiveButtons(c):''}
     ${url?`<a class="secondary-btn" href="${escape(url)}" target="_blank" rel="noopener">${caseLinkLabel(c,url)} ↗</a>`:''}
     ${!lines.length&&ctx.employee.role==='admin'?'<button class="primary-btn" data-match-order>Match order items</button>':''}</div>
    ${root.OGDisputeResponse?.section(c)||''}
@@ -716,7 +740,7 @@
     <div id="issue-original-evidence"><p class="issue-subtitle">Loading saved order evidence…</p></div><h3 style="margin-top:20px">Return evidence</h3><div id="issue-return-evidence" class="issues-evidence-grid"></div></details>
    <details class="issue-detail-section issue-evidence-package"><summary>Evidence package</summary><p class="issue-subtitle">Gather item photos, packing evidence, tracking, certificates and messages. Choose what belongs in the download.</p><button class="secondary-btn" data-prepare-evidence>Prepare evidence</button><div id="issue-evidence-package"></div></details>
    <details class="issue-detail-section"><summary>Money &amp; payment</summary><p>Case amount: <strong>${escape(provider.requestAmount||c.raw_payload?.apiExtractedDetails?.requestAmount||c.raw_payload?.requestAmount||c.raw_payload?.refundText||'Not provided by eBay')}</strong></p>${ctx.financeBadge?.(primary)||''}<p class="issue-subtitle">Payment information updates separately in the background. The case amount is not confirmation that a refund was issued. Check eBay before making a financial decision.</p></details>
-   <details class="issue-detail-section"><summary>Activity &amp; internal updates</summary>${events.length?events.map(e=>`<div class="issue-update"><small>${escape(date(e.created_at))} · ${escape(e.signed_by_email||'eBay / system')}</small><p>${escape(e.notes||nice(e.action))}</p></div>`).join(''):'<p class="issue-subtitle">No recorded updates yet.</p>'}${detail.moreEvents?'<p class="issue-subtitle">Showing the latest 50 events from each source. Open Full task for its complete work history.</p>':''}</details>
+   <details class="issue-detail-section"><summary>Activity &amp; internal updates</summary>${events.length?events.map(e=>`<div class="issue-update"><small>${escape(date(e.created_at))} · ${escape(e.signed_by_email||'eBay / system')}${e.payload?.return_method==='in_person'?' · In person':''}</small><p>${escape(e.notes||nice(e.action))}</p></div>`).join(''):'<p class="issue-subtitle">No recorded updates yet.</p>'}${detail.moreEvents?'<p class="issue-subtitle">Showing the latest 50 events from each source. Open Full task for its complete work history.</p>':''}</details>
    </div>`;
   ctx.bindReceipt($('issues-detail'));ctx.hydrateReceipts().catch(()=>{});
   loadEvidence(version);loadOriginalEvidence(version);
@@ -900,11 +924,11 @@
    checked(await db.rpc('inspect_customer_return',{_request_id:key,_item_id:id,_disposition:f.get('outcome'),_location:locationId,_note:f.get('note'),_evidence:uploaded}));
   });
  }
- async function receive(){
+ async function receive(initialMethod=''){
   if(!detail||selected!==detail.c.id||detail.c.source_lane!=='return'||['closed','cancelled'].includes(detail.c.status))return;
   const ids=intakeLines(detail).map(l=>l.id);
   if(!ids.length)return;
-  ctx.openIntake(ids);ctx.state.returnIntakeCaseId=selected;$('return-ebay-id').value=detail.c.ebay_return_id||'';$('return-tracking').value=detail.c.return_tracking_number||'';
+  ctx.openIntake(ids,detail.c,initialMethod);ctx.state.returnIntakeCaseId=selected;$('return-ebay-id').value=detail.c.ebay_return_id||'';$('return-tracking').value=detail.c.return_tracking_number||'';
   if(detail.c.raw_payload?.disputeOrigin){
    for(const item of detail.items){
     const qty=$('return-line-list')?.querySelector(`[data-return-qty="${item.order_line_id}"]`);
@@ -953,6 +977,7 @@
    else if(b.dataset.returnReview)returnReviewForm(b.dataset.returnReview);
    else if(b.hasAttribute('data-create-return'))disputeReturnForm();
    else if(b.dataset.returnMatchItem)matchReturnInventory(b.dataset.returnMatchItem);
+   else if(b.hasAttribute('data-plan-dropoff'))receive('expected');
    else if(b.hasAttribute('data-receive'))receive();
    else if(b.dataset.taskAction)taskForm(b.dataset.task,b.dataset.taskAction);
    else if(b.dataset.followTask){const t=detail.tasks.find(t=>t.id===b.dataset.followTask);form('Reviewed · follow updates','<label>Review note<textarea name="note" required placeholder="What did you check? What are we waiting for?"></textarea></label>','Move to Following');$('issue-action-form').onsubmit=e=>submitForm(e,async f=>checked(await db.rpc('follow_customer_issue',{_task_id:t.id,_expected_updated_at:t.updated_at,_note:f.get('note')})));}

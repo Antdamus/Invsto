@@ -6,13 +6,21 @@ Use this queue for a shipped eBay item that a customer sends back directly for r
 
 1. Find the original shipped item in **eBay Order History** and select **Return to store for repair or exchange**. If an active case exists for that item, Invsto opens its details.
 2. Choose **Repair** or **Exchange**, the quantity and the requested work. Review the buyer, order number and available receipt screenshots. Each case covers one purchased line, up to the shipped quantity.
-3. Choose who supplies the return label and who pays for return shipping. You can record **Customer pays**, **Store pays**, **Store pays later** or **Decide later**. No payment is collected.
+3. Choose **In person** for a store drop-off and follow the steps below. For **By mail**, choose who supplies the return label and who pays for return shipping. You can record **Customer pays**, **Store pays**, **Store pays later** or **Decide later**. No payment is collected.
 4. For a store label, attach an individual Shippo or other carrier PDF or label photo and verify the detected number. You can also enter the full tracking number without a file. When the customer supplies the label, tracking may be left blank. Use **Details → Edit details** to add it later.
 5. Choose **Start case**. The case appears in **Awaiting delivery**. Create and send the label through your usual provider. Carrier delivery events do not start the timer.
 
+## Check in a customer at the store
+
+- **Coming later** — Select **In person** and **Start case**. The case stays in **Awaiting delivery** with an **Awaiting drop-off** label. When the customer arrives, find the buyer or order and select **Check in**. Verify the item and quantity, then choose **Confirm check-in**.
+- **Already here** — Select **In person**, check **I have the item in hand**, and choose **Start & check in**. The watch moves to **In store** and the timer starts immediately.
+- **A label was already issued** — Open **Check in** on that case and select **Customer returned it in person**. The original label stays on file. Only confirm after checking the buyer and item.
+
+For a regular return, choose **Start Return** in **Order History** and set **Return method** to **In person · expected later** or **In person · receiving now**. For an existing case in **Returns**, choose **Plan in-person return** or **Receive returned items**. When opening a physical return from a dispute, choose **In person** and then **Create for later** or **Create & receive**. An in-person receipt requires the usual photos or video and inspection choices. Planning a return leaves stock and refunds unchanged.
+
 ## Check in a package
 
-Scan the physical label in **Repairs & Exchanges → Check in a package** with a barcode reader or the camera button. You can also choose **Check in** on the expected item. Review the displayed item and buyer before selecting **Confirm check-in**.
+Scan the physical label in **Repairs & Exchanges → Check in a return** with a barcode reader or the camera button. You can also choose **Check in** on the expected item. Review the displayed item and buyer before selecting **Confirm check-in**.
 
 - A full match takes precedence. A longer carrier barcode can contain the saved tracking number. A partial scan needs at least 12 characters and must identify one tracking number and buyer across non-cancelled service cases, including history.
 - For a shared label, confirm each purchased line separately. If the barcode matches another case, open the correct case. For an ambiguous scan, scan the full number.
@@ -31,6 +39,8 @@ Scan the physical label in **Repairs & Exchanges → Check in a package** with a
 Use **History → Show only packages sent to customers** to see the shipping register. Search by buyer, order, item, incoming tracking or outgoing tracking. The service filter uses the actual outcome once recorded. **Details** includes the photos, both directions of shipping, the saved label and the staff activity log. Older manually finished cases without a recorded handoff stay separate from the sent list.
 
 ## Release and checks
+
+For store drop-offs, apply `20261231010000_repair_drop_off.sql` after repair shipping and `20261231010100_customer_drop_off.sql` after dispute physical returns. Publish the Returns and Order History screens together with `customer-issues.js` and the repair assets.
 
 Apply `supabase/migrations/20261228190000_repair_cases.sql` after the packaging, customer return barcode, customer follow-up and shipping label scan migrations. Then apply `supabase/migrations/20261228220000_repair_shipping.sql` before publishing the updated screen. The queue uses the active inventory staff permission from Customer follow-ups. The second migration adds private completion photo and outbound label storage, preserves previous records, and retires the free-text close action.
 

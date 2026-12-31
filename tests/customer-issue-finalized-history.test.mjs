@@ -108,6 +108,7 @@ before(async()=>{
  await db.exec(`alter table item_types add column barcode text,add column deleted_at timestamptz,add column deletion_status text default 'active';
    update item_types set barcode='OGWATCH';`);
  await db.exec(await sqlFile('20261219014500_dispute_physical_returns.sql'));
+ await db.exec(await sqlFile('20261231010100_customer_drop_off.sql'));
 
 
 });
@@ -139,6 +140,68 @@ async function shippedDispute(){
  update ebay_return_cases set order_id='${id(10)}',order_number='01-12345-12345',buyer_username='buyer.one',ebay_status='OPEN',
  raw_payload=raw_payload||'{"automaticOrderMatch":{"line_ids":["${id(11)}"]}}';`);
 }
+const planDropoff=(lines=[id(11)],target=null)=>scalar('select plan_customer_dropoff($1,$2) v',[lines,target]);
+const dropoffRead=target=>scalar("select jsonb_build_array(status,dropoff_status,received_at is not null,return_tracking_number) v from ebay_return_cases where id=$1",[target]);
+function handoff(target,{key=500,qty=1,track=null,method='in_person',photo=true,line=id(11)}={}){
+ const items=[{order_line_id:line,received_quantity:qty,disposition:'quarantine',return_method:method}];
+ return scalar('select receive_customer_return($1,$2,$3,$4,null,$5) v',[id(key),target,JSON.stringify(items),photo?'[{"path":"watch.jpg"}]':'[]',track]);
+}
+test('a scheduled drop-off stays open with no receipt or stock until an evidenced handoff',async()=>{
+ await shippedDispute();
+ await db.exec("select set_config('test.admin','no',false);set role authenticated");
+ const r=await planDropoff();assert.equal(r.created,true);
+ assert.deepEqual(await planDropoff(),{id:r.id,created:false});
+ assert.equal((await reviewQueue('unreviewed','return')).rows[0].dropoff_status,'expected');
+ await db.exec('reset role');
+ assert.deepEqual(await dropoffRead(r.id),['open','expected',false,null]);
+ const count=()=>scalar("select count(*)::int v from ebay_return_events where return_case_id=$1",[r.id]);
+ assert.equal(await count(),1);
+ assert.equal(await scalar('select count(*)::int v from ebay_return_items where return_case_id=$1',[r.id]),0);
+ await assert.rejects(handoff(r.id,{photo:false}),/photo or video/);
+ await assert.rejects(handoff(r.id,{qty:0}),/item in hand/);
+ await assert.rejects(handoff(r.id,{track:'MAIL1'}),/without scanning/);
+ await assert.rejects(handoff(r.id,{line:id(12)}),/planned return/);
+ const saved=await handoff(r.id);
+ assert.equal(saved.restocked_units,0);assert.deepEqual(await handoff(r.id),saved);
+ assert.deepEqual(await dropoffRead(r.id),['needs_review','received',true,null]);
+ assert.equal(await count(),2);
+ assert.equal(await scalar("select payload->>'return_method' v from ebay_return_events where return_case_id=$1 and action='return_received'",[r.id]),'in_person');
+ assert.equal((await reviewQueue('unreviewed','return')).rows[0].dropoff_status,'received');
+ await assert.rejects(handoff(r.id,{method:'mail'}),/already used/);
+ await assert.rejects(planDropoff([id(11)],r.id),/not been received/);
+});
+test('two planned watches can arrive separately and a different watch cannot be received on their case',async()=>{
+ await shippedDispute();
+ await db.exec(`insert into ebay_order_lines(id,order_id,item_title,quantity,fulfilled_quantity,line_status)
+ values('${id(12)}','${id(10)}','Second watch',1,1,'fulfilled'),('${id(13)}','${id(10)}','Other watch',1,1,'fulfilled')`);
+ const r=await planDropoff([id(11),id(12)]);
+ await handoff(r.id,{key:503});
+ assert.deepEqual(await dropoffRead(r.id),['partially_received','received',true,null]);
+ await assert.rejects(handoff(r.id,{key:504,line:id(13)}),/planned return/);
+ await handoff(r.id,{key:504,line:id(12)});
+ assert.deepEqual(await dropoffRead(r.id),['needs_review','received',true,null]);
+});
+test('a dispute can plan an in-person return for later, even if the item eventually arrives by mail',async()=>{
+ await shippedDispute();
+ const plan=()=>scalar('select plan_customer_dropoff($1,null,null,null,$2,$3) v',[[id(11)],id(100),id(10)]);
+ const r=await plan();
+ assert.deepEqual(await plan(),{id:r.id,created:false});
+ assert.deepEqual(await dropoffRead(r.id),['open','expected',false,null]);
+ await handoff(r.id,{key:501,method:'mail',track:'TRACK794'});
+ assert.deepEqual(await dropoffRead(r.id),['needs_review',null,true,'TRACK794']);
+ assert.deepEqual(await dropoffRead(id(100)),['open',null,false,null]);
+});
+test('in-person receipt preserves earlier label data, rejects unrelated plans and checks access',async()=>{
+ await shippedDispute();
+ await assert.rejects(planDropoff([id(11)],id(100)),/open physical return/);
+ const r=await startPhysical();
+ await assert.rejects(planDropoff([id(12)],r.id),/different return/);
+ await handoff(r.id,{key:502});
+ assert.deepEqual(await dropoffRead(r.id),['needs_review','received',true,'TRACK123']);
+ assert.equal(await scalar("select has_function_privilege('anon','plan_customer_dropoff(uuid[],uuid,text,text,uuid,uuid)','execute') v"),false);
+ await db.exec("select set_config('test.access','no',false)");
+ await assert.rejects(planDropoff(),/access required/);
+});
 test('physical return from a classified dispute preserves the dispute, reuses the exact return and follows standard intake',async()=>{
  await shippedDispute();await classify('fair');
  const original=()=>scalar('select to_jsonb(c) v from ebay_return_cases c where id=$1',[id(100)]);

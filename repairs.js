@@ -125,16 +125,20 @@
       </div>
     </div>`;
   }
+  const inPerson = c => c.match_kind==='in_person' || c.label_source==='in_person';
+  const statusText = c => inPerson(c) && phase(c)==='awaiting_delivery' ? 'Awaiting drop-off' : stages[phase(c)];
   function badge(c) {
-    return `<span class="badge ${esc(phase(c))}">${esc(stages[phase(c)])}</span>`;
+    return `<span class="badge ${esc(phase(c))}">${esc(statusText(c))}</span>`;
   }
   function tracking(c) {
+    if (inPerson(c)) return c.received_at?'Received in person':'In-person drop-off';
     return c.received_tracking || c.tracking || 'Waiting for customer tracking';
   }
   function includesQuery(c, query) {
     const o = c.order_snapshot;
     const text = [o.title,o.sku,o.item_number,o.order_number,o.buyer_username,buyer(o),c.instructions,c.tracking,
-      c.received_tracking,c.outcome,c.ship_tracking,c.ship_carrier,results[c.resolution]].join(' ').toLowerCase();
+      c.received_tracking,c.outcome,c.ship_tracking,c.ship_carrier,results[c.resolution],
+      inPerson(c)?'in person in-person drop-off':''].join(' ').toLowerCase();
     return text.includes(query) || [o.order_number,c.tracking,c.received_tracking,c.ship_tracking].some(v =>
       v && v.toLowerCase().replace(/[\s-]/g,'').includes(query.replace(/[\s-]/g,'')));
   }
@@ -143,7 +147,7 @@
     return label ? `<button class="primary" data-action="next">${label}</button>` : '';
   }
   function nextStep(c) {
-    const handler = {awaiting_delivery:scanCase,in_store:recordOutcome,needs_label:shippingForm,ready_to_ship:confirmShipment}[phase(c)];
+    const handler = {awaiting_delivery:inPerson(c)?confirmDropOff:scanCase,in_store:recordOutcome,needs_label:shippingForm,ready_to_ship:confirmShipment}[phase(c)];
     if (handler) handler(c);
   }
   function row(c) {
@@ -158,7 +162,7 @@
       </div>
       <div class="shipment">
         <small>${c.ship_tracking ? esc([c.ship_carrier,'To customer'].filter(Boolean).join(' · ')) :
-          (c.label_source==='store'?'Store':'Customer')+' label · '+esc(payers[c.shipping_payer])}</small>
+          inPerson(c)?'Return to store':(c.label_source==='store'?'Store':'Customer')+' label · '+esc(payers[c.shipping_payer])}</small>
         <b class="code">${esc(c.ship_tracking || tracking(c))}</b>
         ${c.completed_at?`<small>${c.completion_photos.length} completion photo${c.completion_photos.length>1?'s':''}</small>`:
           c.match_kind==='different'?'<small class="warning">Different label received</small>':''}
@@ -187,7 +191,7 @@
     if (currentStage==='history') list.sort((a,b)=>Date.parse(b.ended_at)-Date.parse(a.ended_at));
     observer.disconnect();
     const empty = q || $('type').value ? 'No matching cases in this view' :
-      ({awaiting_delivery:'No packages expected',in_store:'No items waiting for work',needs_label:'No items waiting for a label',
+      ({awaiting_delivery:'No returns expected',in_store:'No items waiting for work',needs_label:'No items waiting for a label',
         ready_to_ship:'No packages ready to ship',history:sentOnly?'No packages marked as sent':'No finished or cancelled cases'})[currentStage];
     $('cases').innerHTML = list.length ? list.slice(0,pageSize).map(row).join('') +
       (list.length>pageSize ? `<button id="more">Show more (${list.length-pageSize} remaining)</button>` : '') :
@@ -271,7 +275,8 @@
         const saved = await rpc('save_repair_case',{_action:action,_request_id:requestId,_details:await details});
         clearLineLink();
         reveal(saved);
-        message(`${actions[action]} · Order ${saved.order_snapshot.order_number} · ${stages[phase(saved)]}${action==='receive'?' · Time in store started.':''}`);
+        const checkedIn = action==='receive' || (action==='create' && saved.received_at);
+        message(`${actions[action]} · Order ${saved.order_snapshot.order_number} · ${statusText(saved)}${checkedIn?' · Time in store started.':''}`);
         if (action==='complete' && phase(saved)==='needs_label') shippingForm(saved);
         else if (action==='label' && phase(saved)==='ready_to_ship') confirmShipment(saved);
         else panel.close();
@@ -315,7 +320,8 @@
     function rules() {
       if (!form.isConnected) return;
       onChange();
-      $('commit').disabled = reading || (Boolean(file?.files.length || outbound) && !label);
+      const skipped = !outbound && form.elements.method?.value==='in_person';
+      $('commit').disabled = busy || (!skipped && (reading || (Boolean(file?.files.length || outbound) && !label)));
     }
     async function readLabel() {
       controller?.abort();
@@ -361,6 +367,7 @@
       file.onchange=readLabel;
     }
     input.addEventListener('keydown',event=>{if (event.key==='Enter') event.preventDefault();});
+    form.querySelectorAll('[name="method"],[name="supplier"]').forEach(el=>el.onchange=rules);
     rules();
     return async function saveLabel() {
       if (reading || ((outbound || file?.files.length) && !label)) throw Error('Check the uploaded label before saving.');
@@ -385,8 +392,17 @@
         <label>What does the customer need?
           <textarea id="instructions" ${c?.completed_at?'readonly':''} rows="2" required maxlength="2000" placeholder="Describe the repair or requested replacement">${esc(c?.instructions)}</textarea>
         </label>
+        <fieldset><legend>${received?'Original return method':'How will the item come back?'}</legend>
+          ${choices('method',{shipping:'By mail',in_person:'In person'},c?.label_source==='in_person'?'in_person':'shipping',received||Boolean(c?.tracking))}
+        </fieldset>
+        ${c?.match_kind==='in_person' && c.label_source!=='in_person'?'<p>The customer brought the item in person. The original shipping details are kept below.</p>':''}
+        <div class="drop-off" id="drop-off" hidden>
+          ${!c?'<label class="verify"><input type="checkbox" id="in-hand"> I have the item in hand. Check it in now.</label>':''}
+          <p id="drop-off-help"></p>
+        </div>
+        <div id="return-shipping">
         <div class="pair">
-          <fieldset><legend>Return label supplied by</legend>${choices('supplier',{store:'Store',customer:'Customer'},c?.label_source||'store',received)}</fieldset>
+          <fieldset><legend>Return label supplied by</legend>${choices('supplier',{store:'Store',customer:'Customer'},c?.label_source==='customer'?'customer':'store',received)}</fieldset>
           <label>Who pays return shipping?
             <select id="payer">${Object.entries(payers).map(([v,l])=>`<option value="${v}" ${selected(c?.shipping_payer,v)}>${l}</option>`).join('')}</select>
           </label>
@@ -400,33 +416,46 @@
           <label>Carrier <small>Optional</small><input id="carrier" placeholder="USPS, UPS, FedEx…" maxlength="60" value="${esc(c?.carrier)}"></label>
         </div>
         <p id="tracking-help"></p>
+        </div>
         ${footer(c?'Save changes':'Start case',c?'Back':'Cancel')}
       </form>`);
     const form = $('case-form'), file = $('file'), input = $('tracking');
     let showUpload = false;
     function rules() {
+      const dropOff = form.elements.method.value==='in_person';
+      $('return-shipping').hidden=dropOff;
+      $('drop-off').hidden=!dropOff;
+      if (!dropOff && $('in-hand')) $('in-hand').checked=false;
+      const now = dropOff && $('in-hand')?.checked;
+      $('drop-off-help').textContent = received ? 'Received in person on '+day(c.received_at)+'.' :
+        now ? 'Saving starts the time in store. No shipping label or scan is needed.' :
+        'The case will stay in Awaiting delivery until a staff member confirms the drop-off. No label is needed.';
+      $('commit').textContent = now?'Start & check in':c?'Save changes':'Start case';
       const pending = !received && !c?.tracking && form.elements.supplier.value==='customer' && !file?.files.length;
       if (file) {
         $('label-upload').hidden = pending && !showUpload;
         $('customer-label').hidden = !$('label-upload').hidden;
       }
       if (!input.readOnly) input.placeholder = pending ? 'Optional for now' : 'Full tracking number';
-      input.required = !pending && !received;
+      input.required = !dropOff && !pending && !received;
       $('tracking-help').textContent = received ? 'The original return label stays on file after check-in.' :
         c?.tracking ? 'If a different label arrives, scan it at check-in. The original tracking stays on file.' :
         pending ? 'You can add tracking later or scan the customer’s label at check-in.' :
         'Check the tracking number against the return label. The case will appear in Awaiting delivery.';
     }
-    form.querySelectorAll('[name="supplier"]').forEach(el=>el.onchange=rules);
+    if ($('in-hand')) $('in-hand').onchange=rules;
     if (file) $('attach-customer').onclick=()=>{showUpload=true; rules(); file.click();};
     const saveLabel = bindLabel(requestId,false,rules);
     handleForm(c?'edit':'create', async()=>{
       const details = {
         ...(c ? version(c) : {line_id:o.line_id}),kind:form.elements.kind.value,
-        quantity:Number($('quantity').value),instructions:$('instructions').value.trim(),
-        label_source:form.elements.supplier.value,shipping_payer:$('payer').value,carrier:$('carrier').value.trim()
+        quantity:Number($('quantity').value),instructions:$('instructions').value.trim()
       };
       if (!details.instructions) throw Error('Describe the repair or exchange.');
+      if (form.elements.method.value==='in_person') {
+        return {...details,label_source:'in_person',shipping_payer:'not_applicable',check_in_now:Boolean($('in-hand')?.checked)};
+      }
+      Object.assign(details,{label_source:form.elements.supplier.value,shipping_payer:$('payer').value,carrier:$('carrier').value.trim()});
       const {tracking,path}=await saveLabel();
       return {...details,tracking,label_path:c?.label_path || path || null};
     },()=>c?detail(c):panel.close(),requestId);
@@ -453,8 +482,9 @@
       ${outcomeCard(c)}
       ${dispatchCard(c)}
       <h3>Return to store</h3>
-      ${facts([['Label supplied by',c.label_source==='store'?'Store':'Customer'],['Shipping cost',payers[c.shipping_payer]],
-        ['Expected tracking',c.tracking || 'Customer to provide'],['Carrier',c.carrier],
+      ${facts([['Return method',inPerson(c)?(c.received_at?'Received in person':'In-person drop-off'):'By mail'],
+        ['Label supplied by',c.label_source==='in_person'?'':c.label_source==='store'?'Store':'Customer'],['Shipping cost',payers[c.shipping_payer]],
+        [inPerson(c)?'Original tracking':'Expected tracking',c.tracking || (inPerson(c)?'':'Customer to provide')],['Carrier',c.carrier],
         ['Received tracking',c.received_tracking],['Scan result',matches[c.match_kind]],['Scanned barcode',c.scanned_code],
         ['Checked in',day(c.received_at)],['Check-in note',c.receipt_note],['Outcome',!c.completed_at && c.outcome]])}
       ${labelLink(c)}
@@ -668,6 +698,18 @@
     handleForm('send',()=>({...version(c),ship_tracking:c.ship_tracking,confirmed_handoff:$('handed-off').checked}),()=>panel.close());
   }
 
+  function confirmDropOff(c) {
+    show('Confirm in-person drop-off',`${summary(c)}
+      <form id="case-form">
+        <div class="drop-off"><label class="verify"><input id="confirm-drop-off" type="checkbox" required>
+          I checked the buyer and have the correct item and quantity in hand.</label>
+          <p>Check-in starts the time in store.${c.tracking?' The original tracking stays on file.':''}</p></div>
+        <label>Check-in note <small>Optional</small><textarea id="note" rows="2" maxlength="500"></textarea></label>
+        ${footer('Confirm check-in')}
+      </form>`);
+    handleForm('receive',()=>({...version(c),verified_method:'in_person',confirmed_dropoff:$('confirm-drop-off').checked,
+      note:$('note').value.trim()}),()=>inPerson(c)?detail(c):scanCase(c));
+  }
   function scanCase(c) {
     show('Check in package',`${summary(c)}
       <p>Expected tracking · <b class="code">${esc(c.tracking || 'Customer to provide')}</b></p>
@@ -679,7 +721,9 @@
           <button type="button" data-scan-target="case-code" data-scan-mode="tracking" data-scan-action="verify" data-scan-verification="true">Scan with camera</button>
           <button type="submit" id="verify" class="primary">Check label</button>
         </div>
-      </form>`);
+      </form>
+      <button type="button" id="drop-off-instead">Customer returned it in person</button>`);
+    $('drop-off-instead').onclick=()=>confirmDropOff(c);
     $('case-scan').onsubmit = event => {event.preventDefault(); void checkLabel(c);};
     $('case-code').focus();
   }
@@ -699,7 +743,7 @@
       if (target && known && !result.case_ids.includes(target.id)) {
         throw Error('This label belongs to another case. Check the buyer and item.');
       }
-      const options = target ? [target] : cases.filter(c=>c.status==='awaiting_delivery' && (!known || result.case_ids.includes(c.id)));
+      const options = target ? [target] : cases.filter(c=>c.status==='awaiting_delivery' && !inPerson(c) && (!known || result.case_ids.includes(c.id)));
       if (!options.length) throw Error(known?'This package was already checked in. Search In store or History.':'No cases are awaiting delivery. Start from Order History.');
       input.value = '';
       if (target || (known && options.length===1)) confirmReceipt(options[0],result);

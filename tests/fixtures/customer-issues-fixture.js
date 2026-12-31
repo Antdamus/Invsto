@@ -40,13 +40,25 @@
   if(table==='employees'||table==='ebay_return_cases'||table==='ebay_return_tasks'||(table==='ebay_return_items'&&location.search.includes('bulkFixture')))data=data.filter(r=>filters.every(([k,v])=>r[k]===v));
   return Promise.resolve({data:one?data[0]:data.slice(0,lim),error:null}).then(resolve);
  }};return q;}
- const db={storage:{from:()=>({download:async()=>({data:new Blob(['test evidence bytes'],{type:'image/png'})})})},auth:{getSession:async()=>({data:{session:{user:{id:'me'}}}})},from:query,functions:{invoke:async(name,args)=>{fixtureCalls.push({invoke:name,args});if(args?.body?.action==='dispute_evidence')return {data:{url:'https://antdamus.github.io/Invsto/StoreWebsite/OG_Logo.png',mime_type:'image/png',archived:true}};return {data:{message:'Refresh queued. You can keep working.'}};}},rpc:async(name,args={})=>{
+ const db={storage:{from:()=>({upload:async()=>({error:null}),download:async()=>({data:new Blob(['test evidence bytes'],{type:'image/png'})})})},auth:{getSession:async()=>({data:{session:{user:{id:'me'}}}})},from:query,functions:{invoke:async(name,args)=>{fixtureCalls.push({invoke:name,args});if(args?.body?.action==='dispute_evidence')return {data:{url:'https://antdamus.github.io/Invsto/StoreWebsite/OG_Logo.png',mime_type:'image/png',archived:true}};return {data:{message:'Refresh queued. You can keep working.'}};}},rpc:async(name,args={})=>{
   if(name==='dispute_return_options')return {data:window.fixturePhysical||{returns:[],available:{'line-1':1}}};
-  if(name==='create_dispute_return'){
+  if(name==='plan_customer_dropoff'&&!args._dispute_id){
+   fixtureWrites.push({name,args});if(window.fixturePlanFailure)return {error:{message:'Recheck the return items.'}};
+   const target=rows.find(r=>r.id===(args._case_id||'case-0'));
+   target.dropoff_status='expected';
+   return {data:{id:target.id,created:true}};
+  }
+  if(name==='receive_customer_return'){
+   fixtureWrites.push({name,args});
+   const target=rows.find(r=>r.id===args._case_id);
+   Object.assign(target,{received_at:now,status:'needs_review',dropoff_status:args._items[0].return_method==='in_person'?'received':null});
+   return {data:{restocked_units:0}};
+  }
+  if(name==='create_dispute_return'||name==='plan_customer_dropoff'){
    fixtureWrites.push({name,args});
    if(window.fixturePhysicalFailure)return {error:{message:'Check the tracking number or leave it blank'}};
-   const source=rows.find(r=>r.id===args._case_id);
-   rows[0]={...rows[0],buyer_username:source.buyer_username,ebay_return_id:null,ebay_status:null,return_tracking_number:args._tracking,
+   const source=rows.find(r=>r.id===(args._dispute_id||args._case_id));
+   rows[0]={...rows[0],buyer_username:source.buyer_username,ebay_return_id:null,ebay_status:null,dropoff_status:args._dispute_id?'expected':null,return_tracking_number:args._tracking,
     raw_payload:{manualOrderMatch:{line_ids:args._line_ids},disputeOrigin:{case_id:source.id,reference:source.ebay_return_id}}};
    window.fixturePhysical={returns:[{id:rows[0].id,status:'open',line_ids:args._line_ids}],available:{}};
    window.fixtureItems=args._line_ids.map(order_line_id=>({id:'expected-'+order_line_id,return_case_id:rows[0].id,

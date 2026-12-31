@@ -114,6 +114,9 @@ body:has(dialog[open]) {overflow:hidden}
 .panel-body {padding:20px 22px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
 .panel-body > button {justify-self:start}
 #panel form {display:grid;grid-template-columns:minmax(0,1fr);gap:17px}
+#return-shipping {display:contents}
+#panel .drop-off {display:grid;gap:10px;border:1px solid #34594c;border-radius:12px;background:#152622;padding:14px}
+#panel .drop-off p {margin:0;line-height:1.5}
 .order-card {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:14px;padding:12px;border-radius:12px;background:#1e2024}
 .order-card strong {display:block;font-size:16px;margin:3px 0}
 .order-photos {display:flex;gap:6px;max-width:170px;overflow-x:auto}

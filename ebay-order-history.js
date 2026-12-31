@@ -4659,9 +4659,8 @@ function openReturnTaskIntake(taskId) {
   if (!lineIds.length) return;
   const fetchedLines = getReturnTaskLines(task);
   if (fetchedLines.length) mergeHistoryLines(fetchedLines);
-  openReturnIntakeModal(lineIds);
   const returnCase = getReturnTaskCase(task);
-  state.returnIntakeCaseId = returnCase.id;
+  openReturnIntakeModal(lineIds, returnCase);
   $("return-ebay-id").value = returnCase.ebay_return_id || "";
   $("return-reason").value = mapEbayReturnReasonToValue(returnCase.return_reason);
   $("return-note").value = [
@@ -5545,6 +5544,8 @@ function renderGroupReturnControl(group) {
   const problemCount = returnItems.filter((item) => ["admin_review", "wrong_item", "damaged", "missing"].includes(item.disposition)).length;
   const encodedLineIds = escapeHtml(lineIds.join(","));
   const detailsUrl = latestCase ? getReturnCaseDetailsUrl(latestCase) : "";
+  const awaitingDropoff = returnCases.some(entry => entry.dropoff_status === "expected" && isActiveReturnCase(entry));
+  const inPersonReceipt = returnCases.some(entry => entry.dropoff_status === "received");
   const summary = latestCase
     ? `${returnCases.length} eBay request${returnCases.length === 1 ? "" : "s"} - ${activeCount ? `${activeCount} active - ` : ""}${getReturnStatusLabel(latestCase.status)}${restockedUnits ? ` - ${restockedUnits} unit${restockedUnits === 1 ? "" : "s"} restocked` : ""}${problemCount ? ` - ${problemCount} flagged` : ""}`
     : "No eBay return, request, or dispute recorded for this grouped completion.";
@@ -5556,6 +5557,8 @@ function renderGroupReturnControl(group) {
           <span class="eyebrow">eBay Requests / Returns / Disputes</span>
           <strong>${escapeHtml(latestCase ? (activeCount ? "Active post-order issue" : getReturnStatusLabel(latestCase.status)) : "Return intake")}</strong>
           <small>${escapeHtml(summary)}</small>
+          ${awaitingDropoff ? "<small>Awaiting in-person drop-off</small>" : ""}
+          ${inPersonReceipt ? "<small>Received in person</small>" : ""}
         </div>
         <div>
           ${detailsUrl ? `<a class="secondary-btn" href="${escapeHtml(detailsUrl)}" target="_blank" rel="noopener">Open eBay</a>` : ""}
@@ -8389,7 +8392,7 @@ function renderReturnLineList() {
     const priorReturns = getReturnItemsForLine(line.id);
     const receivedAlready = priorReturns.reduce((sum, item) => sum + Number(item.received_quantity || 0), 0);
     const remainingQuantity = Math.max(0, Number(line.fulfilled_quantity || line.quantity || 1) - receivedAlready);
-    const orderNumber = line.order?.order_number || "No order";
+    const orderNumber = line.order?.order_number || line.order_number || state.returnIntakeOrderNumber || "No order";
     return `
       <article class="return-line-card ${checked ? "is-selected" : ""}" data-return-line-card="${escapeHtml(line.id)}">
         <label class="return-line-check">
@@ -8469,7 +8472,7 @@ function renderReturnLineList() {
 }
 
 function updateReturnRestockFields() {
-  const needsLocation = [...state.returnSelectedLineIds].some(id => getReturnLineField("data-return-disposition", id)?.value === "restock");
+  const needsLocation = $("return-method")?.value !== "expected" && [...state.returnSelectedLineIds].some(id => getReturnLineField("data-return-disposition", id)?.value === "restock");
   const locationField = $("return-destination-scan")?.closest("label");
   if (locationField) locationField.hidden = !needsLocation;
   const actions = $("find-return-destination")?.closest(".return-location-actions");
@@ -8477,11 +8480,30 @@ function updateReturnRestockFields() {
   if ($("return-location-results")) $("return-location-results").hidden = !needsLocation;
 }
 
-function openReturnIntakeModal(lineIds = []) {
+function updateReturnMethod() {
+  const method = $("return-method").value;
+  const planning = method === "expected";
+  const tracking = $("return-tracking");
+  tracking.disabled = method !== "mail";
+  tracking.closest("label").hidden = tracking.disabled;
+  $("return-intake-modal").classList.toggle("is-planning", planning);
+  $("return-error").textContent = "";
+  $("return-intake-subtitle").textContent = planning
+    ? "Choose the items the customer will bring to the store."
+    : "Verify the items in hand. Add evidence and choose what to do with each item.";
+  setReturnIntakeStatus(planning ? "This saves an open return only. Record receipt and photos when the customer arrives."
+    : method === "in_person" ? "No label needed. Save only when the customer has handed you the item."
+    : "Select returned lines, attach evidence photos, and choose the disposition.");
+  $("confirm-return-intake").textContent = planning ? "Save planned drop-off"
+    : method === "in_person" ? "Save in-person receipt" : isReturnsWorkbenchPage() ? "Save return & outcome" : "Save Return";
+  updateReturnRestockFields();
+}
+
+function openReturnIntakeModal(lineIds = [], returnCase = null, initialMethod = "") {
   const uniqueIds = [...new Set(lineIds.filter(Boolean))];
   if (!uniqueIds.length) return;
   state.returnIntakeRequestId = crypto.randomUUID();
-  state.returnIntakeCaseId = null;
+  state.returnIntakeCaseId = returnCase?.id || null;
   state.returnModalLineIds = uniqueIds;
   state.returnSelectedLineIds = new Set(uniqueIds);
   state.returnDestinationLocation = null;
@@ -8489,9 +8511,15 @@ function openReturnIntakeModal(lineIds = []) {
   state.returnEvidencePhotoUploadKeys.clear();
 
   const lines = getReturnModalLines();
-  const orderNumbers = [...new Set(lines.map((line) => line.order?.order_number).filter(Boolean))];
-  $("return-intake-title").textContent = orderNumbers.length === 1 ? `Return ${orderNumbers[0]}` : "Start grouped return";
-  $("return-intake-subtitle").textContent = `${lines.length} shipped line${lines.length === 1 ? "" : "s"} available. Save photos and receipt without restocking, or restock after inspection.`;
+  state.returnIntakeOrderNumber = returnCase?.order_number || "";
+  const orderNumbers = [...new Set(lines.map((line) => line.order?.order_number || line.order_number || state.returnIntakeOrderNumber).filter(Boolean))];
+  $("return-intake-title").textContent = orderNumbers.length === 1 ? `Return ${orderNumbers[0]}` : lines.length === 1 ? "Start return" : "Start grouped return";
+  const openCases = returnCase ? [returnCase] : getReturnCasesForGroup({lines}).filter(entry => entry.source_lane === "return" && isActiveReturnCase(entry));
+  const current = openCases.length === 1 && orderNumbers.length <= 1 ? openCases[0] : null;
+  const method = $("return-method");
+  method.value = initialMethod || (current?.dropoff_status === "expected" ? "in_person" : "mail");
+  method.querySelector('[value="expected"]').disabled = Boolean(returnCase?.received_at || returnCase?.dropoff_status);
+  method.onchange = updateReturnMethod;
   $("return-reason").value = "";
   $("return-tracking").value = "";
   $("return-ebay-id").value = "";
@@ -8501,7 +8529,7 @@ function openReturnIntakeModal(lineIds = []) {
   $("return-evidence-photo").value = "";
   $("return-error").textContent = "";
   $("return-location-results").innerHTML = "";
-  setReturnIntakeStatus("Select returned lines, attach evidence photos, and choose the disposition.");
+  updateReturnMethod();
   setReturnPhotoStatus("Take a photo or add photos and videos below. A camera station is optional.");
   renderReturnDestinationSummary();
   renderReturnCaptureStations();
@@ -8509,11 +8537,12 @@ function openReturnIntakeModal(lineIds = []) {
   renderReturnEvidencePhotoList();
   renderReturnLineList();
   openModal("return-intake-modal");
+  $("return-intake-modal").querySelector(".return-intake-modal-card").scrollTop = 0;
   loadReturnCaptureStations({ silent: true }).catch((error) => {
     console.warn("Could not preload return capture stations:", error);
     setReturnPhotoStatus(error.message || "Could not load capture stations.", "error");
   });
-  setTimeout(() => $("return-tracking")?.focus(), 80);
+  setTimeout(() => { if (method.value === "mail" && state.returnModalLineIds.length) $("return-tracking")?.focus({preventScroll:true}); }, 80);
 }
 
 function closeReturnIntakeModal() {
@@ -9371,6 +9400,16 @@ function getReturnLineField(attribute, lineId) {
     .find((element) => element.getAttribute(attribute) === lineId) || null;
 }
 
+async function finishReturnIntake(caseId, message) {
+  closeReturnIntakeModal();
+  state.busy = false;
+  if (isReturnsWorkbenchPage()) await window.OGCustomerIssues?.openReceivedCase(caseId);
+  else await loadOrderHistory();
+  await loadReturnQueue();
+  const notice = $("issues-feedback");
+  if (notice) { notice.textContent = message; notice.classList.remove("is-error"); }
+}
+
 async function confirmReturnIntake() {
   if (state.busy) return;
   const selectedLines = getReturnModalLines().filter((line) => state.returnSelectedLineIds.has(line.id));
@@ -9382,6 +9421,31 @@ async function confirmReturnIntake() {
     if (errorEl) errorEl.textContent = "Select at least one returned line.";
     return;
   }
+  const method = $("return-method").value;
+  const request = {
+    _line_ids: selectedLines.map(line => line.id),
+    _ebay_id: $("return-ebay-id")?.value || null,
+    _reason: $("return-reason")?.value || null,
+  };
+  if (method === "expected") {
+    try {
+      state.busy = true;
+      $("confirm-return-intake").disabled = $("return-method").disabled = true;
+      $("return-error").textContent = "";
+      setReturnIntakeStatus("Saving planned drop-off...");
+      const { data, error } = await supabase.rpc("plan_customer_dropoff", { ...request, _case_id: state.returnIntakeCaseId });
+      if (error) throw error;
+      if (!data?.id) throw new Error("Check Returns before trying again.");
+      await finishReturnIntake(data.id, "Awaiting in-person drop-off. Receive the items when the customer arrives.");
+    } catch (error) {
+      setReturnIntakeStatus(error.message || "Could not save this drop-off.", "error");
+    } finally {
+      state.busy = false;
+      $("confirm-return-intake").disabled = $("return-method").disabled = false;
+    }
+    return;
+  }
+  const inPerson = method === "in_person";
   if (!files.length && !selectedPhotos.length) {
     if (errorEl) errorEl.textContent = "Attach at least one return evidence photo or video.";
     return;
@@ -9391,6 +9455,7 @@ async function confirmReturnIntake() {
     const disposition = getReturnLineField("data-return-disposition", line.id)?.value || "admin_review";
     return {
       order_line_id: line.id,
+      ...(inPerson ? {return_method: "in_person"} : {}),
       received_quantity: Number(getReturnLineField("data-return-qty", line.id)?.value || 0),
       condition_received: getReturnLineField("data-return-condition", line.id)?.value || "unknown",
       disposition,
@@ -9399,6 +9464,10 @@ async function confirmReturnIntake() {
     };
   });
 
+  if (inPerson && !returnItems.some(item => item.received_quantity > 0 && !["missing","refund_only"].includes(item.disposition))) {
+    errorEl.textContent = "Enter the quantity handed to you, or choose In person · expected later.";
+    return;
+  }
   const generalNote = $("return-note")?.value.trim();
   if (returnItems.some(item => (item.received_quantity === 0 || ["damaged","wrong_item","missing","admin_review","refund_only"].includes(item.disposition) || ["damaged","missing_parts","wrong_item"].includes(item.condition_received)) && !item.notes.trim() && !generalNote)) {
     if (errorEl) errorEl.textContent = "Explain what is missing, damaged, incorrect or needs a decision in the item or package notes.";
@@ -9416,7 +9485,7 @@ async function confirmReturnIntake() {
 
   try {
     state.busy = true;
-    $("confirm-return-intake").disabled = true;
+    $("confirm-return-intake").disabled = $("return-method").disabled = true;
     if (errorEl) errorEl.textContent = "";
     setReturnIntakeStatus("Uploading return evidence...");
 
@@ -9425,31 +9494,25 @@ async function confirmReturnIntake() {
 
     setReturnIntakeStatus("Saving return and inventory audit...");
     if (!state.returnIntakeCaseId) {
-      const prepared = await supabase.rpc("prepare_customer_return", {_line_ids: selectedLines.map(line => line.id), _ebay_id: $("return-ebay-id")?.value || null, _reason: $("return-reason")?.value || null});
+      const prepared = await supabase.rpc("prepare_customer_return", request);
       if (prepared.error) throw prepared.error;
       state.returnIntakeCaseId = prepared.data;
     }
     const { data, error } = await supabase.rpc("receive_customer_return", {
       _request_id: state.returnIntakeRequestId, _case_id: state.returnIntakeCaseId,
-      _items: returnItems, _evidence: evidencePhotos, _notes: [$("return-reason")?.value ? `Intake reason: ${$("return-reason").selectedOptions[0].textContent}` : "", generalNote].filter(Boolean).join("\n") || null, _tracking: $("return-tracking")?.value || null,
+      _items: returnItems, _evidence: evidencePhotos, _notes: [$("return-reason")?.value ? `Intake reason: ${$("return-reason").selectedOptions[0].textContent}` : "", generalNote].filter(Boolean).join("\n") || null, _tracking: inPerson ? null : $("return-tracking")?.value || null,
     });
     if (error) throw error;
     const result = Array.isArray(data) ? data[0] || {} : data || {};
     setReturnIntakeStatus(`Return saved. ${Number(result.restocked_units || 0).toLocaleString()} unit${Number(result.restocked_units || 0) === 1 ? "" : "s"} restocked.`, "success");
-    closeReturnIntakeModal();
-    state.busy = false;
-    if (isReturnsWorkbenchPage()) await window.OGCustomerIssues?.openReceivedCase(state.returnIntakeCaseId);
-    if (!isReturnsWorkbenchPage()) await loadOrderHistory();
-    await loadReturnQueue();
-    const notice = document.getElementById("issues-feedback");
-    if (notice) { notice.textContent = `Return and evidence saved. ${Number(result.restocked_units || 0) ? `${Number(result.restocked_units)} units restocked.` : "Inventory unchanged."} Create a task below if someone needs to act, or scan the next package.`; notice.classList.remove("is-error"); }
+    await finishReturnIntake(state.returnIntakeCaseId, `${inPerson ? "In-person return" : "Return"} and evidence saved. ${Number(result.restocked_units || 0) ? `${Number(result.restocked_units)} units restocked.` : "Inventory unchanged."} Create a task below if someone needs to act, or scan the next package.`);
   } catch (error) {
     console.error("Return intake failed:", error);
     if (errorEl) errorEl.textContent = error.message || "Could not save this return.";
     setReturnIntakeStatus(error.message || "Could not save this return.", "error");
   } finally {
     state.busy = false;
-    $("confirm-return-intake").disabled = false;
+    $("confirm-return-intake").disabled = $("return-method").disabled = false;
   }
 }
 

@@ -286,6 +286,56 @@ test('dispute physical return without an inventory link requires a verified barc
  await expect(page.locator('#issues-feedback')).toContainText('Inventory matched');
  assert.deepEqual(await page.evaluate(()=>fixtureWrites),[{name:'match_dispute_return_inventory',args:{_item_id:'watch',_inventory_id:'inventory-1',_barcode:'OGWATCH'}}]);
 });
+for(const width of [320,390,1366])test(`in-person return at ${width}px plans without tracking and only receives with evidence`,async t=>{
+ const page=await open(t,width,true);
+ await page.evaluate(()=>fixtureUpdateCase({return_tracking_number:'PREVIOUS123'}));
+ await page.locator('.issue-card').first().click();
+ await page.getByRole('button',{name:'Plan in-person return'}).click();
+ const modal=page.locator('#return-intake-modal'),method=modal.locator('#return-method'),save=modal.locator('#confirm-return-intake');
+ await expect(method).toHaveValue('expected');
+ await expect(modal.locator('#return-tracking')).toBeHidden();
+ await expect(modal.locator('.return-photo-panel')).toBeHidden();
+ await expect(modal.locator('.return-line-fields')).toBeHidden();
+ await expect(save).toHaveText('Save planned drop-off');
+ assert.ok(await modal.locator('.return-intake-modal-card').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+ await page.screenshot({path:`test-results/customer-issues/plan-dropoff-${width}.png`});
+ if(width===390){
+  await page.evaluate(()=>window.fixturePlanFailure=true);
+  await save.click();await expect(modal.locator('#return-intake-status')).toContainText('Recheck');
+  await expect(method).toBeEnabled();await expect(method).toHaveValue('expected');
+  await page.evaluate(()=>{window.fixturePlanFailure=false;fixtureWrites.length=0;});
+ }
+ await save.click();await expect(modal).toBeHidden();
+ await expect(page.locator('.issue-card').first()).toContainText('Awaiting in-person drop-off');
+ await expect(page.locator('.issue-return-summary')).toContainText('Awaiting in-person drop-off');
+ assert.deepEqual(await page.evaluate(()=>fixtureWrites.map(w=>w.name)),['plan_customer_dropoff']);
+ await page.getByRole('button',{name:'Receive returned items',exact:true}).click();
+ await expect(method).toHaveValue('in_person');
+ await expect(modal.locator('#return-tracking')).toBeHidden();
+ await expect(modal.locator('.return-photo-panel')).toBeVisible();
+ await method.selectOption('mail');await expect(modal.locator('#return-tracking')).toHaveValue('PREVIOUS123');
+ await method.selectOption('in_person');await save.click();await expect(modal.locator('#return-error')).toContainText('photo or video');
+ await modal.locator('#return-evidence-photo').setInputFiles({name:'watch.jpg',mimeType:'image/jpeg',buffer:Buffer.from('test watch evidence')});
+ await save.click();await expect(modal).toBeHidden();
+ await expect(page.locator('.issue-return-summary')).toContainText('Received in person');
+ const writes=await page.evaluate(()=>fixtureWrites);assert.equal(writes.length,2);
+ assert.equal(writes[0].args._case_id,'case-0');assert.equal(writes[1].name,'receive_customer_return');
+ assert.equal(writes[1].args._tracking,null);assert.equal(writes[1].args._items[0].return_method,'in_person');
+ assert.equal(writes[1].args._evidence.length,1);
+});
+test('in-person dispute return saves a plan first, then opens inspection for an immediate handoff',async t=>{
+ const page=await open(t,390,true);
+ await page.evaluate(()=>fixtureUpdateCase({raw_payload:{automaticOrderMatch:{line_ids:['line-1']}}},2));
+ await page.locator('[data-issue-view="dispute"]').click();await page.locator('[data-case="case-2"]').first().click();
+ await page.getByRole('button',{name:'Create return',exact:true}).click();
+ await page.locator('#dispute-return-tracking').fill('MAIL123');
+ await page.locator('#dispute-return-method').selectOption('in_person');
+ await expect(page.locator('#dispute-return-tracking')).toBeHidden();
+ await page.getByRole('button',{name:'Create & receive',exact:true}).click();
+ await expect(page.locator('#return-method')).toHaveValue('in_person');
+ await expect(page.locator('#return-tracking')).toBeHidden();
+ assert.deepEqual(await page.evaluate(()=>fixtureWrites),[{name:'plan_customer_dropoff',args:{_dispute_id:'case-2',_order_id:'order-1',_line_ids:['line-1']}}]);
+});
 test('real order-history integration boots the new workspace and opens its reusable intake',async t=>{
  const page=await open(t,390,true);await page.locator('.issue-card').first().click();
  await expect(page.locator('#issues-detail').getByRole('heading',{name:'alex.watches',exact:true})).toBeVisible();

@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Manrope:wght@400;500;600;700;800&display=swap">
   <link rel="stylesheet" href="admin-nav.css">
   <link rel="stylesheet" href="barcode-scanner.css?v=20260926-closeup">
-  <link rel="stylesheet" href="repairs.css?v=20261228-shipping">
+  <link rel="stylesheet" href="repairs.css?v=20261231-dropoff">
 </head>
 <body>
   <div class="mobile-header">
@@ -27,7 +27,7 @@
     <section class="intake" aria-labelledby="scan-heading">
       <div class="scan-heading">
         <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 10V4h6m14 0h6v6M3 22v6h6m14 0h6v-6M8 10v12m4-12v12m5-12v12m3-12v12m4-12v12"/></svg>
-        <div><h2 id="scan-heading">Check in a package</h2><p>Scan the return label when the package is in hand.</p></div>
+        <div><h2 id="scan-heading">Check in a return</h2><p>Scan a package label or find the case below for an in-person drop-off.</p></div>
       </div>
       <form id="quick-scan" class="scan-row">
         <input id="package-code" aria-label="Package tracking barcode" placeholder="Scan or enter tracking" autocomplete="off" spellcheck="false" maxlength="256" required>
@@ -67,6 +67,6 @@
   <script src="task-notifications.js?v=20261010-catalogue-requests" defer></script>
   <script src="barcode-scanner.js?v=20261030-tracking" defer></script>
   <script src="shipping-label-reader.js?v=20261228"></script>
-  <script src="repairs.js?v=20261228-shipping"></script>
+  <script src="repairs.js?v=20261231-dropoff"></script>
 </body>
 </html>

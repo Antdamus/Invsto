@@ -8,7 +8,7 @@
   <link href="https://unpkg.com/@tabler/core@latest/dist/css/tabler.min.css" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="dashboard.css" />
-  <link rel="stylesheet" href="ebay-order-history.css?v=20261107-purchase-time" />
+  <link rel="stylesheet" href="ebay-order-history.css?v=20261231-dropoff" />
   <link rel="stylesheet" href="customer-issues.css?v=20261219-dispute-return" />
   <link rel="stylesheet" href="ebay-buyer-insights.css?v=20261029-report-2" />
   <link rel="stylesheet" href="video-receipts.css?v=20260930" />
@@ -140,6 +140,14 @@
       <h2 id="return-intake-title">Receive &amp; inspect</h2>
       <p id="return-intake-subtitle">Record what came back before anything is placed into sellable inventory.</p>
 
+      <label class="modal-field return-method">
+        Return method
+        <select id="return-method" aria-describedby="return-intake-status">
+          <option value="mail">By mail</option>
+          <option value="expected">In person · expected later</option>
+          <option value="in_person">In person · receiving now</option>
+        </select>
+      </label>
       <div id="return-intake-status" class="history-label-status">
         Select returned lines, attach evidence photos, and choose the disposition.
       </div>
@@ -147,7 +155,7 @@
       <ol class="return-workflow"><li><b>1</b> Verify the items</li><li><b>2</b> Add evidence</li><li><b>3</b> Save receipt &amp; outcome</li></ol>
       <h3 class="return-step-heading">1 · Compare with the original items</h3><p>Check the photos, quantity and condition for each item. Only choose restock after inspecting it.</p>
       <div id="return-line-list" class="return-line-list"></div>
-      <details class="return-package-details" open><summary>Package details</summary><div class="return-intake-grid">
+      <details class="return-package-details" open><summary>Return details</summary><div class="return-intake-grid">
         <label class="modal-field">
           Return reason
           <select id="return-reason">
@@ -218,7 +226,7 @@
       </section>
 
       <h3 class="return-step-heading">3 · Review &amp; save</h3><p>Received without restocking saves the item, photos and notes with inventory unchanged. Hold keeps it awaiting inspection. Only Restock adds stock to the selected location.</p>
-      <label class="modal-field">
+      <label class="modal-field return-inspection-notes">
         Package / inspection notes
         <textarea id="return-note" rows="3" placeholder="Required for damage, missing items or a decision. These notes are saved with every selected item."></textarea>
       </label>
@@ -260,8 +268,8 @@
   <script src="customer-issue-notes.js?v=20261010-28"></script>
   <script src="customer-issue-chats.js?v=20261010-31"></script>
   <script src="customer-issue-review.js?v=20261031-1"></script>
-  <script src="customer-issues.js?v=20261219-dispute-return"></script>
+  <script src="customer-issues.js?v=20261231-dropoff"></script>
   <script src="customer-followups.js?v=20261108-history"></script>
-<script src="ebay-order-history.js?v=20261108-care"></script>
+<script src="ebay-order-history.js?v=20261231-dropoff"></script>
 </body>
 </html>

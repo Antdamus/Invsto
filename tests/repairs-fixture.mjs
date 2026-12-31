@@ -56,5 +56,6 @@ export async function setup() {
     +functions(scanGate,'shipping_scan_match_rank','verify_shipping_label_scan'));
   await db.exec(await load('20261228190000_repair_cases'));
   await db.exec(await load('20261228220000_repair_shipping'));
+  await db.exec(await load('20261231010000_repair_drop_off'));
   await db.exec('set role authenticated');
 }

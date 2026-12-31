@@ -14,6 +14,51 @@ before(setup);
 beforeEach(resetCases);
 after(()=>db.close());
 
+const walkIn=(n,extra={})=>details(n,{label_source:'in_person',shipping_payer:'not_applicable',tracking:null,...extra});
+test('planned drop-off stays open until an employee confirms receipt, without a scan',async()=>{
+  const planned=await save(630,'create',walkIn(10));
+  assert.equal(planned.phase,'awaiting_delivery');
+  assert.equal(planned.received_at,null);
+  assert.equal(planned.tracking,null);
+  const input={...version(planned),verified_method:'in_person',confirmed_dropoff:true,note:'Verified at the counter'};
+  await assert.rejects(save(631,'receive',{...input,confirmed_dropoff:false}),/Confirm the item/);
+  await assert.rejects(save(631,'receive',{...input,scan:first}),/without a scan/);
+  await assert.rejects(receive(631,planned,first),/Change the return method/);
+  await db.exec(`set test.actor='${id(2)}'`);
+  const checked=await save(632,'receive',input);
+  assert.equal(checked.phase,'in_store');
+  assert.equal(checked.match_kind,'in_person');
+  assert.equal(checked.received_by,id(2));
+  assert.ok(checked.received_at);
+  assert.equal(checked.received_tracking,null);assert.equal(checked.scanned_code,null);
+  assert.equal((await save(632,'receive',input)).received_at,checked.received_at);
+  await assert.rejects(save(633,'receive',input),/has changed/);
+  await assert.rejects(save(634,'receive',{...input,...version(checked)}),/already checked in/);
+});
+test('immediate in-person intake is atomic on retry and rejects stray shipping details',async()=>{
+  for(const invalid of [{tracking:first},{carrier:'UPS'},{label_path:'wrong.pdf'},{shipping_payer:'store'}]){
+    await assert.rejects(save(639,'create',walkIn(10,invalid)),/in-person/);
+  }
+  await assert.rejects(save(639,'create',details(10,{check_in_now:true})),/in-person case/);
+  const request=walkIn(10,{kind:'exchange',check_in_now:true});
+  const c=await save(640,'create',request);
+  assert.equal(c.phase,'in_store');assert.equal(c.received_by,id(1));
+  assert.equal(c.match_kind,'in_person');
+  assert.deepEqual(await save(640,'create',request),c);
+  assert.deepEqual((await db.query('select action from repair_case_events order by revision')).rows.map(e=>e.action),['create','receive']);
+  await assert.rejects(save(641,'create',request),/open case/);
+  await assert.rejects(save(642,'edit',{...details(10),...version(c)}),/original label/);
+  await assert.rejects(save(643,'send',{...version(c),confirmed_handoff:true}),/label|ready/i);
+});
+test('an in-person handoff can replace an expected package while preserving its original label',async()=>{
+  const c=await save(650,'create',details(10));
+  const received=await save(651,'receive',{...version(c),verified_method:'in_person',confirmed_dropoff:true});
+  assert.equal(received.tracking,first);
+  assert.equal(received.match_kind,'in_person');
+  assert.equal(received.received_tracking,null);
+  assert.equal(received.phase,'in_store');
+});
+
 test('trusted shipped order, line photos, private label, quantity, retries and one open case per item',async()=>{
   const o=await rpc('repair_order_item',id(10));
   assert.equal(o.contact.name,'Alice');

@@ -72,6 +72,38 @@ async function openHistory(t, {width = 390, saved = receiptUrl, screenshot = tru
   return page;
 }
 
+test('Start Return can plan a store drop-off from a phone without scanning, evidence or stock changes', async t => {
+  const page = await openHistory(t, {width:390});
+  await page.evaluate(() => {
+    window.plans = [];
+    supabase.rpc = async (name,args) => {
+      window.plans.push({name,args});
+      return {data:{id:'case-test',created:true}};
+    };
+    loadReturnCaptureStations = async () => {};
+    loadOrderHistory = async () => {
+      state.returnCases = [{id:'case-test',source_lane:'return',order_id:'order-one',status:'open',dropoff_status:'expected'}];
+      applyFilters();
+    };
+    loadReturnQueue = async () => {};
+  });
+  await page.locator('[data-return-lines]').first().click();
+  const modal = page.locator('#return-intake-modal');
+  await expect(modal.locator('#return-method')).toHaveValue('mail');
+  await modal.locator('#return-method').selectOption('expected');
+  await expect(modal.locator('#return-tracking')).toBeHidden();
+  await expect(modal.locator('#return-destination-scan')).toBeHidden();
+  await expect(modal.locator('#return-evidence-photo')).toBeHidden();
+  await expect(modal.locator('[data-return-line-select]')).toBeChecked();
+  await modal.getByRole('button',{name:'Save planned drop-off'}).click();
+  await expect(modal).toBeHidden();
+  assert.deepEqual(await page.evaluate(()=>window.plans),[{name:'plan_customer_dropoff',args:{_line_ids:['receipt-line'],_case_id:null,_reason:null,_ebay_id:null}}]);
+  await expect(page.locator('.history-order-return-strip')).toContainText('Awaiting in-person drop-off');
+  await page.locator('[data-return-lines]').first().click();
+  await expect(modal.locator('#return-method')).toHaveValue('in_person');
+  await expect(modal.locator('#return-evidence-photo')).toBeVisible();
+});
+
 for (const width of [320, 390]) test(`employee can open the actual video and saved screenshot at ${width}px`, async t => {
   const page = await openHistory(t, {width});
   const serviceLink = page.locator('.history-line-order-number').getByRole('link',{name:'Return to store for repair or exchange'});
